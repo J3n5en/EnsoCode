@@ -1,7 +1,12 @@
+// @vitest-environment jsdom
 import { parseHTML } from 'linkedom';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationRow } from './Sidebar';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const sessions = vi.hoisted(() => ({ state: { conversations: {} } as Record<string, unknown> }));
 vi.mock('@/stores/sessions', () => {
@@ -88,6 +93,68 @@ const renderRow = (conversation: {
   };
 };
 
+const mounted: Array<{ root: Root; host: HTMLElement }> = [];
+
+const mountRow = async (conversation: {
+  status?: string;
+  unread?: boolean;
+  memoryHidden?: boolean;
+  forkedFromConversationId?: string;
+}) => {
+  const noop = () => {};
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(
+      <ConversationRow
+        id="c1"
+        conversation={{
+          title: 'Hello',
+          status: 'idle',
+          spawning: false,
+          createdAt: 1,
+          projectId: 'p',
+          messages: [],
+          ...conversation,
+        }}
+        active={false}
+        locale="en"
+        nowTick={1}
+        onSelect={noop}
+        onTogglePin={noop}
+        onToggleArchive={noop}
+        onRemove={noop}
+      />
+    );
+  });
+  mounted.push({ root, host });
+  return {
+    host,
+    branchedFrom: host.querySelector('[data-enso="session-branched-from"]') as HTMLElement | null,
+    row: host.querySelector('[data-enso="session-row"]') as HTMLElement | null,
+  };
+};
+
+const hover = async (element: HTMLElement) => {
+  await act(async () => {
+    element.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, clientX: 5, clientY: 5 }));
+    element.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 5, clientY: 5 }));
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  });
+};
+
+afterEach(() => {
+  while (mounted.length > 0) {
+    const { root, host } = mounted.pop()!;
+    act(() => root.unmount());
+    host.remove();
+  }
+  document.body.innerHTML = '';
+});
+
 describe('ConversationRow 隐身标识', () => {
   it('隐身会话一眼可辨：标题旁有隐身徽标，空闲时圆点位画虚线圈', () => {
     const { badge, dot } = renderRow({ memoryHidden: true });
@@ -118,21 +185,40 @@ describe('ConversationRow 定位锚点', () => {
 
 describe('ConversationRow 分支来源', () => {
   const sourceTitle = '@先看看 /tmp/a1 很长的来源会话标题';
+  const branchLabel = `Branched from ${sourceTitle}`;
 
   beforeEach(() => {
     sessions.state = { conversations: { source: { title: sourceTitle } } };
   });
 
-  it('来自其它会话时默认只显示分支图标，不显示来源文本', () => {
-    const { row, branchedFrom } = renderRow({ forkedFromConversationId: 'source' });
+  it('来自其它会话时默认只显示分支图标，不显示来源文本', async () => {
+    const { row, branchedFrom } = await mountRow({ forkedFromConversationId: 'source' });
     expect(row?.textContent).not.toContain('Branched from');
     expect(row?.textContent).not.toContain(sourceTitle);
     expect(branchedFrom?.querySelector('svg')).not.toBeNull();
+    expect(branchedFrom?.getAttribute('title')).toBeNull();
+    expect(branchedFrom?.getAttribute('aria-label')).toBe(branchLabel);
+    expect(document.body.textContent).not.toContain(branchLabel);
   });
 
-  it('hover 提示带完整来源标题，不截断', () => {
-    const { branchedFrom } = renderRow({ forkedFromConversationId: 'source' });
-    expect(branchedFrom?.getAttribute('title')).toBe(`Branched from ${sourceTitle}`);
+  it('hover 后弹出完整来源标题，移出后收起', async () => {
+    const { host, branchedFrom } = await mountRow({ forkedFromConversationId: 'source' });
+    expect(branchedFrom).not.toBeNull();
+    await hover(branchedFrom!);
+
+    const popup = document.body.querySelector('[data-slot="tooltip-popup"]');
+    expect(popup).not.toBeNull();
+    expect(host.querySelector('[data-slot="tooltip-popup"]')).toBeNull();
+    expect(popup?.textContent).toBe(branchLabel);
+    expect(popup?.textContent).not.toContain('…');
+
+    await act(async () => {
+      branchedFrom!.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(document.body.textContent).not.toContain(branchLabel);
   });
 
   it('来源会话没有标题或不存在时不显示图标，也不出现空提示', () => {

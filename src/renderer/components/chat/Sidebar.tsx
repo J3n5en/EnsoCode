@@ -3722,15 +3722,23 @@ export function ConversationRow({
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {branchLabel && (
-            <span
-              data-enso="session-branched-from"
-              role="img"
-              className="inline-flex shrink-0 items-center text-subtle-foreground"
-              title={branchLabel}
-              aria-label={branchLabel}
-            >
-              <GitBranch className="h-3 w-3" />
-            </span>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span
+                    data-enso="session-branched-from"
+                    role="img"
+                    className="inline-flex shrink-0 items-center text-subtle-foreground"
+                    aria-label={branchLabel}
+                  />
+                }
+              >
+                <GitBranch className="h-3 w-3" />
+              </TooltipTrigger>
+              <TooltipPopup side="right" className="max-w-72 break-words">
+                {branchLabel}
+              </TooltipPopup>
+            </Tooltip>
           )}
           {renaming ? (
             <ConversationTitleEdit
