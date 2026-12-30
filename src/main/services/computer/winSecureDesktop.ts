@@ -12,7 +12,7 @@ let desktopStateProbe: (() => boolean | null) | null | undefined;
  * 切到 Winlogon 安全桌面后返回 0 且 GetLastError() === ERROR_ACCESS_DENIED (5)。
  * 其他错误无法判断，返回 null。
  */
-export function winDesktopLockedState(): boolean | null {
+function winDesktopLockedState(): boolean | null {
   if (process.platform !== 'win32') return null;
   if (desktopStateProbe === undefined) {
     try {

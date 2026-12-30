@@ -3,6 +3,7 @@
  * 管理员权限 + ENSO_WIN_LOCK_E2E=1，先用 scripts/build-win-lock-service.mjs 编译。
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import {
   copyFileSync,
   existsSync,
@@ -17,6 +18,7 @@ import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { watchScreenLock } from '../screenLock';
 import { LockServiceClient } from './client';
 import {
   connectNative,
@@ -589,12 +591,19 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       };
       run('rundll32.exe', 'user32.dll,LockWorkStation');
       await until('the first picture', () => frames.length > 0);
+      const monitor = new EventEmitter();
+      const locks: boolean[] = [];
+      const watcher = watchScreenLock((locked) => locks.push(locked), { monitor });
+      onTestFinished(() => void monitor.emit('unlock-screen'));
+      watcher.refreshBeforeStart();
+      expect(locks).toEqual([true]);
       await sleep(3_000);
+      expect(locks).toEqual([true]);
       const cover = frames.at(-1);
       expect(frames.length).toBeGreaterThan(2);
 
       const always = () => true;
-      const space = await client.press({ kind: 'key', key: 'space' }, always);
+      const space = await client.press({ kind: 'key', key: 'space' }, () => locks.at(-1) === true);
       expect(space).toMatchObject({ sent: true });
       for (let i = 0; i < 200 && frames.at(-1) === cover; i += 1) await sleep(50);
       expect(frames.at(-1) === cover, 'the cover never lifted').toBe(false);
@@ -667,6 +676,7 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       expect(frames.length).toBe(seen);
       // 接回来的会话是解锁的，次数清零
       await sleep(8_000);
+      expect(locks).toEqual([true, false]);
       console.log(run('schtasks.exe', '/query', '/tn', task, '/v', '/fo', 'list').text);
       console.log(run('query.exe', 'user').text);
       expect(run('reg.exe', 'query', KEY, '/v', 'Attempts').text).toMatch(/ 0 0 \d+ 0/);
