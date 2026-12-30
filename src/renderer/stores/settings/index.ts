@@ -306,7 +306,6 @@ const initialState = {
   autoCollapseOldTurnsHours: DEFAULT_AUTO_COLLAPSE_OLD_TURNS_HOURS,
   planApprovalFullText: false,
   quoteSelectionButton: true,
-  learnButtonEnabled: true,
   reminderBarVisible: true,
   composerToolbar: normalizeComposerToolbar(undefined),
   pastedTextFileMinChars: PASTED_TEXT_FILE_MIN_CHARS,
@@ -636,7 +635,6 @@ export const useSettingsStore = create<SettingsState>()(
       setPlanApprovalFullText: (planApprovalFullText) =>
         set({ planApprovalFullText: planApprovalFullText === true }),
       setQuoteSelectionButton: (quoteSelectionButton) => set({ quoteSelectionButton }),
-      setLearnButtonEnabled: (learnButtonEnabled) => set({ learnButtonEnabled }),
       setReminderBarVisible: (reminderBarVisible) => set({ reminderBarVisible }),
       setComposerToolbar: (value) => set({ composerToolbar: normalizeComposerToolbar(value) }),
       setPastedTextFileMinChars: (value) =>

@@ -1,14 +1,17 @@
 import { type ReactElement, useCallback, useEffect, useRef, useState } from 'react';
 import { insertComposerText, requestFocusComposer } from '@/components/chat/composerMentionBridge';
+import { buildQuoteSegment } from '@/components/chat/quoteSelection';
 import {
   ContextMenu,
   ContextMenuItem,
   ContextMenuPopup,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
+import { addToast } from '@/components/ui/toast';
 import { useEffectiveBackground } from '@/hooks/useBackgroundImage';
 import { useI18n } from '@/i18n';
 import { getXtermTheme, withTransparentBackground } from '@/lib/ghosttyTheme';
+import { openSideQuestionTab } from '@/lib/sidePanelDock';
 import { copyTerminalSelection, pasteIntoTerminal } from '@/lib/terminalClipboard';
 import {
   attachTerminal,
@@ -17,6 +20,7 @@ import {
   findInTerminal,
   updateTerminalAppearance,
 } from '@/lib/terminalRegistry';
+import { useSessionsStore } from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
 import { TerminalSearchBar } from './TerminalSearchBar';
 
@@ -162,6 +166,26 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
     setHasSelection(false);
   };
 
+  const askSideQuestion = () => {
+    const text = termRef.current?.getSelection().trim() ?? '';
+    const parentId = conversationIdRef.current;
+    if (!text || !parentId) return;
+    const sessions = useSessionsStore.getState();
+    const parent = sessions.conversations[parentId];
+    if (!parent || (parent.messages.length === 0 && !parent.sessionFile)) {
+      addToast({
+        type: 'warning',
+        title: t('Send a message in the main conversation first to ask a side question'),
+      });
+      return;
+    }
+    const quote = buildQuoteSegment(text) ?? { type: 'quote' as const, text };
+    sessions.enqueueSideQuestionQuote(parentId, quote);
+    openSideQuestionTab(parentId);
+    termRef.current?.clearSelection();
+    setHasSelection(false);
+  };
+
   const copySelection = () => {
     const term = termRef.current;
     if (term) copyTerminalSelection(term);
@@ -215,6 +239,11 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
         <ContextMenuItem disabled={!hasSelection} onClick={sendSelection}>
           {t('Send to conversation')}
         </ContextMenuItem>
+        {conversationId ? (
+          <ContextMenuItem disabled={!hasSelection} onClick={askSideQuestion}>
+            {t('Ask side question')}
+          </ContextMenuItem>
+        ) : null}
         <ContextMenuItem onClick={pasteSelection}>{t('Paste')}</ContextMenuItem>
         <ContextMenuItem onClick={selectAll}>{t('Select All')}</ContextMenuItem>
         <ContextMenuItem onClick={clearTerminal}>{t('Clear Terminal')}</ContextMenuItem>

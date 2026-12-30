@@ -120,11 +120,16 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
+import { addToast } from '@/components/ui/toast';
 import { useOauthAccountEmails } from '@/hooks/useOauthAccountEmails';
 import { type TFunction, useI18n } from '@/i18n';
 import { diffCacheKey } from '@/lib/diffCacheKey';
 import { parseMcpToolName } from '@/lib/mcpToolName';
-import { addSidePanelChanges, openSidePanelTaskLog } from '@/lib/sidePanelDock';
+import {
+  addSidePanelChanges,
+  openSidePanelTaskLog,
+  openSideQuestionTab,
+} from '@/lib/sidePanelDock';
 import { formatTerminalOutput, stripAnsi } from '@/lib/terminalText';
 import { usesToolCard } from '@/lib/toolCards';
 import { projectedImageSrc } from '@/lib/toolImage';
@@ -1243,8 +1248,19 @@ function ChatRefCard({ label, sessionFile }: { label: string; sessionFile: strin
 const QUOTE_BLOCK_MAX_HEIGHT = 240;
 
 /** 选中文本引用块：左边框引用样式，代码围栏渲染为代码块，截断时标注原文行数；超高时底部渐隐，可展开 / 收起 */
-export function QuoteBlock({ text, originalLines }: { text: string; originalLines?: number }) {
+export function QuoteBlock({
+  text,
+  originalLines,
+  sideQuestionId,
+  sideQuestionTitle,
+}: {
+  text: string;
+  originalLines?: number;
+  sideQuestionId?: string;
+  sideQuestionTitle?: string;
+}) {
   const { t } = useI18n();
+  const host = useChatHost();
   const bodyRef = useRef<HTMLSpanElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -1261,11 +1277,41 @@ export function QuoteBlock({ text, originalLines }: { text: string; originalLine
     return () => observer.disconnect();
   }, []);
   const clipped = overflowing && !expanded;
+  const openSideQuestion = () => {
+    if (!sideQuestionId) return;
+    const sessions = useSessionsStore.getState();
+    const target = sessions.conversations[sideQuestionId];
+    const parentId = target?.btwParentId ?? host?.sessionId ?? sessions.activeId;
+    if (!target || !parentId) {
+      addToast({ type: 'info', title: t('Side question is no longer available') });
+      return;
+    }
+    openSideQuestionTab(parentId, sideQuestionId, {
+      title: sideQuestionTitle || target.title,
+    });
+  };
   return (
     <span
       data-enso="quote-block"
       className="mt-1 mb-2.5 block border-l-2 border-brand/40 pl-2.5 text-muted-foreground"
     >
+      {sideQuestionId ? (
+        <button
+          type="button"
+          data-testid="side-question-quote-pill"
+          data-quote-skip=""
+          onClick={openSideQuestion}
+          className="mb-1 inline-flex max-w-full items-center gap-1 rounded-md bg-brand/10 px-1.5 py-0.5 text-[11px] font-medium text-brand transition-colors hover:bg-brand/15"
+          title={t('Open side question')}
+        >
+          <MessageCircleQuestion className="h-3 w-3 shrink-0" />
+          <span className="truncate">
+            {sideQuestionTitle
+              ? t('Side Question: {{title}}', { title: sideQuestionTitle })
+              : t('Side Question')}
+          </span>
+        </button>
+      ) : null}
       {originalLines ? (
         <span data-quote-truncated="" className="mb-0.5 block text-[11px] text-warning">
           {t('Truncated · original {{count}} lines', { count: originalLines })}
@@ -1354,6 +1400,8 @@ function InlineMentionText({
             key={index}
             text={segment.text}
             originalLines={segment.originalLines}
+            sideQuestionId={segment.sideQuestionId}
+            sideQuestionTitle={segment.sideQuestionTitle}
           />
         ) : (
           // biome-ignore lint/suspicious/noArrayIndexKey: 分段随文本快照整体替换
@@ -2150,7 +2198,7 @@ function SessionCustomRow({ entry }: { entry: AgentSessionCustomEntry }) {
     );
   }
 
-  if (entry.kind === 'tool-batch-label') return null;
+  if (entry.kind === 'tool-batch-label' || entry.kind === 'side-question-boundary') return null;
   if (entry.kind === 'task-wrap-up-nudge') {
     return (
       <div

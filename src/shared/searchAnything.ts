@@ -1,9 +1,11 @@
+import { matchesAppSearch } from './computer/pinyinSearch';
 import { getTranslation } from './i18n';
 import { GENERATED_SETTINGS_CATALOG } from './settingsCatalog.generated';
 
 export const SEARCH_ANYTHING_BROWSER_LIMIT = 20;
 export const SEARCH_ANYTHING_SETTINGS_LIMIT = 20;
 export const SEARCH_ANYTHING_PROJECTS_LIMIT = 20;
+export const SEARCH_ANYTHING_ACTIONS_LIMIT = 12;
 export const SEARCH_ANYTHING_RECENT_BROWSER = 5;
 
 export interface BrowserSearchTab {
@@ -29,6 +31,67 @@ export interface ProjectSearchEntry {
   alias?: string;
 }
 
+export type GlobalSearchCategory =
+  | 'all'
+  | 'conversations'
+  | 'files'
+  | 'projects'
+  | 'browser'
+  | 'settings'
+  | 'actions';
+
+export interface ParsedGlobalSearchQuery {
+  forcedCategory: Exclude<GlobalSearchCategory, 'all'> | null;
+  cleanQuery: string;
+  prefix: '>' | '@' | '#' | null;
+}
+
+export interface SearchActionEntry {
+  id: string;
+  title: string;
+  description?: string;
+  keywords?: readonly string[];
+  shortcut?: string;
+}
+
+export function parseGlobalSearchQuery(raw: string): ParsedGlobalSearchQuery {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('>')) {
+    return { forcedCategory: 'actions', cleanQuery: trimmed.slice(1).trim(), prefix: '>' };
+  }
+  if (trimmed.startsWith('@')) {
+    return { forcedCategory: 'files', cleanQuery: trimmed.slice(1).trim(), prefix: '@' };
+  }
+  if (trimmed.startsWith('#')) {
+    return { forcedCategory: 'settings', cleanQuery: trimmed.slice(1).trim(), prefix: '#' };
+  }
+  return { forcedCategory: null, cleanQuery: trimmed, prefix: null };
+}
+
+export function searchActionEntries(
+  entries: readonly SearchActionEntry[],
+  query: string,
+  options: { translate?: (text: string) => string; limit?: number } = {}
+): SearchActionEntry[] {
+  const tokens = tokenize(query);
+  if (tokens.length === 0) return entries.slice(0, options.limit ?? SEARCH_ANYTHING_ACTIONS_LIMIT);
+  const hits: Array<SearchActionEntry & { rank: number }> = [];
+  for (const entry of entries) {
+    const titles = textVariants(entry.title, options.translate);
+    const descriptions = textVariants(entry.description ?? '', options.translate);
+    const keywords = (entry.keywords ?? []).flatMap((kw) => textVariants(kw, options.translate));
+    const titleHit = tokens.every((token) => titles.some((title) => fieldMatches(title, [token])));
+    const allTexts = [...titles, ...descriptions, ...keywords];
+    const matched = tokens.every((token) => allTexts.some((text) => fieldMatches(text, [token])));
+    if (!matched) continue;
+    hits.push({ ...entry, rank: titleHit ? 0 : 1 });
+  }
+  hits.sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title));
+  return hits
+    .slice(0, options.limit ?? SEARCH_ANYTHING_ACTIONS_LIMIT)
+    .map(({ rank: _rank, ...entry }) => entry);
+}
+
 export interface SettingsCatalogSnapshot {
   providers?: Array<{ id: string; name: string }>;
   skills?: Array<{ id: string; name: string }>;
@@ -40,8 +103,12 @@ export interface SettingsCatalogSnapshot {
 const TOKEN_RE = /[\p{Letter}\p{Number}]+/gu;
 const CJK_RE = /[\u3400-\u9fff]/u;
 
+function splitCamelCase(text: string): string {
+  return text.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+}
+
 function tokenize(text: string): string[] {
-  return text.toLowerCase().match(TOKEN_RE) ?? [];
+  return splitCamelCase(text).toLowerCase().match(TOKEN_RE) ?? [];
 }
 
 function isCjkToken(token: string): boolean {
@@ -105,9 +172,16 @@ function fieldMatches(text: string, tokens: string[]): boolean {
   if (tokens.length === 0) return false;
   const lower = text.toLowerCase();
   const textTokens = tokenize(text);
-  return tokens.every((token) =>
-    isCjkToken(token) ? lower.includes(token) : textTokens.some((part) => part.startsWith(token))
-  );
+  const hasCjk = CJK_RE.test(text);
+  return tokens.every((token) => {
+    if (isCjkToken(token)) return lower.includes(token);
+    if (textTokens.some((part) => part.startsWith(token))) return true;
+    // 含中文文本支持拉丁拼音与首字母匹配（例如 shezhi -> 设置）
+    if (hasCjk && token.length >= 2 && /^[a-z]+$/.test(token)) {
+      return matchesAppSearch(text, token);
+    }
+    return false;
+  });
 }
 
 export function mergeBrowserSearchTabs(

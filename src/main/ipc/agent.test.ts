@@ -1092,6 +1092,74 @@ describe('agent IPC Main identity boundary', () => {
     expect(mocks.forkSession).not.toHaveBeenCalled();
   });
 
+  it('allows forking a live btw side-question session using its parent authority and worktree', () => {
+    const parentId = '11111111-1111-4111-8111-111111111111';
+    const btwId = '33333333-3333-4333-8333-333333333333';
+    const targetId = '22222222-2222-4222-8222-222222222222';
+    mocks.currentIdentity.mockReturnValue({ sessionId: btwId, generation: 'g-btw' });
+    mocks.btwParent.mockImplementation((id: string) => (id === btwId ? parentId : undefined));
+    const worktree = { path: '/parent-wt' };
+    mocks.sessionWorktree.mockImplementation((id: string) =>
+      id === parentId || id === targetId ? worktree : undefined
+    );
+    const authority = getSourceAuthorityRegistry()!;
+    const markReadySpy = vi.spyOn(authority, 'markReady').mockReturnValue(undefined as never);
+    vi.spyOn(authority, 'conversation').mockImplementation((id) => {
+      if (id === parentId) {
+        return {
+          conversationId: parentId,
+          projectId: 'p',
+          kind: 'root',
+          lifecycle: 'ready',
+          version: 1,
+        };
+      }
+      if (id === targetId) {
+        return {
+          conversationId: targetId,
+          projectId: 'p',
+          kind: 'root',
+          lifecycle: 'draft',
+          version: 1,
+          forkedFrom: { conversationId: parentId, entryId: 'turn:0' },
+        };
+      }
+      return undefined;
+    });
+    mocks.forkSession.mockClear();
+    mocks.shareSessionWorktree.mockClear();
+
+    const result = mocks.handlers.get(IPC_CHANNELS.AGENT_FORK)!(event, btwId, targetId, {
+      turnIndexFromEnd: 0,
+    });
+    expect(result).toEqual({ ok: true });
+    expect(mocks.shareSessionWorktree).toHaveBeenCalledWith(parentId, targetId);
+    expect(mocks.forkSession).toHaveBeenCalledWith(
+      { sessionId: btwId, generation: 'g-btw' },
+      targetId,
+      { turnIndexFromEnd: 0 }
+    );
+
+    // fork-done 回到 Main 时，target 的 forkedFrom.conversationId 应指向父根会话而非即将删除的 btwId
+    const listener = mocks.setAgentEventListener.mock.calls.at(-1)?.[0] as
+      | ((e: unknown) => void)
+      | undefined;
+    listener?.({
+      type: 'fork-done',
+      identity: { sessionId: btwId, generation: 'g-btw' },
+      seq: 1,
+      targetConversationId: targetId,
+      entryId: 'entry-btw-last',
+      sessionFile: '/tmp/agent/sessions/promoted.jsonl',
+    });
+    expect(markReadySpy).toHaveBeenCalledWith(
+      targetId,
+      '/tmp/agent/sessions/promoted.jsonl',
+      expect.anything(),
+      { conversationId: parentId, entryId: 'entry-btw-last' }
+    );
+  });
+
   it('exposes the Main agent type registry snapshot on the three-point list channel', () => {
     const handler = mocks.handlers.get(IPC_CHANNELS.AGENT_TYPES_REGISTRY_LIST);
     expect(handler).toBeDefined();

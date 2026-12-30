@@ -1362,7 +1362,14 @@ export type AgentSessionCustomEntry =
   /** 工具批次一句话标签：callId 为批次首个工具调用 id，时间线工具组头据此显示 */
   | { kind: 'tool-batch-label'; callId: string; label: string; at: number }
   /** 回合收尾时还有 count 个后台任务没表态：时间线一行灰色提醒 */
-  | { kind: 'task-wrap-up-nudge'; count: number; at: number };
+  | { kind: 'task-wrap-up-nudge'; count: number; at: number }
+  /** 支线提问分叉边界：记录继承的父会话消息条数，供时间线隐藏父历史、仅展示支线对话 */
+  | {
+      kind: 'side-question-boundary';
+      parentConversationId: string;
+      inheritedMessageCount: number;
+      at: number;
+    };
 
 export type SafeJournalRecord =
   | { type: 'safe-user-text'; text: string; at: number }
@@ -1586,9 +1593,10 @@ export type AgentCommand =
       remote?: AgentRemoteConfig;
       /** 旁路会话：首条 prompt 前缀注入，消费一次 */
       rolePrompt?: string;
-      /** 复盘旁路：从该父会话分叉消息序列（注入其最近一次请求的消息快照，命中同一份提示缓存）。
-       *  源会话不存在、已换模型或还没有任何请求时静默降级为普通旁路。 */
+      /** 旁路会话：从该父会话分叉消息序列（优先复用其最近一次请求前缀以命中提示缓存）。 */
       forkFrom?: string;
+      /** 父会话持久化 jsonl 路径（由 Main 从权威派生）：热分叉不可用或跨模型时从该文件提取完整历史。 */
+      forkFromSessionFile?: string;
       /** 仅普通 parent：替换 pi 默认提示词开头的角色段落，其余运行时内容保留 */
       systemPrompt?: string;
       /** skills/cwd 之后的真尾段 */
@@ -4156,6 +4164,17 @@ const agentSessionCustomEntryParsers = {
       ? (value as unknown as AgentSessionCustomEntry)
       : null;
   },
+  'side-question-boundary': (value: Record<string, unknown>): AgentSessionCustomEntry | null => {
+    return hasExactKeys(value, ['kind', 'parentConversationId', 'inheritedMessageCount', 'at']) &&
+      isNonEmptyString(value.parentConversationId) &&
+      typeof value.inheritedMessageCount === 'number' &&
+      Number.isInteger(value.inheritedMessageCount) &&
+      value.inheritedMessageCount >= 0 &&
+      typeof value.at === 'number' &&
+      Number.isFinite(value.at)
+      ? (value as unknown as AgentSessionCustomEntry)
+      : null;
+  },
 } satisfies Record<AgentSessionCustomEntry['kind'], ClosedParser<AgentSessionCustomEntry>>;
 
 export function parseAgentSessionCustomEntry(value: unknown): AgentSessionCustomEntry | null {
@@ -4590,6 +4609,7 @@ const agentCommandParsers = {
         'planMode',
         'instanceId',
         'forkFrom',
+        'forkFromSessionFile',
         'longCacheEligible',
       ]) ||
       !parseSessionIdentity(value.identity) ||
@@ -4731,7 +4751,8 @@ const agentCommandParsers = {
           value.secretaryOps.every(isSecretaryOp)
         )) ||
       (value.instanceId !== undefined && !isUuid(value.instanceId)) ||
-      (value.forkFrom !== undefined && !isNonEmptyString(value.forkFrom))
+      (value.forkFrom !== undefined && !isNonEmptyString(value.forkFrom)) ||
+      (value.forkFromSessionFile !== undefined && !isNonEmptyString(value.forkFromSessionFile))
     ) {
       return null;
     }

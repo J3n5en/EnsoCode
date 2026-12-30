@@ -27,7 +27,6 @@ export const COMPOSER_TOOLBAR_ITEM_LABEL_KEYS: Record<ComposerToolbarItemId, str
   'plan-mode': 'Plan',
   'approval-mode': 'Approval mode',
   model: 'Model',
-  learn: 'Learn',
   'add-image': 'Add image',
 };
 

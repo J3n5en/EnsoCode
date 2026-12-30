@@ -170,7 +170,6 @@ export const SETTINGS_DATA_COVERAGE = {
   quoteSelectionButton: excluded(
     'Renderer floating quote button preference; not an Enso capability.'
   ),
-  learnButtonEnabled: excluded('Renderer composer button preference; not an Enso capability.'),
   reminderBarVisible: excluded(
     'Renderer reminder bar visibility preference; scheduling is unaffected.'
   ),
@@ -449,7 +448,6 @@ export const SETTINGS_ACTION_COVERAGE = {
   setQuoteSelectionButton: excluded(
     'Renderer floating quote button preference; not an Enso capability.'
   ),
-  setLearnButtonEnabled: excluded('Renderer composer button preference; not an Enso capability.'),
   setReminderBarVisible: excluded(
     'Renderer reminder bar visibility preference; scheduling is unaffected.'
   ),

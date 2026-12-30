@@ -10,7 +10,6 @@ export const COMPOSER_TOOLBAR_ITEM_IDS = [
   'plan-mode',
   'approval-mode',
   'model',
-  'learn',
   'add-image',
 ] as const;
 
@@ -38,7 +37,7 @@ export interface ComposerToolbarSettings {
   pinned: ComposerToolbarActionId[];
 }
 
-/** 默认顺序：预设、分支、Plan、权限、模型、复盘、添加图片 */
+/** 默认顺序：预设、分支、Plan、权限、模型、添加图片 */
 export const COMPOSER_TOOLBAR_DEFAULT_ORDER: readonly ComposerToolbarItemId[] =
   COMPOSER_TOOLBAR_ITEM_IDS;
 

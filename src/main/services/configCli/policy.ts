@@ -293,6 +293,8 @@ function validateField(field: string, value: unknown): string | null {
     return 'backgroundCompaction must be { enabled: boolean, ratio: number in [0.5, 0.9], claudeNative?: boolean }';
   if (field === 'secretaryContextGenerationsEnabled' && typeof value !== 'boolean')
     return 'secretaryContextGenerationsEnabled must be a boolean';
+  if (field === 'planApprovalFullText' && typeof value !== 'boolean')
+    return 'planApprovalFullText must be a boolean';
   if (field === 'quoteSelectionButton' && typeof value !== 'boolean')
     return 'quoteSelectionButton must be a boolean';
   if (
@@ -305,8 +307,6 @@ function validateField(field: string, value: unknown): string | null {
     )
   )
     return `pastedTextFileMinChars must be an integer between ${PASTED_TEXT_FILE_MIN_CHARS_MIN} and ${PASTED_TEXT_FILE_MIN_CHARS_MAX}`;
-  if (field === 'learnButtonEnabled' && typeof value !== 'boolean')
-    return 'learnButtonEnabled must be a boolean';
   if (field === 'reminderBarVisible' && typeof value !== 'boolean')
     return 'reminderBarVisible must be a boolean';
   if (field === 'composerToolbar' && !isStoredComposerToolbar(value))

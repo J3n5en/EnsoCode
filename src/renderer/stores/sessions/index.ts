@@ -1,3 +1,18 @@
+import {
+  addSideQuestionAnnotation,
+  btwTabTitle,
+  buildSideQuestionFirstMessage,
+  buildSideQuestionPromotedNote,
+  buildSideQuestionRolePrompt,
+  canPromoteSideQuestion,
+  pruneDanglingSideQuestions,
+  readSideQuestionBoundaryIndex,
+  removeSideQuestionAnnotation,
+  renameSideQuestionAnnotation,
+  sanitizeSideQuestionTitle,
+  snapshotMainConversation,
+  stripSideQuestionWrapper,
+} from '@shared/btw';
 import type { AgentTypeKey } from '@shared/builtinAgents';
 import { coalesceRuns } from '@shared/coalesceRuns';
 import { parseCompactCommand } from '@shared/compactCommand';
@@ -61,6 +76,7 @@ import {
 import {
   cleanTitleSummarySource,
   extractRepresentativeTitle,
+  type QuoteSegment,
 } from '@/components/chat/mentionComposer';
 import { cancelSessionReminder, useSessionRemindersStore } from '@/stores/sessionReminders';
 import { useSubagentRunsStore } from '@/stores/subagentRuns';
@@ -421,12 +437,18 @@ export interface Conversation extends SessionProjection {
   autoRejectApprovals?: boolean;
   /** coworker 会话专有：父会话 id（有值则不进 order/侧栏） */
   parentId?: string;
-  /** 旁路会话：挂在主会话下，不进侧栏/持久化；关 tab 即销毁 */
+  /** 旁路会话（支线提问）：挂在父会话下，不进侧栏 order；已发送消息的支线随父会话持久化 */
   btwParentId?: string;
-  /** 旁路隔离提示，spawn 时注入 pendingRole */
+  /** 旁路角色提示，仅首轮 spawn 时注入 pendingRole（不持久化） */
   btwRolePrompt?: string;
-  /** 复盘旁路：spawn 时从该会话分叉消息序列（只允许等于 btwParentId） */
+  /** 旁路分叉源会话 id（只允许等于 btwParentId） */
   btwForkFrom?: string;
+  /** 支线分叉继承的父会话消息条数（持久化兜底，渲染层据此隐藏父历史前缀） */
+  btwBoundaryIndex?: number;
+  /** 父会话专有：关联的支线提问 id 列表（持久化） */
+  sideQuestionIds?: string[];
+  /** 父会话专有：支线提问标题表（key = 支线 id，持久化） */
+  sideQuestionTitles?: Record<string, string>;
   coworkerName?: string;
   agentType?: string;
   /** typed mention child 的 Main 权威 metadata；普通 coworker 无此字段。 */
@@ -586,7 +608,7 @@ interface SessionsState {
     id: string;
     projectId: string;
     btwParentId: string;
-    rolePrompt: string;
+    rolePrompt?: string;
     forkFrom?: string;
     lastProviderId?: string;
     lastModelId?: string;
@@ -595,7 +617,30 @@ interface SessionsState {
     approvalMode?: ApprovalMode;
     presetId?: string;
   }): void;
-  resetBtwSession(id: string, rolePrompt: string): Promise<void>;
+  /** 重命名支线提问并同步写回父会话 annotations */
+  renameSideQuestion(id: string, title: string): void;
+  /** 显式删除支线提问（带失败回滚：清理 session 文件 + 父关联；失败恢复关联与标题） */
+  deleteSideQuestion(id: string): Promise<{ ok: boolean; error?: string }>;
+  /** 将支线提问转正为独立正式会话（fork + 解除只读护栏 + 迁移模型/草稿 + 清理原支线） */
+  promoteSideQuestion(
+    id: string
+  ): Promise<{ ok: true; conversationId: string } | { ok: false; error: string }>;
+  /** 恢复已持久化但未启动的支线提问 */
+  resumeBtwConversation(id: string): Promise<void>;
+  /** 发起一条新的支线提问（如 /btw 或选区发送）；失败时回滚父关联 */
+  startSideQuestion(
+    parentId: string,
+    input: {
+      sessionId?: string;
+      question: string;
+      images?: AttachedImage[];
+      providerId?: string;
+      modelId?: string;
+    }
+  ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>;
+  /** 排队选区/终端引用，待支线草稿 composer 挂载后消费 */
+  enqueueSideQuestionQuote(parentId: string, quote: QuoteSegment): void;
+  consumeSideQuestionQuotes(parentId: string): QuoteSegment[];
   disposeBtwConversation(id: string): Promise<void>;
   /** app 重启后从 jsonl 恢复会话并回放历史（未 started 且有 sessionFile 时有效） */
   /** fresh：从没发过消息的会话也用默认模型起一个新的 agent 会话（供插件后台投递） */
@@ -807,7 +852,7 @@ function firstUserRawText(projection: SessionProjection): string {
 }
 
 const patch = (
-  state: SessionsState,
+  state: Pick<SessionsState, 'conversations'>,
   id: string,
   updates: Partial<Conversation>
 ): Pick<SessionsState, 'conversations'> => {
@@ -848,6 +893,7 @@ export const useSessionsStore = create<SessionsState>()(
       const rewindInFlight = new Set<string>();
       const forkWakeInFlight = new Set<string>();
       const queuedStartFlight = new Set<string>();
+      const pendingSideQuestionQuotes = new Map<string, QuoteSegment[]>();
 
       /** 排队会话的用户消息是首条之后的 follow-up。被拒时不回显，原文退回输入框。 */
       async function startQueuedFollowUp(
@@ -1558,6 +1604,7 @@ export const useSessionsStore = create<SessionsState>()(
                   knownIds
                 );
                 const next = applyAgentEvent(conversation, id, event);
+                const boundaryFromSnapshot = readSideQuestionBoundaryIndex(next.customEntries);
                 const title = conversation.title || firstUserText(next) || '';
                 const droppingBody =
                   hasAuthoritativeMessages(conversation.messages) ||
@@ -1567,6 +1614,9 @@ export const useSessionsStore = create<SessionsState>()(
                 conversations[id] = {
                   ...conversation,
                   ...next,
+                  ...(boundaryFromSnapshot !== undefined
+                    ? { btwBoundaryIndex: boundaryFromSnapshot }
+                    : {}),
                   title,
                   ...(keepBody
                     ? {}
@@ -1767,11 +1817,28 @@ export const useSessionsStore = create<SessionsState>()(
             if (!title) return state;
             // 模型认为标题已准确（原样返回）也是成功：清错误，但不必改写标题
             if (title === conversation.title) {
-              return conversation.titleSummaryError === undefined
-                ? state
-                : patch(state, event.conversationId, { titleSummaryError: undefined });
+              const parentId = conversation.btwParentId;
+              const parent = parentId ? state.conversations[parentId] : undefined;
+              const needParentSync =
+                parent && parent.sideQuestionTitles?.[event.conversationId] !== title;
+              if (conversation.titleSummaryError === undefined && !needParentSync) return state;
+              const nextState =
+                conversation.titleSummaryError === undefined
+                  ? state
+                  : patch(state, event.conversationId, { titleSummaryError: undefined });
+              if (!parentId || !parent || !needParentSync) return nextState;
+              const annotations = renameSideQuestionAnnotation(parent, event.conversationId, title);
+              return patch(nextState, parentId, annotations);
             }
-            return patch(state, event.conversationId, { title, titleSummaryError: undefined });
+            const updated = patch(state, event.conversationId, {
+              title,
+              titleSummaryError: undefined,
+            });
+            const parentId = conversation.btwParentId;
+            const parent = parentId ? updated.conversations[parentId] : undefined;
+            if (!parentId || !parent) return updated;
+            const annotations = renameSideQuestionAnnotation(parent, event.conversationId, title);
+            return patch(updated, parentId, annotations);
           });
           return;
         }
@@ -1952,13 +2019,22 @@ export const useSessionsStore = create<SessionsState>()(
           const targetId = event.targetConversationId;
           const source = get().conversations[id];
           const initiated = localForkTargets.delete(targetId);
+          const promoted = promotedForkWaiters.get(targetId);
+          if (promoted) promotedForkWaiters.delete(targetId);
           if (event.error || !event.sessionFile) {
             if (initiated && get().conversations[targetId]) get().removeConversation(targetId);
+            promoted?.resolve({ ok: false, error: event.error ?? 'fork failed' });
             return;
           }
           void window.electronAPI.worktree
             .get(targetId)
             .then((worktree) => {
+              const worktreeNote = worktree
+                ? `本会话从 ${source?.title || '源会话'} 分出，与源会话共用工作区`
+                : undefined;
+              const pendingWorkspaceNote = promoted
+                ? [worktreeNote, promoted.promotedNote].filter(Boolean).join('\n\n')
+                : worktreeNote;
               set((state) => {
                 const target = state.conversations[targetId];
                 if (!target) return state;
@@ -1966,7 +2042,7 @@ export const useSessionsStore = create<SessionsState>()(
                   sessionFile: event.sessionFile,
                   started: false,
                   spawning: false,
-                  title: target.title || `${source?.title || ''} (分支)`.trim(),
+                  title: promoted?.title || target.title || `${source?.title || ''} (分支)`.trim(),
                   lastProviderId: source?.lastProviderId ?? target.lastProviderId,
                   lastModelId: source?.lastModelId ?? target.lastModelId,
                   reasoningEnabled: source?.reasoningEnabled ?? target.reasoningEnabled,
@@ -1974,16 +2050,20 @@ export const useSessionsStore = create<SessionsState>()(
                   presetId: source?.presetId ?? target.presetId,
                   approvalMode: source?.approvalMode ?? target.approvalMode,
                   worktree: worktree ?? undefined,
-                  forkedFromConversationId: id,
+                  forkedFromConversationId: source?.btwParentId ?? id,
                   forkedFromEntryId: event.entryId,
-                  pendingWorkspaceNote: worktree
-                    ? `本会话从 ${source?.title || '源会话'} 分出，与源会话共用工作区`
-                    : undefined,
+                  pendingWorkspaceNote,
+                  ...(promoted?.draftText !== undefined ? { draftText: promoted.draftText } : {}),
+                  ...(promoted?.draftImages?.length ? { draftImages: promoted.draftImages } : {}),
                 });
               });
-              if (!initiated || !get().conversations[targetId]) return;
+              if (!initiated || !get().conversations[targetId]) {
+                promoted?.resolve({ ok: true, conversationId: targetId });
+                return;
+              }
               void get().resumeConversation(targetId);
               get().selectConversation(targetId);
+              promoted?.resolve({ ok: true, conversationId: targetId });
             })
             .catch((error: unknown) => {
               set((state) =>
@@ -1991,6 +2071,10 @@ export const useSessionsStore = create<SessionsState>()(
                   ? patch(state, targetId, { spawning: false, error: String(error) })
                   : state
               );
+              promoted?.resolve({
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+              });
             });
           return;
         }
@@ -2314,6 +2398,10 @@ export const useSessionsStore = create<SessionsState>()(
                     ? { historyLoadAttempted: undefined }
                     : {}),
                 }
+              : {}),
+            ...(event.type === 'session-custom-entry' &&
+            event.entry.kind === 'side-question-boundary'
+              ? { btwBoundaryIndex: event.entry.inheritedMessageCount }
               : {}),
             ...(event.type === 'child-ready'
               ? {
@@ -3743,8 +3831,19 @@ export const useSessionsStore = create<SessionsState>()(
               void window.electronAPI.agent.dismissCoworker(id, coworkerId);
             }
           }
+          const btwIds = new Set<string>(conversation.sideQuestionIds ?? []);
+          const btwSessionFiles = new Map<string, string>();
           for (const [btwId, child] of Object.entries(get().conversations)) {
-            if (child?.btwParentId === id) void get().disposeBtwConversation(btwId);
+            if (child?.btwParentId === id) {
+              btwIds.add(btwId);
+              if (child.sessionFile) btwSessionFiles.set(btwId, child.sessionFile);
+            }
+          }
+          for (const btwId of btwIds) {
+            const btwFile = btwSessionFiles.get(btwId);
+            void window.electronAPI.btw
+              ?.dispose({ sessionId: btwId, ...(btwFile ? { sessionFile: btwFile } : {}) })
+              .catch(() => ({ ok: false }));
           }
           // release 内部会先 abort 再销毁 worker 侧会话树；只 abort 会让 ManagedSession
           // 留在 supervisor 的 Map 里直到 app 退出（jsonl 全量上下文常驻）
@@ -3763,10 +3862,13 @@ export const useSessionsStore = create<SessionsState>()(
           void window.electronAPI.settings.removeConversations?.([
             id,
             ...(conversation.coworkerIds ?? []),
+            ...btwIds,
           ]);
           composerDrafts.delete(id);
+          pendingSideQuestionQuotes.delete(id);
           for (const coworkerId of conversation.coworkerIds ?? [])
             composerDrafts.delete(coworkerId);
+          for (const btwId of btwIds) composerDrafts.delete(btwId);
           parentTailInFlight.delete(id);
           parentTailInFlightAt.delete(id);
           parentTailLatestAttempt.delete(id);
@@ -3775,10 +3877,16 @@ export const useSessionsStore = create<SessionsState>()(
           for (const coworkerId of conversation.coworkerIds ?? []) {
             useTurnCollapseStore.getState().forgetConversation(coworkerId);
           }
+          for (const btwId of btwIds) {
+            useTurnCollapseStore.getState().forgetConversation(btwId);
+          }
           set((state) => {
             const conversations = { ...state.conversations };
             for (const coworkerId of conversation.coworkerIds ?? []) {
               delete conversations[coworkerId];
+            }
+            for (const btwId of btwIds) {
+              delete conversations[btwId];
             }
             delete conversations[id];
             const order = state.order.filter((entry) => entry !== id);
@@ -3907,8 +4015,8 @@ export const useSessionsStore = create<SessionsState>()(
             spawning: false,
             createdAt: Date.now(),
             btwParentId: input.btwParentId,
-            btwRolePrompt: input.rolePrompt,
-            ...(input.forkFrom ? { btwForkFrom: input.forkFrom } : {}),
+            btwRolePrompt: input.rolePrompt || buildSideQuestionRolePrompt(),
+            btwForkFrom: input.forkFrom ?? input.btwParentId,
             lastProviderId: input.lastProviderId,
             lastModelId: input.lastModelId,
             reasoningEnabled: input.reasoningEnabled,
@@ -3921,41 +4029,318 @@ export const useSessionsStore = create<SessionsState>()(
           }));
         },
 
-        async resetBtwSession(id, rolePrompt) {
+        renameSideQuestion(id, title) {
+          const cleaned = sanitizeSideQuestionTitle(title);
+          if (!cleaned) return;
+          set((state) => {
+            const btw = state.conversations[id];
+            if (!btw?.btwParentId) return state;
+            let next = patch(state, id, {
+              title: cleaned,
+              titleLocked: true,
+              titleSummaryError: undefined,
+            });
+            const parent = next.conversations[btw.btwParentId];
+            if (parent) {
+              next = patch(
+                next,
+                btw.btwParentId,
+                renameSideQuestionAnnotation(parent, id, cleaned)
+              );
+            }
+            return next;
+          });
+        },
+
+        async deleteSideQuestion(id) {
+          const btw = get().conversations[id];
+          if (!btw?.btwParentId) return { ok: false, error: 'not a side question' };
+          if (btw.status === 'running' || btw.spawning) {
+            return { ok: false, error: 'cannot delete a running side question' };
+          }
+          const parentId = btw.btwParentId;
+          const parent = get().conversations[parentId];
+          const previousTitle = parent?.sideQuestionTitles?.[id] ?? btw.title;
+          const previousIndex = parent?.sideQuestionIds?.indexOf(id) ?? -1;
+
+          // 先乐观移除父会话关联，失败时完整回滚
+          if (parent) {
+            set((state) => {
+              const liveParent = state.conversations[parentId];
+              if (!liveParent) return state;
+              return patch(state, parentId, removeSideQuestionAnnotation(liveParent, id));
+            });
+          }
+
+          let result: { ok: boolean; error?: string };
+          try {
+            result = await window.electronAPI.btw.dispose({
+              sessionId: id,
+              ...(btw.sessionFile ? { sessionFile: btw.sessionFile } : {}),
+            });
+          } catch (error) {
+            result = { ok: false, error: error instanceof Error ? error.message : String(error) };
+          }
+          if (!result.ok) {
+            set((state) => {
+              const liveParent = state.conversations[parentId];
+              if (!liveParent) return state;
+              // 仅把当前支线合并回最新父状态，避免覆写并发期间对其它支线的增改删
+              const nextIds = [...(liveParent.sideQuestionIds ?? [])];
+              if (!nextIds.includes(id)) {
+                const insertAt =
+                  previousIndex >= 0 ? Math.min(previousIndex, nextIds.length) : nextIds.length;
+                nextIds.splice(insertAt, 0, id);
+              }
+              const nextTitles = { ...(liveParent.sideQuestionTitles ?? {}) };
+              const restoredTitle = sanitizeSideQuestionTitle(previousTitle);
+              if (restoredTitle && !nextTitles[id]) nextTitles[id] = restoredTitle;
+              return patch(state, parentId, {
+                sideQuestionIds: nextIds,
+                sideQuestionTitles: nextTitles,
+              });
+            });
+            return { ok: false, error: result.error ?? 'delete failed' };
+          }
+
+          void window.electronAPI.settings.removeConversations?.([id]);
+          set((state) => {
+            const conversations = { ...state.conversations };
+            delete conversations[id];
+            return { conversations };
+          });
+          forgetCollapsedIfGone(get().conversations, id);
+          return { ok: true };
+        },
+
+        async resumeBtwConversation(id) {
           const conversation = get().conversations[id];
-          if (!conversation?.btwParentId) return;
+          if (
+            !conversation?.btwParentId ||
+            conversation.started ||
+            conversation.spawning ||
+            !conversation.sessionFile
+          ) {
+            return;
+          }
+          const settings = useSettingsStore.getState();
+          const project = settings.projects.find((p) => p.id === conversation.projectId);
+          if (!project) return;
+          const snapshot = useOauthCredentialStore.getState().snapshot;
+          const parent = get().conversations[conversation.btwParentId];
+          const resolution = resolveChatModel({
+            defaultModel: settings.defaultModel,
+            ...scopedDefaultModels(project, settings.projectGroups),
+            lastProviderId: conversation.lastProviderId ?? parent?.lastProviderId,
+            lastModelId: conversation.lastModelId ?? parent?.lastModelId,
+            providers: readMaterializedProviders(),
+            credentials: oauthCredentialContext(snapshot),
+            virtualModels: settings.virtualModels,
+          });
+          if (resolution.source === 'none') return;
+          const { providerId, modelId } = resolution;
+          set((state) => patch(state, id, { spawning: true }));
+          const spawned = window.electronAPI.btw.spawn({
+            sessionId: id,
+            parentConversationId: conversation.btwParentId,
+            providerId,
+            modelId,
+            rolePrompt: '',
+            resumeFile: conversation.sessionFile,
+            reasoningEnabled: conversation.reasoningEnabled,
+            thinkingLevel:
+              conversation.thinkingLevel === 'auto'
+                ? (conversation.resolvedThinkingLevel ?? 'medium')
+                : conversation.thinkingLevel,
+            approvalMode: parent?.approvalMode ?? conversation.approvalMode ?? 'full',
+            presetId: parent?.presetId ?? conversation.presetId,
+            loadLocalSkills: settings.loadLocalSkills,
+          });
+          const result = await spawned.catch(rejectedAction);
           set((state) =>
-            patch(state, id, { spawning: true, started: false, abortRequested: true })
+            result.ok
+              ? patch(state, id, {
+                  started: true,
+                  status: 'idle',
+                  error: undefined,
+                  lastProviderId: providerId,
+                  lastModelId: modelId,
+                })
+              : patch(state, id, { spawning: false, status: 'failed', error: result.error })
           );
-          await window.electronAPI.btw.dispose({ sessionId: id });
-          set((state) =>
-            patch(state, id, {
-              spawning: false,
-              started: false,
-              sessionFile: undefined,
-              messages: [],
-              queuedMessages: [],
-              pendingApprovals: [],
-              pendingAsks: [],
-              backgroundTasks: [],
-              subagents: [],
-              commands: [],
-              customEntries: [],
-              error: undefined,
-              status: 'idle',
-              btwRolePrompt: rolePrompt,
-              abortRequested: false,
-            })
+        },
+
+        async startSideQuestion(parentId, input) {
+          const parent = get().conversations[parentId];
+          if (!parent) return { ok: false, error: 'parent conversation unavailable' };
+          const hasParentHistory = parent.messages.length > 0 || Boolean(parent.sessionFile);
+          if (!hasParentHistory) {
+            return { ok: false, error: 'parent conversation has no messages' };
+          }
+          const settings = useSettingsStore.getState();
+          const project = settings.projects.find((p) => p.id === parent.projectId);
+          if (!project) return { ok: false, error: 'project unavailable' };
+
+          const sessionId = input.sessionId ?? crypto.randomUUID();
+          const oauthSnapshot = useOauthCredentialStore.getState().snapshot;
+          const resolution = resolveChatModel({
+            defaultModel: settings.defaultModel,
+            ...scopedDefaultModels(project, settings.projectGroups),
+            lastProviderId: input.providerId ?? parent.lastProviderId,
+            lastModelId: input.modelId ?? parent.lastModelId,
+            providers: readMaterializedProviders(),
+            credentials: oauthCredentialContext(oauthSnapshot),
+            virtualModels: settings.virtualModels,
+          });
+          const providerId =
+            input.providerId ?? (resolution.source === 'none' ? '' : resolution.providerId);
+          const modelId = input.modelId ?? (resolution.source === 'none' ? '' : resolution.modelId);
+          if (!providerId || !modelId) {
+            return { ok: false, error: 'no usable model' };
+          }
+
+          get().ensureBtwConversation({
+            id: sessionId,
+            projectId: parent.projectId,
+            btwParentId: parentId,
+            rolePrompt: buildSideQuestionRolePrompt(),
+            forkFrom: parentId,
+            lastProviderId: providerId,
+            lastModelId: modelId,
+            reasoningEnabled: parent.reasoningEnabled ?? settings.defaultReasoningEnabled,
+            thinkingLevel: (() => {
+              const inherited = parent.thinkingLevel ?? settings.defaultThinkingLevel;
+              return inherited === 'auto' ? (parent.resolvedThinkingLevel ?? 'medium') : inherited;
+            })(),
+            approvalMode: parent.approvalMode ?? 'full',
+            presetId: parent.presetId,
+          });
+
+          const question = input.question.trim();
+          if (!question && !(input.images && input.images.length > 0)) {
+            return { ok: true, sessionId };
+          }
+
+          const fallbackSnapshot =
+            !parent.started && !parent.sessionFile
+              ? snapshotMainConversation(parent.messages)
+              : undefined;
+          const wrapped = buildSideQuestionFirstMessage(question, { fallbackSnapshot });
+          const error = await get().send(
+            wrapped,
+            { providerId, modelId, cwd: project.path },
+            input.images,
+            sessionId
           );
+          if (error) {
+            const live = get().conversations[sessionId];
+            if (live && !live.started && !live.sessionFile) {
+              await get().disposeBtwConversation(sessionId);
+            }
+            return { ok: false, error };
+          }
+          return { ok: true, sessionId };
+        },
+
+        async promoteSideQuestion(id) {
+          const btw = get().conversations[id];
+          const parentId = btw?.btwParentId;
+          const parent = parentId ? get().conversations[parentId] : undefined;
+          const check = canPromoteSideQuestion({ btw, parent });
+          if (!check.ok || !btw || !parentId) {
+            return { ok: false, error: check.ok ? 'invalid side question' : check.reason };
+          }
+          if (!btw.started && btw.sessionFile) {
+            const ready = await wakeForFork(id);
+            if (!ready) return { ok: false, error: 'unable to restore side question' };
+          }
+          const liveBtw = get().conversations[id];
+          if (!liveBtw?.started) return { ok: false, error: 'side question not ready' };
+
+          const promotedTitle =
+            sanitizeSideQuestionTitle(parent?.sideQuestionTitles?.[id]) ||
+            sanitizeSideQuestionTitle(liveBtw.title);
+          const promotedNote = buildSideQuestionPromotedNote({
+            discardedSubagents: (liveBtw.subagents?.length ?? 0) > 0,
+            discardedTasks: (liveBtw.backgroundTasks?.length ?? 0) > 0,
+          });
+          const pendingDraftText = liveBtw.draftText;
+          const pendingDraftImages = liveBtw.draftImages;
+
+          let resolveFork!: (
+            res: { ok: true; conversationId: string } | { ok: false; error: string }
+          ) => void;
+          const forkSettled = new Promise<
+            { ok: true; conversationId: string } | { ok: false; error: string }
+          >((resolve) => {
+            resolveFork = resolve;
+          });
+
+          const newId = await forkConversation(
+            get,
+            set,
+            id,
+            { turnIndexFromEnd: 0 },
+            (targetId) => {
+              promotedForkWaiters.set(targetId, {
+                resolve: resolveFork,
+                title: promotedTitle,
+                promotedNote,
+                draftText: pendingDraftText,
+                draftImages: pendingDraftImages,
+              });
+            }
+          );
+          if (!newId) return { ok: false, error: 'fork failed' };
+
+          const outcome = await Promise.race([
+            forkSettled,
+            new Promise<{ ok: false; error: string }>((resolve) =>
+              window.setTimeout(() => resolve({ ok: false, error: 'fork timed out' }), 15_000)
+            ),
+          ]);
+          promotedForkWaiters.delete(newId);
+          if (!outcome.ok) return outcome;
+
+          await get().disposeBtwConversation(id);
+          return outcome;
+        },
+
+        enqueueSideQuestionQuote(parentId, quote) {
+          if (!parentId || !quote.text.trim()) return;
+          const list = pendingSideQuestionQuotes.get(parentId) ?? [];
+          list.push(quote);
+          pendingSideQuestionQuotes.set(parentId, list);
+        },
+
+        consumeSideQuestionQuotes(parentId) {
+          const list = pendingSideQuestionQuotes.get(parentId);
+          if (!list || list.length === 0) return [];
+          pendingSideQuestionQuotes.delete(parentId);
+          return list;
         },
 
         async disposeBtwConversation(id) {
           const conversation = get().conversations[id];
           if (!conversation?.btwParentId) return;
-          await window.electronAPI.btw.dispose({ sessionId: id });
+          const parentId = conversation.btwParentId;
+          await window.electronAPI.btw
+            .dispose({
+              sessionId: id,
+              ...(conversation.sessionFile ? { sessionFile: conversation.sessionFile } : {}),
+            })
+            .catch(() => ({ ok: false }));
+          void window.electronAPI.settings.removeConversations?.([id]);
           set((state) => {
             const conversations = { ...state.conversations };
             delete conversations[id];
+            const parent = conversations[parentId];
+            if (parent) {
+              conversations[parentId] = {
+                ...parent,
+                ...removeSideQuestionAnnotation(parent, id),
+              };
+            }
             return { conversations };
           });
           forgetCollapsedIfGone(get().conversations, id);
@@ -4057,9 +4442,16 @@ export const useSessionsStore = create<SessionsState>()(
             spawnTitle = arg.slice(0, 40);
             text = startGoalPrompt(arg);
           }
+          const draftRestoreText = conversation.btwParentId
+            ? stripSideQuestionWrapper(submittedText)
+            : submittedText;
           // 工作区迁移/回退提醒：随下一条实际发出的消息前置注入一次（同 goal 模式，可见）
           // 标题总结的输入在注入前定格：goal 用目标原文，普通消息清洗掉内部引用块与引导行
-          const titleSummarySource = goalMatch?.[1]?.trim() ?? cleanTitleSummarySource(text);
+          const titleSummarySource =
+            goalMatch?.[1]?.trim() ??
+            cleanTitleSummarySource(
+              conversation.btwParentId ? stripSideQuestionWrapper(text) : text
+            );
           const workspaceNote = conversation.pendingWorkspaceNote;
           // 注入即清（防连发重复注入）；同步失败把原文退回输入框时要把它写回，否则重发只剩原文
           const injectedWorkspaceNote =
@@ -4171,16 +4563,29 @@ export const useSessionsStore = create<SessionsState>()(
             })
           );
           if (!conversation.started && !conversation.spawning) {
-            set((state) =>
-              patch(state, id, {
+            const fallbackSpawnTitle =
+              conversation.title ||
+              spawnTitle ||
+              (conversation.btwParentId
+                ? btwTabTitle(text) || extractRepresentativeTitle(stripSideQuestionWrapper(text))
+                : extractRepresentativeTitle(text));
+            set((state) => {
+              let next = patch(state, id, {
                 spawning: true,
-                title:
-                  conversation.title ||
-                  spawnTitle ||
-                  // 代表行提炼：chat 引用块折叠成 @标题，跳过无业务意义引导行，与 firstUserText 同规则
-                  extractRepresentativeTitle(text),
-              })
-            );
+                title: fallbackSpawnTitle,
+              });
+              if (conversation.btwParentId) {
+                const parent = next.conversations[conversation.btwParentId];
+                if (parent) {
+                  next = patch(
+                    next,
+                    conversation.btwParentId,
+                    addSideQuestionAnnotation(parent, id, fallbackSpawnTitle)
+                  );
+                }
+              }
+              return next;
+            });
             // invoke 被拒同 ok:false 收尾，否则 spawning 与乐观气泡永久残留
             const spawned: Promise<AgentActionResult> = conversation.btwParentId
               ? window.electronAPI.btw.spawn({
@@ -4188,8 +4593,10 @@ export const useSessionsStore = create<SessionsState>()(
                   parentConversationId: conversation.btwParentId,
                   providerId: target.providerId,
                   modelId: target.modelId,
-                  rolePrompt: conversation.btwRolePrompt ?? '',
-                  ...(conversation.btwForkFrom ? { forkFrom: conversation.btwForkFrom } : {}),
+                  rolePrompt: conversation.btwRolePrompt || buildSideQuestionRolePrompt(),
+                  ...(conversation.sessionFile
+                    ? { resumeFile: conversation.sessionFile }
+                    : { forkFrom: conversation.btwForkFrom ?? conversation.btwParentId }),
                   reasoningEnabled: conversation.reasoningEnabled,
                   thinkingLevel:
                     conversation.thinkingLevel === 'auto'
@@ -4238,8 +4645,8 @@ export const useSessionsStore = create<SessionsState>()(
             const result = await spawned.catch(rejectedAction);
             if (!result.ok) {
               // 与 deliver 失败同口径：收回回显、原文退回输入框，不留“看起来发出去了”的假象
-              set((state) =>
-                patch(state, id, {
+              set((state) => {
+                let next = patch(state, id, {
                   spawning: false,
                   status: 'failed',
                   error: result.error,
@@ -4250,13 +4657,30 @@ export const useSessionsStore = create<SessionsState>()(
                   ...(images?.length
                     ? {
                         queuedMessages: [
-                          { id: crypto.randomUUID(), text: submittedText, images },
+                          { id: crypto.randomUUID(), text: draftRestoreText, images },
                           ...(state.conversations[id].queuedMessages ?? []),
                         ],
                       }
-                    : { draftText: submittedText }),
-                })
-              );
+                    : { draftText: draftRestoreText }),
+                });
+                // 支线首次启动失败时回滚父会话上的挂接记录，不留悬空引用
+                const failedConv = next.conversations[id];
+                if (
+                  failedConv?.btwParentId &&
+                  !failedConv.sessionFile &&
+                  failedConv.messages.length === 0
+                ) {
+                  const parent = next.conversations[failedConv.btwParentId];
+                  if (parent) {
+                    next = patch(
+                      next,
+                      failedConv.btwParentId,
+                      removeSideQuestionAnnotation(parent, id)
+                    );
+                  }
+                }
+                return next;
+              });
               return result.error ?? 'spawn failed';
             }
             set((state) =>
@@ -4291,17 +4715,24 @@ export const useSessionsStore = create<SessionsState>()(
             get().conversations[id]?.status === 'running' ? 'steer' : 'prompt',
             {
               deliveryId,
-              restore: { kind: 'draft', text: submittedText, workspaceNote: injectedWorkspaceNote },
+              restore: {
+                kind: 'draft',
+                text: draftRestoreText,
+                workspaceNote: injectedWorkspaceNote,
+              },
             }
           );
         },
 
         async resumeConversation(id, options) {
           const conversation = get().conversations[id];
+          if (conversation?.btwParentId) {
+            await get().resumeBtwConversation(id);
+            return;
+          }
           if (
             !conversation ||
             conversation.queuedStart ||
-            conversation.btwParentId ||
             conversation.started ||
             conversation.spawning ||
             // 工作区迁移中：此刻 resume 会用错 cwd 把会话复活（spawning 会被 worker 事件清掉，挡不住）
@@ -4410,7 +4841,13 @@ export const useSessionsStore = create<SessionsState>()(
                   messages: result.messages,
                   ...(result.customEntries?.length ? { customEntries: result.customEntries } : {}),
                 });
-                return next === current ? state : patch(state, id, next);
+                const boundary = readSideQuestionBoundaryIndex(next.customEntries);
+                return next === current
+                  ? state
+                  : patch(state, id, {
+                      ...next,
+                      ...(boundary !== undefined ? { btwBoundaryIndex: boundary } : {}),
+                    });
               });
             } catch {
               // 翻页失败保持已有尾窗，下次到顶再试
@@ -5518,6 +5955,24 @@ export const useSessionsStore = create<SessionsState>()(
         for (const patch of flushBufferedConversationsPatches()) {
           useSessionsStore.setState((state) => applySequencedConversationsPatch(state, patch));
         }
+        // 清理父会话里已不存在对应支线会话的残留引用
+        useSessionsStore.setState((state) => {
+          const validIds = new Set(Object.keys(state.conversations));
+          let changed = false;
+          const conversations = { ...state.conversations };
+          for (const [id, conv] of Object.entries(conversations)) {
+            if (!conv.sideQuestionIds?.length) continue;
+            const pruned = pruneDanglingSideQuestions(conv, validIds);
+            const sameIds =
+              (pruned.sideQuestionIds?.length ?? 0) === conv.sideQuestionIds.length &&
+              (pruned.sideQuestionIds ?? []).every((v, i) => v === conv.sideQuestionIds?.[i]);
+            if (!sameIds) {
+              conversations[id] = { ...conv, ...pruned };
+              changed = true;
+            }
+          }
+          return changed ? { conversations } : state;
+        });
         // 刷新时 worker 仍活着：只补当前正在看的会话正文。其它会话点开再 snapshot。
         const state = useSessionsStore.getState();
         const viewed = viewedFromState(state);
@@ -5675,6 +6130,7 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
       return;
     }
     const optimistic = latest.messages.filter((message) => message.optimistic);
+    const tailBoundary = readSideQuestionBoundaryIndex(result.customEntries ?? []);
     useSessionsStore.setState({
       conversations: {
         ...useSessionsStore.getState().conversations,
@@ -5682,6 +6138,7 @@ async function hydrateParentHistoryTail(conversationId: string): Promise<void> {
           ...latest,
           messages: optimistic.length > 0 ? [...result.messages, ...optimistic] : result.messages,
           customEntries: result.customEntries ?? [],
+          ...(tailBoundary !== undefined ? { btwBoundaryIndex: tailBoundary } : {}),
           historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
           ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
           ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),
@@ -5775,6 +6232,7 @@ window.electronAPI?.agent?.onParentHistoryTailRefreshed?.((conversationId, resul
     return;
   }
   const optimistic = latest.messages.filter((message) => message.optimistic);
+  const tailBoundary = readSideQuestionBoundaryIndex(result.customEntries ?? []);
   useSessionsStore.setState({
     conversations: {
       ...useSessionsStore.getState().conversations,
@@ -5782,6 +6240,7 @@ window.electronAPI?.agent?.onParentHistoryTailRefreshed?.((conversationId, resul
         ...latest,
         messages: optimistic.length > 0 ? [...result.messages, ...optimistic] : result.messages,
         customEntries: result.customEntries ?? [],
+        ...(tailBoundary !== undefined ? { btwBoundaryIndex: tailBoundary } : {}),
         historyBaseIndex: result.baseIndex > 0 ? result.baseIndex : undefined,
         ...(result.priorGenerations ? { priorGenerations: result.priorGenerations } : {}),
         ...(result.messages.length === 0 && hasPrior ? { historyLoadAttempted: true } : {}),
@@ -6057,6 +6516,16 @@ export function peekConversation(
 }
 
 const localForkTargets = new Set<string>();
+const promotedForkWaiters = new Map<
+  string,
+  {
+    resolve: (res: { ok: true; conversationId: string } | { ok: false; error: string }) => void;
+    title: string;
+    promotedNote: string;
+    draftText?: string;
+    draftImages?: AttachedImage[];
+  }
+>();
 
 async function forkConversation(
   get: () => {
@@ -6069,7 +6538,8 @@ async function forkConversation(
   },
   _set: unknown,
   sourceId: string,
-  anchor: { entryId: string } | { turnIndexFromEnd: number }
+  anchor: { entryId: string } | { turnIndexFromEnd: number },
+  onTargetCreated?: (targetId: string) => void
 ): Promise<string | null> {
   const source = get().conversations[sourceId];
   if (
@@ -6083,17 +6553,20 @@ async function forkConversation(
     return null;
   }
   if (source.status === 'running' && forkAnchorIsOpenTurn(source.messages, anchor)) return null;
+  const authoritySourceId = source.btwParentId ?? source.id;
   const targetId = await get().newConversation(source.projectId, {
     forkedFrom: {
-      conversationId: source.id,
+      conversationId: authoritySourceId,
       entryId: 'entryId' in anchor ? anchor.entryId : `turn:${anchor.turnIndexFromEnd}`,
     },
   });
   if (!targetId) return null;
   localForkTargets.add(targetId);
+  onTargetCreated?.(targetId);
   const result = await window.electronAPI.agent.fork(sourceId, targetId, anchor);
   if (!result.ok) {
     localForkTargets.delete(targetId);
+    promotedForkWaiters.delete(targetId);
     get().removeConversation(targetId);
     return null;
   }

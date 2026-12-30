@@ -1,3 +1,4 @@
+import { detectBtwCommand } from '@shared/btw';
 import { agentTypeDisplayName } from '@shared/builtinAgents';
 import { activeBuiltinSkills } from '@shared/builtinSkills';
 import { conversationDotTone, userAskCount } from '@shared/conversationDotTone';
@@ -21,6 +22,7 @@ import { useMemberName } from '@/hooks/useMemberName';
 import { toChatMentionCandidates } from '@/hooks/useMentionSearch';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
+import { closeSideQuestionTab, openSideQuestionTab } from '@/lib/sidePanelDock';
 import { unusableDefaultMessage } from '@/lib/unusableModel';
 import { useMaterializedProviders, useUsableProviders } from '@/stores/modelDirectory/useProviders';
 import { oauthCredentialContext, useOauthCredentialStore } from '@/stores/oauthCredentials';
@@ -52,7 +54,6 @@ import { insertComposerText, requestFocusComposer } from './composerMentionBridg
 import { routeComposerPayload } from './composerRouting';
 import { GoalBar } from './GoalBar';
 import { extractRecentIntentTurns } from './intentPredictionState';
-import { LearnButton } from './LearnButton';
 import { MarkdownLinkContext } from './Markdown';
 import { MessageQueue } from './MessageQueue';
 import { CHAT_COL, type MessageTimelineHandle } from './MessageTimeline';
@@ -101,7 +102,6 @@ export function ChatView() {
   const virtualModels = useSettingsStore((state) => state.virtualModels);
   const customAgentTypes = useSettingsStore((state) => state.agentTypes);
   const defaultModel = useSettingsStore((state) => state.defaultModel);
-  const learnButtonEnabled = useSettingsStore((state) => state.learnButtonEnabled);
   const projects = useSettingsStore((state) => state.projects);
   const projectGroups = useSettingsStore((state) => state.projectGroups);
   const presets = useSettingsStore((state) => state.presets);
@@ -320,6 +320,10 @@ export function ChatView() {
       name: '/plan',
       description: t('Plan mode: research read-only, then approve a plan (/plan [task] · off)'),
     };
+    const btw = {
+      name: '/btw',
+      description: t('Ask a quick question without interrupting the main conversation.'),
+    };
     const fromSettings = skills
       .filter((skill) => skill.enabled !== false)
       .map((skill) => ({
@@ -339,6 +343,7 @@ export function ChatView() {
     }));
     // 设置里登记的同名技能优先；项目扫描和会话命令里的副本不再各占一行
     return dedupeSlashCommands([
+      ...(project?.kind !== 'secretary' ? [btw] : []),
       goal,
       compact,
       ...(planAvailable ? [plan] : []),
@@ -356,6 +361,7 @@ export function ChatView() {
     chromeCommands,
     pluginCommands,
     planAvailable,
+    project?.kind,
   ]);
 
   const timelineRef = useRef<MessageTimelineHandle>(null);
@@ -419,6 +425,52 @@ export function ChatView() {
 
   const submitComposer = (payload: ComposerPayload, redirect = false): boolean => {
     if (!payload.recipient && !project) return false;
+    // /btw 支线提问快捷入口：不打断主对话，在侧栏打开支线并立即发送
+    if (!payload.recipient && !chrome.displayedParentId && project?.kind !== 'secretary') {
+      const btwCmd = detectBtwCommand(payload.text);
+      if (btwCmd) {
+        const parent = useSessionsStore.getState().conversations[chrome.id];
+        const parentHasHistory = Boolean(
+          parent && (parent.messages.length > 0 || parent.sessionFile)
+        );
+        if (!parentHasHistory) {
+          addToast({
+            type: 'warning',
+            title: t('Send a message in the main conversation first to ask a side question'),
+          });
+          return false;
+        }
+        if (!selectedProviderId || !effectiveModelId) {
+          if (modelBlockMessage) addToast({ type: 'error', title: modelBlockMessage });
+          return false;
+        }
+        const sessionId = openSideQuestionTab(chrome.id, undefined, {
+          title: t('Side Question'),
+        });
+        if (btwCmd.question || payload.images.length > 0) {
+          void useSessionsStore
+            .getState()
+            .startSideQuestion(chrome.id, {
+              sessionId,
+              question: btwCmd.question,
+              images: payload.images,
+              providerId: selectedProviderId,
+              modelId: effectiveModelId,
+            })
+            .then((res) => {
+              if (!res.ok) {
+                closeSideQuestionTab(chrome.id, sessionId);
+                addToast({
+                  type: 'error',
+                  title: t('Failed to start side question'),
+                  description: res.error,
+                });
+              }
+            });
+        }
+        return true;
+      }
+    }
     // 不会发给 worker 的用法错误要在 Composer 清空草稿之前拒绝
     const usage = payload.recipient ? null : commandUsageError(payload.text);
     if (usage) {
@@ -549,6 +601,7 @@ export function ChatView() {
         onSuggestion={project ? pickSuggestion : undefined}
         timelineRef={timelineRef}
         quotable
+        canSideQuestion={!chrome.displayedParentId}
       />
 
       {/* 输入框常驻：时间线留底后，空间不够只压卡片摞，卡片摞内部滚动 */}
@@ -773,10 +826,6 @@ export function ChatView() {
                           }
                         />
                       ),
-                      learn:
-                        hasMessages && learnButtonEnabled ? (
-                          <LearnButton conversationId={chrome.id} />
-                        ) : null,
                       'add-image': <ComposerImageButton disabled={locked} />,
                     }}
                   />
