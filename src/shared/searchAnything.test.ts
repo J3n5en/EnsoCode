@@ -9,11 +9,13 @@ import {
   type BrowserSearchTab,
   buildSettingsCatalog,
   mergeBrowserSearchTabs,
+  parseGlobalSearchQuery,
   recentBrowserTabs,
   SEARCH_ANYTHING_BROWSER_LIMIT,
   SEARCH_ANYTHING_PROJECTS_LIMIT,
   SEARCH_ANYTHING_RECENT_BROWSER,
   SEARCH_ANYTHING_SETTINGS_LIMIT,
+  searchActionEntries,
   searchBrowserTabs,
   searchProjectEntries,
   searchSettingsEntries,
@@ -113,6 +115,31 @@ describe('recentBrowserTabs', () => {
     const tabs = Array.from({ length: 8 }, (_, i) => tab({ tabId: `t${i}`, at: i }));
     const recent = recentBrowserTabs(tabs, 2);
     expect(recent.map((t) => t.tabId)).toEqual(['t7', 't6']);
+  });
+});
+
+describe('parseGlobalSearchQuery & searchActionEntries', () => {
+  it('解析 > / @ / # 前缀语法', () => {
+    expect(parseGlobalSearchQuery('> new')).toEqual({
+      forcedCategory: 'actions',
+      cleanQuery: 'new',
+      prefix: '>',
+    });
+    expect(parseGlobalSearchQuery('@enso')).toEqual({
+      forcedCategory: 'projects',
+      cleanQuery: 'enso',
+      prefix: '@',
+    });
+    expect(parseGlobalSearchQuery('#proxy')).toEqual({
+      forcedCategory: 'settings',
+      cleanQuery: 'proxy',
+      prefix: '#',
+    });
+  });
+
+  it('支持按关键词检索快捷动作', () => {
+    const actions = [{ id: 'new-conv', title: 'New conversation', keywords: ['新建', 'chat'] }];
+    expect(searchActionEntries(actions, '新建').map((a) => a.id)).toEqual(['new-conv']);
   });
 });
 

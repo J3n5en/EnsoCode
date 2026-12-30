@@ -80,6 +80,7 @@ vi.mock('@/stores/sessions', async () => {
 vi.mock('lucide-react', () => {
   const Icon = () => createElement('span');
   return {
+    ArrowRight: Icon,
     Bot: Icon,
     Folder: Icon,
     Globe: Icon,
@@ -87,6 +88,7 @@ vi.mock('lucide-react', () => {
     Plus: Icon,
     Settings: Icon,
     Sparkles: Icon,
+    X: Icon,
     Zap: Icon,
   };
 });

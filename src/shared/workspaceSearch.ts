@@ -51,6 +51,8 @@ export interface WorkspaceSearchHit {
   archived?: boolean;
   parentConversationId?: string;
   coworkerId?: string;
+  /** 供跨类型 Top Hits 竞价的相关性分值 */
+  score?: number;
 }
 
 export interface WorkspaceSearchOptions {
@@ -100,24 +102,51 @@ function isTokenCharBefore(text: string, index: number): boolean {
   return isTokenCharAt(text, i);
 }
 
-function findTokenPrefixIndex(lower: string, token: string): number {
+function isCamelBoundaryAt(original: string, index: number): boolean {
+  if (index <= 0 || index >= original.length) return false;
+  const prev = original.charCodeAt(index - 1);
+  const curr = original.charCodeAt(index);
+  const prevLowerOrDigit = (prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57);
+  const currUpper = curr >= 65 && curr <= 90;
+  return prevLowerOrDigit && currUpper;
+}
+
+function findTokenPrefixIndex(lower: string, token: string, original?: string): number {
   let index = lower.indexOf(token);
   while (index >= 0) {
     if (!isTokenCharBefore(lower, index)) return index;
+    if (original && original.length === lower.length && isCamelBoundaryAt(original, index)) {
+      return index;
+    }
     index = lower.indexOf(token, index + 1);
   }
   return -1;
 }
 
-function fieldMatchesLower(lower: string, tokens: string[]): boolean {
+function camelAcronymMatches(original: string, token: string): boolean {
+  if (token.length < 2 || isCjkToken(token)) return false;
+  let ti = 0;
+  for (let i = 0; i < original.length && ti < token.length; i++) {
+    const isBoundary = i === 0 || !isTokenCharBefore(original, i) || isCamelBoundaryAt(original, i);
+    if (!isBoundary) continue;
+    if (original[i].toLowerCase() === token[ti]) ti += 1;
+  }
+  return ti === token.length;
+}
+
+function tokenMatchesField(lower: string, original: string, token: string): boolean {
+  if (isCjkToken(token)) return lower.includes(token);
+  if (findTokenPrefixIndex(lower, token, original) >= 0) return true;
+  return camelAcronymMatches(original, token);
+}
+
+function fieldMatchesLower(lower: string, tokens: string[], original = lower): boolean {
   if (tokens.length === 0) return false;
-  return tokens.every((token) =>
-    isCjkToken(token) ? lower.includes(token) : findTokenPrefixIndex(lower, token) >= 0
-  );
+  return tokens.every((token) => tokenMatchesField(lower, original, token));
 }
 
 function fieldMatches(text: string, tokens: string[]): boolean {
-  return fieldMatchesLower(text.toLowerCase(), tokens);
+  return fieldMatchesLower(text.toLowerCase(), tokens, text);
 }
 
 function inScope(doc: WorkspaceSearchDoc, options: WorkspaceSearchOptions): boolean {
@@ -145,9 +174,9 @@ export function highlightWorkspaceMatches(
       }
       continue;
     }
-    for (const match of lower.matchAll(TOKEN_RE)) {
-      if (match.index !== undefined && match[0].startsWith(token)) {
-        ranges.push([match.index, match.index + token.length]);
+    for (let index = lower.indexOf(token); index >= 0; index = lower.indexOf(token, index + 1)) {
+      if (!isTokenCharBefore(lower, index) || isCamelBoundaryAt(text, index)) {
+        ranges.push([index, index + token.length]);
       }
     }
   }
@@ -269,8 +298,28 @@ function pickPreparedField(
     for (const field of prepared.fields) {
       if (field.field !== kind) continue;
       const matched =
-        kind === 'id' ? field.lower.startsWith(idPrefix) : fieldMatchesLower(field.lower, tokens);
+        kind === 'id'
+          ? field.lower.startsWith(idPrefix)
+          : fieldMatchesLower(field.lower, tokens, field.text);
       if (matched) return field;
+    }
+  }
+  // 多词跨字段组合命中（例如「项目名 + 标题/正文关键词」）
+  if (tokens.length >= 2) {
+    const searchable = prepared.fields.filter((f) => f.field !== 'id');
+    const allCovered = tokens.every((token) =>
+      searchable.some((field) => tokenMatchesField(field.lower, field.text, token))
+    );
+    if (allCovered) {
+      for (const kind of FIELD_PRIORITY) {
+        if (kind === 'id') continue;
+        const hitField = searchable.find(
+          (field) =>
+            field.field === kind &&
+            tokens.some((token) => tokenMatchesField(field.lower, field.text, token))
+        );
+        if (hitField) return hitField;
+      }
     }
   }
   return undefined;
@@ -284,6 +333,8 @@ function rankedHit(
   query: string,
   currentProjectId: string
 ): RankedHit {
+  const rank = matchRank(doc, match.field, query, currentProjectId);
+  const score = rank === 0 ? 120 : rank === 1 ? 92 : rank === 2 ? 64 : 48;
   return {
     conversationId: doc.conversationId,
     projectId: doc.projectId,
@@ -295,7 +346,8 @@ function rankedHit(
     ...(doc.archived ? { archived: true } : {}),
     ...(doc.parentConversationId ? { parentConversationId: doc.parentConversationId } : {}),
     ...(doc.coworkerId ? { coworkerId: doc.coworkerId } : {}),
-    rank: matchRank(doc, match.field, query, currentProjectId),
+    score,
+    rank,
     lastActiveAt: doc.lastActiveAt,
   };
 }
