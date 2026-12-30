@@ -141,6 +141,7 @@ export const SETTINGS_STATE_FIELDS = [
   'autoCollapseTurns',
   'autoCollapseOldTurns',
   'autoCollapseOldTurnsHours',
+  'planApprovalFullText',
   'quoteSelectionButton',
   'learnButtonEnabled',
   'reminderBarVisible',
@@ -892,6 +893,10 @@ export function patchSettingsState(
   } else if (targetField === 'autoCollapseOldTurnsHours') {
     if (!isAutoCollapseOldTurnsHours(value)) {
       return { ok: false, error: 'Invalid old turn collapse age' };
+    }
+  } else if (targetField === 'planApprovalFullText') {
+    if (typeof value !== 'boolean') {
+      return { ok: false, error: 'Invalid plan approval full text switch' };
     }
   }
   const current = readSettings() ?? {};

@@ -3042,6 +3042,9 @@ export const zhTranslations: Record<string, string> = {
     '先出计划：只读调研，提交计划审批后再执行',
   'Plan response failed': '计划审批未送达',
   'Plan awaiting approval': '计划待审批',
+  'Show full plan while awaiting approval': '计划待审批时直接展示计划全文',
+  'When a plan is awaiting approval, show the complete plan text directly instead of a collapsible box; approval actions stay available and other approvals are unchanged':
+    '计划待审批时直接展示完整计划正文，不再折叠在可展开的审批框里；批准、修改意见、放弃等审批操作照常可用，其它审批不受影响',
   'What should change in this plan?': '这份计划需要怎么改？',
   'Discard and exit plan mode': '放弃并退出 Plan',
   'Send feedback': '发送修改意见',
