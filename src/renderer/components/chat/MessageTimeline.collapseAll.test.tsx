@@ -216,7 +216,8 @@ const render = (opts?: {
         running: opts?.running ?? false,
         emptyTitle: 'Project',
         virtualize: opts?.virtualize ?? false,
-        conversationId: opts?.conversationId ?? 'c1',
+        conversationId:
+          opts && 'conversationId' in opts ? opts.conversationId : 'c1',
       })
     )
   );
@@ -366,5 +367,49 @@ describe('轮次「全部收起」按钮', () => {
     expect(turnCollapseButtons()).toHaveLength(1);
     expect(bulkButtons()).toHaveLength(1);
     expect(bulkButtons()[0].parentElement).toBe(turnCollapseButtons()[0].parentElement);
+  });
+
+  it('running 为 true 时即使末轮数据带 canCollapse 也不写入持久化，并在新轮次完成后刷新按钮', async () => {
+    expandTurns('u1', 'u2');
+    // 模拟 running 切 true 但 items 尚未按 running 重建的瞬态（末轮 u3 仍带 canCollapse=true）
+    const staleRunningRows = buildTimeline(runningMessages, false);
+    await render({ rows: staleRunningRows, running: true });
+
+    await act(async () => bulkButtons()[0]?.click());
+    expect(storedTurnOverrides()).toEqual({ u1: true, u2: true });
+    expect(storedTurnOverrides().u3).toBeUndefined();
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0].textContent).toBe('Expand all turns');
+
+    // 新轮次完成（running 切回 false）：u3 保持展开，批量按钮切到 u3 末尾并恢复「全部收起」
+    await render({ rows: staleRunningRows, running: false });
+    expect(container.textContent).toContain('第三轮回答');
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0].textContent).toBe('Collapse all turns');
+    expect(
+      bulkButtons()[0].parentElement?.querySelector('[data-enso="turn-collapse"]')
+    ).not.toBeNull();
+  });
+
+  it('无 conversationId 的只读时间线只在本地覆盖，不写入持久化且重挂后重置', async () => {
+    await render({ conversationId: undefined, key: 'readonly-1' });
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0].textContent).toBe('Collapse all turns');
+
+    await act(async () => bulkButtons()[0]?.click());
+    expect(useTurnCollapseStore.getState().byConversation).toEqual({});
+    expect(collapsedTurnButtons()).toHaveLength(2);
+    expect(bulkButtons()[0].textContent).toBe('Expand all turns');
+
+    await act(async () => bulkButtons()[0]?.click());
+    expect(useTurnCollapseStore.getState().byConversation).toEqual({});
+    expect(collapsedTurnButtons()).toHaveLength(0);
+    expect(bulkButtons()[0].textContent).toBe('Collapse all turns');
+
+    // 收起后重挂：本地覆盖清零，回到默认自动折叠（第一轮收起、最后一轮展开）
+    await act(async () => bulkButtons()[0]?.click());
+    await render({ conversationId: undefined, key: 'readonly-2' });
+    expect(collapsedTurnButtons()).toHaveLength(1);
+    expect(bulkButtons()[0].textContent).toBe('Collapse all turns');
   });
 });

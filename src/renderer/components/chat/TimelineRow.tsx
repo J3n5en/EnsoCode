@@ -2601,7 +2601,7 @@ export function TurnCollapseAllButton({
     sessionCollapse?.collapseAll();
     collapseThinking();
     onCollapseGroups?.();
-    if (conversationId !== undefined) {
+    if (conversationId) {
       useTurnCollapseStore.getState().clearMessageCollapses(conversationId);
     }
   };
