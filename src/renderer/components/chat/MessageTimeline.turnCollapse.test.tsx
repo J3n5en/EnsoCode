@@ -21,6 +21,7 @@ const hydration = { hydrated: true };
 const foldCalls: {
   autoCollapse: boolean;
   oldTurnCutoff?: number;
+  pendingPlanKey?: string | null;
   overrides: ReadonlyMap<string, boolean>;
 }[] = [];
 const memoryStorage = new Map<string, string>();
@@ -54,12 +55,14 @@ vi.mock('./useFoldedTimeline', () => ({
     options: {
       autoCollapseCompletedTurns?: boolean;
       oldTurnCutoff?: number;
+      pendingPlanKey?: string | null;
       turnOverrides: ReadonlyMap<string, boolean>;
     }
   ) => {
     foldCalls.push({
       autoCollapse: options.autoCollapseCompletedTurns === true,
       oldTurnCutoff: options.oldTurnCutoff,
+      pendingPlanKey: options.pendingPlanKey,
       overrides: options.turnOverrides,
     });
     const out: TimelineItem[] = [];
@@ -526,5 +529,40 @@ describe('MessageTimeline 轮次折叠态跨重挂/翻页保持', () => {
     await mount({ conversationId: 'c1' });
 
     expect(foldCalls.at(-1)?.autoCollapse).toBe(false);
+  });
+
+  it('待审批计划会把对应计划行 key 传给折叠层，避免被旧轮次自动折叠吞掉', async () => {
+    const pendingPlan = { planId: 'plan-1', title: 'Refactor', text: 'Plan body' };
+    const planItems = [
+      {
+        kind: 'user',
+        key: '0',
+        turnId: 'q1',
+        text: 'q1',
+        images: [],
+        canCollapse: true,
+        timestamp: 1000,
+      },
+      {
+        kind: 'tool',
+        key: '1-0',
+        name: 'submit_plan',
+        summary: 'submit_plan',
+        output: 'ok',
+        state: 'ok',
+        edits: null,
+        writeContent: null,
+        todos: null,
+        durationMs: 1,
+        agentMeta: null,
+        plan: { title: 'Refactor', text: 'Plan body' },
+      },
+    ] as unknown as TimelineItem[];
+    await mount({
+      conversationId: 'c-plan',
+      items: planItems,
+      pendingPlan,
+    });
+    expect(foldCalls.at(-1)?.pendingPlanKey).toBe('1-0');
   });
 });

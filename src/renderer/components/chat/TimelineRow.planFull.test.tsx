@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineItem } from '@/stores/sessions/timeline';
+import { SessionCollapseProvider, SessionCollapseStore } from './sessionCollapse';
 import { TimelineRow } from './TimelineRow';
 
 const harness = vi.hoisted(() => ({
@@ -67,9 +68,12 @@ function setPlanApprovalFullText(value: boolean) {
   for (const listener of [...harness.settingsListeners]) listener();
 }
 
-async function mount(planPending: boolean) {
+async function mount(planPending: boolean, collapseStore?: SessionCollapseStore) {
+  const row = createElement(TimelineRow, { item: planItem(), planPending });
   await act(async () =>
-    root?.render(createElement(TimelineRow, { item: planItem(), planPending }))
+    root?.render(
+      collapseStore ? createElement(SessionCollapseProvider, { store: collapseStore }, row) : row
+    )
   );
 }
 
@@ -162,6 +166,28 @@ describe('时间线里的待审批计划全文', () => {
     expect(fullCard()).toBeNull();
     expect(collapsibleRow()).not.toBeNull();
     expect(titleToggle()).not.toBeNull();
+    expect(markdown()).toHaveLength(0);
+  });
+
+  it('全文卡片态不登记会话级全部收起，热切回可折叠态时保留原先的展开态', async () => {
+    const collapseStore = new SessionCollapseStore();
+    await mount(true, collapseStore);
+    await act(async () => titleToggle()?.click());
+    expect(markdown()).toHaveLength(1);
+
+    await act(async () => setPlanApprovalFullText(true));
+    expect(fullCard()).not.toBeNull();
+
+    // 全文卡片不可折叠：此时触发会话级全部收起不应清空隐藏的 expanded
+    await act(async () => collapseStore.collapseAll());
+    expect(fullCard()).not.toBeNull();
+
+    await act(async () => setPlanApprovalFullText(false));
+    expect(collapsibleRow()).not.toBeNull();
+    expect(markdown()).toHaveLength(1);
+
+    // 回到可折叠态后，会话级全部收起照常收起它
+    await act(async () => collapseStore.collapseAll());
     expect(markdown()).toHaveLength(0);
   });
 });

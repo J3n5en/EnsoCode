@@ -691,4 +691,41 @@ describe('projectMessage', () => {
       },
     ]);
   });
+
+  it('submit_plan 合法 32KB 正文带首尾空白时先 trim 再投影，不因空白触发误截断', () => {
+    const exactMax = 'p'.repeat(PROJECTED_TEXT_LIMIT);
+    const projected = projectMessage({
+      role: 'assistant',
+      content: [
+        {
+          type: 'toolCall',
+          id: 'call-plan-max',
+          name: 'submit_plan',
+          arguments: { title: '  Refactor login  ', plan: `\n${exactMax}\n` },
+        },
+      ],
+    });
+    expect(projected?.content[0]).toEqual({
+      type: 'toolCall',
+      id: 'call-plan-max',
+      name: 'submit_plan',
+      arguments: { title: 'Refactor login', plan: exactMax },
+    });
+
+    const oversized = projectMessage({
+      role: 'assistant',
+      content: [
+        {
+          type: 'toolCall',
+          id: 'call-plan-over',
+          name: 'submit_plan',
+          arguments: { title: 'T', plan: `${exactMax}extra` },
+        },
+      ],
+    });
+    expect(oversized?.content[0]).toMatchObject({
+      type: 'toolCall',
+      arguments: { title: 'T', plan: `${exactMax}\n…` },
+    });
+  });
 });
