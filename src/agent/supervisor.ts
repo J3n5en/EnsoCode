@@ -223,6 +223,8 @@ import {
   recentReviewMessages,
 } from './approvalReview';
 import { approvalReviewResultExtension } from './approvalReviewRecords';
+import { artifactSessionDir, forkArtifactDir } from './artifacts/store';
+import { createArtifactTool } from './artifacts/tool';
 import { AskManager, createAskTool } from './ask';
 import { ensureAssistantUsage } from './assistantUsage';
 import {
@@ -526,7 +528,11 @@ import { ACTIVE_WORKFLOW_RUN_IDS, createWorkflowTool, WORKFLOW_STOPPED_BY_USER }
 import { claimInterruptedWorkflowRuns } from './workflowJournal';
 import { listWorkflowPresets, loadWorkflowPreset, workflowPresetRoots } from './workflowPresets';
 import { WorkspaceClaims, withExclusiveCommand, withFileClaims } from './workspaceClaims';
-import { VIZ_GUIDANCE_PROMPT, WORKSPACE_POLICY_PROMPT } from './workspacePolicy';
+import {
+  ARTIFACT_GUIDANCE_PROMPT,
+  VIZ_GUIDANCE_PROMPT,
+  WORKSPACE_POLICY_PROMPT,
+} from './workspacePolicy';
 import { WorkspaceSwitchGate, workspaceBranchContextExtension } from './workspaceSwitch';
 import { extractEditTargetPath, withWritePreflight, withWriteScope } from './writeScope';
 
@@ -1046,6 +1052,7 @@ function createSessionResourceLoader(options: {
       ...(options.deferredContinue ? [options.deferredContinue] : []),
       appendSystemPromptExtension('workspace-policy', WORKSPACE_POLICY_PROMPT),
       appendSystemPromptExtension('viz-guidance', VIZ_GUIDANCE_PROMPT),
+      appendSystemPromptExtension('artifact-guidance', ARTIFACT_GUIDANCE_PROMPT),
       ...(options.childContract
         ? [appendSystemPromptExtension('subagent-contract', SUBAGENT_CONTRACT_PROMPT)]
         : []),
@@ -3250,6 +3257,15 @@ export class SessionSupervisor {
           (sessionFile) =>
             SessionManager.open(sessionFile, managed.session.sessionManager.getCustomSessionDir())
         );
+        if (branched.ok) {
+          try {
+            forkArtifactDir(
+              this.restartDataDir(),
+              managed.identity.sessionId,
+              command.targetConversationId
+            );
+          } catch {}
+        }
         this.options.emit({
           type: 'fork-done',
           identity: managed.identity,
@@ -4826,6 +4842,10 @@ export class SessionSupervisor {
         [
           ...planGated(sessionTools),
           ...builtin('plan', [createSubmitPlanTool(planHost, randomUUID)]),
+          createArtifactTool({
+            agentDataDir: this.restartDataDir(),
+            conversationId: sessionId,
+          }),
         ],
         { runaway, budget }
       ),
@@ -4954,6 +4974,7 @@ export class SessionSupervisor {
     );
     // 不看起始模型：桥对其他模型是空操作，会话中途切到 agy 也接得上
     const agyTemp = sessionTempDir(sessionId, { cwd });
+    const agyArtifacts = artifactSessionDir(this.restartDataDir(), sessionId);
     attachAgyBridgeToSession(session, {
       ensoSessionId: sessionId,
       cwd,
@@ -4961,7 +4982,11 @@ export class SessionSupervisor {
       clientVersion: appVersion,
       gate,
       planActive: () => plan.state().active,
-      readRoots: () => [cwd, ...(agyTemp ? [agyTemp] : [])],
+      readRoots: () => [
+        cwd,
+        ...(agyTemp ? [agyTemp] : []),
+        ...(agyArtifacts ? [agyArtifacts] : []),
+      ],
       ...(persona ? { persona: () => persona.current } : {}),
       skills: () => session.resourceLoader.getSkills().skills,
     });

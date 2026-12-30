@@ -52,6 +52,7 @@ export const TOOL_LABEL_KEYS: Partial<Record<string, string>> = {
   web_search: 'Web search',
   web_fetch: 'Web fetch',
   todo: 'Todos',
+  artifact: 'Artifact',
   plan_graph: 'Plan graph',
   distill_asset: 'Distill asset',
 };

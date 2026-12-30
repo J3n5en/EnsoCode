@@ -1,3 +1,4 @@
+import { parseArtifactUserMessage } from '@shared/artifacts';
 import { splitChatReferences } from '@shared/bots/composerRefs';
 import { parseBotInjectedMessage } from '@shared/bots/injectedMessage';
 import { stripBotNotesUpdate } from '@shared/bots/notes';
@@ -163,6 +164,7 @@ import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { PluginArtifactsCard } from '../../plugins/artifactViews';
 import { PluginIcon } from '../../plugins/PluginIcon';
 import { PluginMessageActions, PluginThinkingBody, PluginToolCardSlot } from '../../plugins/slots';
+import { ArtifactChatCard, InlineArtifactReviewCard } from '../artifacts/ArtifactChatCards';
 import { ApprovalReviewBar } from './ApprovalReviewBar';
 import { AskUserResult } from './AskUserResult';
 import { parseAgentNotification, type SubagentNotice } from './agentNotification';
@@ -1802,6 +1804,7 @@ export const TimelineRow = memo(function TimelineRow({
       const fromMain = item.text ? isFromMainAgent(item.text) : false;
       const isCollapsed = item.collapsed === true;
       const copyText = item.hostTaskWrapUp ? withoutTaskWrapUp(item.text) : item.text;
+      const artifactReview = item.text ? parseArtifactUserMessage(item.text) : null;
       return (
         <div
           data-enso="message-user"
@@ -1822,15 +1825,24 @@ export const TimelineRow = memo(function TimelineRow({
           {item.text && (
             <MessageCollapseScope id={item.turnId ?? item.key} conversationId={conversationId}>
               <MessageSearchHitContext value={activeNth >= 0 ? `${searchQuery}#${activeNth}` : ''}>
-                <UserText
-                  text={item.text}
-                  searchQuery={searchQuery}
-                  activeNth={activeNth}
-                  thumbnails={item.images.length}
-                  align={fromMain ? 'start' : 'end'}
-                  hostTaskWrapUp={item.hostTaskWrapUp === true}
-                  at={item.timestamp}
-                />
+                {artifactReview ? (
+                  <div className="w-full max-w-xl">
+                    <InlineArtifactReviewCard
+                      parsed={artifactReview}
+                      conversationId={conversationId}
+                    />
+                  </div>
+                ) : (
+                  <UserText
+                    text={item.text}
+                    searchQuery={searchQuery}
+                    activeNth={activeNth}
+                    thumbnails={item.images.length}
+                    align={fromMain ? 'start' : 'end'}
+                    hostTaskWrapUp={item.hostTaskWrapUp === true}
+                    at={item.timestamp}
+                  />
+                )}
               </MessageSearchHitContext>
             </MessageCollapseScope>
           )}
@@ -3747,6 +3759,16 @@ function ToolRow({
   if (item.todos && item.todos.length > 0) return <TodoRow todos={item.todos} />;
   if (item.name.startsWith('goal_')) return <GoalSignalRow item={item} />;
   if (item.plan && item.state !== 'error') return <PlanRow plan={item.plan} />;
+  if (item.artifactCard && item.state !== 'error' && conversationId) {
+    return (
+      <ArtifactChatCard
+        conversationId={conversationId}
+        relPath={item.artifactCard.path}
+        fallbackTitle={item.artifactCard.title}
+        fallbackSummary={item.artifactCard.summary}
+      />
+    );
+  }
 
   return (
     <div
@@ -4278,7 +4300,12 @@ function ShellRunStatusLive({
 /** 日志式工具行：普通工具行与工具组头，相邻时贴紧排 */
 export function isToolStepRow(item: TimelineItem): boolean {
   if (item.kind === 'tool-group') return true;
-  return item.kind === 'tool' && !item.todos?.length && !item.name.startsWith('goal_');
+  return (
+    item.kind === 'tool' &&
+    !item.todos?.length &&
+    !item.name.startsWith('goal_') &&
+    !item.artifactCard
+  );
 }
 
 const firstLine = (text: string): string => stripAnsi(text.split('\n', 1)[0] ?? '');

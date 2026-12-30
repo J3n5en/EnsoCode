@@ -1,6 +1,20 @@
 import type { AgyAuthStatus, AgyModelOption } from '@shared/agy/types';
 import type { AppIconResult, AppIconState } from '@shared/appIcon';
 import type { AppLogEntry, LogExportResult, LogSummaryLevel } from '@shared/appLog';
+import type {
+  ArtifactApprovalStatus,
+  ArtifactChangedEvent,
+  ArtifactCommentThread,
+  ArtifactExportResult,
+  ArtifactOpenWindowResult,
+  ArtifactProceedResult,
+  ArtifactReadResult,
+  ArtifactReviewSubmitResult,
+  ArtifactSaveEditResult,
+  ArtifactSelection,
+  ArtifactSnapshot,
+  ArtifactVersionSummary,
+} from '@shared/artifacts';
 import type { BotTemplateLibrary } from '@shared/bots/templateLibrary';
 import type {
   BrowserLiveAckRequest,
@@ -2960,6 +2974,99 @@ const electronAPI = {
         | { requestId: string; ok: false; code: string; error: string }
     ): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke(IPC_CHANNELS.EXTENSION_PLUGINS_DRAFT_RESPONSE, response),
+  },
+
+  artifacts: {
+    list: (request: { conversationId: string }): Promise<ArtifactSnapshot[]> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_LIST, request),
+    read: (request: {
+      conversationId: string;
+      relPath: string;
+      version?: number;
+    }): Promise<ArtifactReadResult> => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_READ, request),
+    watch: (request: { conversationId: string }): Promise<boolean> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_WATCH, request),
+    unwatch: (request: { conversationId: string }): Promise<boolean> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_UNWATCH, request),
+    onChanged: (callback: (event: ArtifactChangedEvent) => void): (() => void) => {
+      const listener = (_e: unknown, event: ArtifactChangedEvent) => callback(event);
+      ipcRenderer.on(IPC_CHANNELS.ARTIFACTS_CHANGED, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.ARTIFACTS_CHANGED, listener);
+    },
+    saveEdit: (request: {
+      conversationId: string;
+      relPath: string;
+      content: string;
+      note?: string;
+    }): Promise<ArtifactSaveEditResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_SAVE_EDIT, request),
+    versions: (request: {
+      conversationId: string;
+      relPath: string;
+    }): Promise<ArtifactVersionSummary[]> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_VERSIONS, request),
+    restoreVersion: (request: {
+      conversationId: string;
+      relPath: string;
+      version: number;
+    }): Promise<ArtifactSaveEditResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_RESTORE_VERSION, request),
+    delete: (request: { conversationId: string; relPath: string }): Promise<boolean> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_DELETE, request),
+    exportFile: (request: {
+      conversationId: string;
+      relPath: string;
+    }): Promise<ArtifactExportResult> => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_EXPORT, request),
+    openWindow: (request: {
+      conversationId: string;
+      relPath: string;
+    }): Promise<ArtifactOpenWindowResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_OPEN_WINDOW, request),
+    listComments: (request: {
+      conversationId: string;
+      relPath?: string;
+      includeResolved?: boolean;
+    }): Promise<ArtifactCommentThread[]> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_COMMENTS_LIST, request),
+    createComment: (request: {
+      conversationId: string;
+      relPath: string;
+      body: string;
+      selection: ArtifactSelection;
+    }): Promise<ArtifactCommentThread | null> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_COMMENTS_CREATE, request),
+    replyComment: (request: {
+      conversationId: string;
+      relPath: string;
+      threadId: string;
+      body: string;
+    }): Promise<ArtifactCommentThread | null> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_COMMENTS_REPLY, request),
+    resolveComment: (request: {
+      conversationId: string;
+      relPath: string;
+      threadId: string;
+      resolved: boolean;
+    }): Promise<ArtifactCommentThread | null> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_COMMENTS_RESOLVE, request),
+    deleteComment: (request: {
+      conversationId: string;
+      relPath: string;
+      threadId: string;
+    }): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_COMMENTS_DELETE, request),
+    submitReview: (request: {
+      conversationId: string;
+      relPath: string;
+      approvalStatus?: ArtifactApprovalStatus;
+      note?: string;
+    }): Promise<ArtifactReviewSubmitResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_REVIEW_SUBMIT, request),
+    proceed: (request: {
+      conversationId: string;
+      relPath: string;
+      note?: string;
+    }): Promise<ArtifactProceedResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ARTIFACTS_PROCEED, request),
   },
 
   /** 仅远程浏览器里的 web-preload 提供 */

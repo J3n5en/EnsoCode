@@ -116,6 +116,7 @@ const TAKEOVER_CORE: ReadonlyArray<string | RegExp> = [
   'subagent',
   'workflow',
   'ask_user',
+  'artifact',
   ...TAKEOVER_CODING_CORE,
   ...SECRETARY_HOT,
   'todo',

@@ -3,6 +3,7 @@ import { registerAgyHandlers } from './agy';
 import { registerAppBadgeHandlers } from './appBadge';
 import { registerAppearanceHandlers } from './appearance';
 import { registerAppIconHandlers } from './appIcon';
+import { registerArtifactHandlers } from './artifacts';
 import { registerAssetHandlers } from './assets';
 import { registerMemberAgentTypes } from './botAgentTypes';
 import { registerBotHandlers } from './bots';
@@ -50,6 +51,7 @@ export function registerIpcHandlers(): void {
   registerAssetHandlers();
   registerExtensionPluginHandlers();
   registerAgentHandlers();
+  registerArtifactHandlers();
   registerSecretaryHandlers();
   registerSessionRecapHandlers();
   registerProxyHandlers();

@@ -17,3 +17,13 @@ export const WORKSPACE_POLICY_PROMPT = `# Working in the workspace
 export const VIZ_GUIDANCE_PROMPT = `# Rich visualizations
 - For complex charts or diagrams, you may reply with an \`\`\`html-viz fenced block holding self-contained HTML/SVG (inline <style>/<script> only, no external URLs, fonts or network requests); it renders in a sandboxed iframe.
 - Take every color from the CSS variables --enso-viz-bg, --enso-viz-surface, --enso-viz-fg, --enso-viz-muted, --enso-viz-border, --enso-viz-accent, --enso-viz-accent2, --enso-viz-grid (e.g. fill: var(--enso-viz-accent)) so it stays readable in both light and dark themes.`;
+
+/** 持久化产物（Markdown / 交互式 HTML / URL 书签等）使用指引 */
+export const ARTIFACT_GUIDANCE_PROMPT = `# Persistent Artifacts
+- Use the \`artifact\` tool for extensive Markdown reports, multi-iteration documents, rich interactive HTML dashboards/widgets, or actionable URL bookmarks (\`action: "url"\`). Keep tiny one-off inline charts in \`\`\`html-viz.
+- Artifacts are versioned automatically (\`v1\`, \`v2\`, …); use \`action: "patch"\` to make targeted edits instead of rewriting the whole file.
+- Interactive HTML artifacts run completely offline in a sandboxed iframe with built-in utility classes (Tailwind-like flex/grid/spacing/typography/surface classes, zero external CDNs), semantic theme tokens (\`--background\`, \`--card\`, \`--border\`, \`--foreground\`, \`--muted-foreground\`, \`--primary\`, \`--success\`, \`--warning\`, \`--error\`, \`--chart-1\`..\`--chart-6\`), and a live \`themechange\` event for \`<canvas>\`.
+- To let users live-tweak colors/numbers/options directly in the viewer without another turn, include \`<script type="application/json" data-enso-params>{"accent":{"type":"color","label":"Accent","value":"#5b4bd5"}}</script>\` and read \`var(--param-accent)\`.
+- To embed an HTML artifact inline inside your reply, write \`<artifact-embed path="dashboard.html"></artifact-embed>\`.
+- When you want the user to review and approve an artifact before you proceed, set \`requestFeedback: true\` and do not re-summarize the entire artifact in chat.
+- When the user sends review comments on an artifact, use \`artifact\` with \`action: "patch"\` to address them, then call \`action: "mark_comment_changed"\` (and \`reply_comment\` if needed) per thread id — only the user marks a thread resolved.`;

@@ -1,3 +1,4 @@
+import { ARTIFACT_EMBED_TAG_RE, extractEmbedTargetPath } from '@shared/artifacts';
 import { previewImageMime } from '@shared/markdownPreviewImage';
 import { isBuiltinToolEnabledForProject } from '@shared/types/builtinTools';
 import type { Element, ElementContent } from 'hast';
@@ -22,6 +23,7 @@ import {
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
+import { InlineArtifactEmbed, MarkdownCarousel } from '@/components/artifacts/ArtifactChatCards';
 import { revealLabel } from '@/components/sidepanel/fileTreeMenu';
 import { WorkspaceImagePreview } from '@/components/sidepanel/WorkspaceImagePreview';
 import {
@@ -1160,6 +1162,20 @@ export const markdownComponents: Components = {
     if (language?.toLowerCase() === 'mermaid') {
       return <MermaidRenderer code={source} streaming={streaming} />;
     }
+    if (language?.toLowerCase() === 'carousel') {
+      const slides = source
+        .split(/\r?\n?\s*<!--\s*slide\s*-->\s*\r?\n?/i)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (slides.length > 0) {
+        return (
+          <MarkdownCarousel
+            slides={slides}
+            renderSlide={(slide) => <Markdown text={slide} streaming={streaming} />}
+          />
+        );
+      }
+    }
     if (isHtmlVizLanguage(language)) {
       return (
         <HtmlVizRenderer
@@ -1372,6 +1388,74 @@ const leafMarkdownComponents: Components = {
   ),
 };
 
+type MarkdownEmbedSegment = { kind: 'markdown'; text: string } | { kind: 'embed'; relPath: string };
+
+/** 拆分顶层 <artifact-embed> / <agent-embed> 标签，跳过围栏代码块以免误伤示例 */
+function splitMarkdownArtifactEmbeds(source: string): MarkdownEmbedSegment[] | null {
+  if (!source.includes('artifact-embed') && !source.includes('agent-embed')) return null;
+  const lines = source.split('\n');
+  const segments: MarkdownEmbedSegment[] = [];
+  let buf: string[] = [];
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let foundEmbed = false;
+
+  const flush = () => {
+    if (buf.length > 0) {
+      segments.push({ kind: 'markdown', text: buf.join('\n') });
+      buf = [];
+    }
+  };
+
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const ch = marker[0] as '`' | '~';
+      if (!fenceChar) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+      } else if (
+        fenceChar === ch &&
+        marker.length >= fenceLen &&
+        /^\s*(?:`{3,}|~{3,})\s*$/.test(line)
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      buf.push(line);
+      continue;
+    }
+    if (fenceChar) {
+      buf.push(line);
+      continue;
+    }
+    ARTIFACT_EMBED_TAG_RE.lastIndex = 0;
+    let lastIdx = 0;
+    let lineHadEmbed = false;
+    for (const match of line.matchAll(ARTIFACT_EMBED_TAG_RE)) {
+      const relPath = extractEmbedTargetPath(match[1] ?? '');
+      if (!relPath) continue;
+      lineHadEmbed = true;
+      foundEmbed = true;
+      const before = line.slice(lastIdx, match.index);
+      if (before.trim()) buf.push(before);
+      flush();
+      segments.push({ kind: 'embed', relPath });
+      lastIdx = (match.index ?? 0) + match[0].length;
+    }
+    if (lineHadEmbed) {
+      const after = line.slice(lastIdx);
+      if (after.trim()) buf.push(after);
+    } else {
+      buf.push(line);
+    }
+  }
+  if (!foundEmbed) return null;
+  flush();
+  return segments;
+}
+
 /** assistant 正文的 markdown 渲染，样式内联为 Tailwind（项目未引入 typography 插件） */
 function MarkdownView({
   text,
@@ -1407,6 +1491,10 @@ function MarkdownView({
     () => (value: string, key: string) => markdownUrlTransform(value, key, allowLocalMarkdownLinks),
     [allowLocalMarkdownLinks]
   );
+  const embedSegments = useMemo(
+    () => (linkContext?.conversationId ? splitMarkdownArtifactEmbeds(source) : null),
+    [linkContext?.conversationId, source]
+  );
   return (
     <MarkdownCtx.Provider value={ctx}>
       <FileLinkGateContext.Provider value={gate}>
@@ -1417,14 +1505,38 @@ function MarkdownView({
             streaming && 't-stream-live'
           )}
         >
-          <ReactMarkdown
-            remarkPlugins={REMARK_PLUGINS}
-            rehypePlugins={REHYPE_PLUGINS}
-            components={leafSlot ? leafMarkdownComponents : markdownComponents}
-            urlTransform={urlTransform}
-          >
-            {source}
-          </ReactMarkdown>
+          {embedSegments && linkContext?.conversationId ? (
+            embedSegments.map((seg, idx) =>
+              seg.kind === 'embed' ? (
+                <InlineArtifactEmbed
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 顺序内嵌片段
+                  key={`embed:${idx}:${seg.relPath}`}
+                  conversationId={linkContext.conversationId}
+                  relPath={seg.relPath}
+                />
+              ) : (
+                <ReactMarkdown
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 顺序文本片段
+                  key={`md:${idx}`}
+                  remarkPlugins={REMARK_PLUGINS}
+                  rehypePlugins={REHYPE_PLUGINS}
+                  components={leafSlot ? leafMarkdownComponents : markdownComponents}
+                  urlTransform={urlTransform}
+                >
+                  {seg.text}
+                </ReactMarkdown>
+              )
+            )
+          ) : (
+            <ReactMarkdown
+              remarkPlugins={REMARK_PLUGINS}
+              rehypePlugins={REHYPE_PLUGINS}
+              components={leafSlot ? leafMarkdownComponents : markdownComponents}
+              urlTransform={urlTransform}
+            >
+              {source}
+            </ReactMarkdown>
+          )}
         </div>
       </FileLinkGateContext.Provider>
     </MarkdownCtx.Provider>

@@ -1,4 +1,5 @@
 import type { ApprovalReviewRecord } from '@shared/approvalReviewRecord';
+import { resolveUrlArtifactPath } from '@shared/artifacts';
 import type { ExitKind } from '@shared/exitInterrupt';
 import type { PluginArtifactInfo } from '@shared/extensionPlugins/protocol';
 import { liveActivityFoldDelayMs } from '@shared/liveActivityFoldDelay';
@@ -149,6 +150,13 @@ export type TimelineItem =
       dcgWarning?: DcgWarning;
       /** submit_plan 提交的计划；其它工具缺省 */
       plan?: { title: string; text: string } | null;
+      /** artifact 工具产出卡片（create / update / patch / url / restore_version） */
+      artifactCard?: {
+        action: string;
+        path: string;
+        title?: string;
+        summary?: string;
+      } | null;
       /** 联系主 agent / 队员、子代理 send 发出的正文，或子代理 spawn 交代的任务；其它工具缺省 */
       sentMessage?: string;
       /** memory_capture 记下的正文（写入回执不带正文）；其它工具缺省 */
@@ -1407,6 +1415,39 @@ function buildMessageTimeline(
             output,
             Boolean(result && !result.isError)
           );
+          const artifactCard = (() => {
+            if (part.name !== 'artifact' || !part.arguments || typeof part.arguments !== 'object') {
+              return null;
+            }
+            const a = part.arguments as Record<string, unknown>;
+            const action = typeof a.action === 'string' ? a.action : '';
+            if (
+              action !== 'create' &&
+              action !== 'update' &&
+              action !== 'patch' &&
+              action !== 'url' &&
+              action !== 'restore_version'
+            ) {
+              return null;
+            }
+            if (a.userFacing === false) return null;
+            const title =
+              typeof a.title === 'string' && a.title.trim() ? a.title.trim() : undefined;
+            const rawPath = typeof a.path === 'string' ? a.path.trim() : '';
+            const rel =
+              action === 'url'
+                ? resolveUrlArtifactPath(title ?? 'bookmark', rawPath || undefined)
+                : rawPath;
+            if (!rel) return null;
+            const summary =
+              typeof a.summary === 'string' && a.summary.trim() ? a.summary.trim() : undefined;
+            return {
+              action,
+              path: rel,
+              ...(title ? { title } : {}),
+              ...(summary ? { summary } : {}),
+            };
+          })();
           const fileChanges =
             part.name !== 'apply_patch'
               ? (result?.fileChanges ?? null)
@@ -1493,6 +1534,7 @@ function buildMessageTimeline(
             ...(part.name === 'submit_plan'
               ? { plan: extractSubmittedPlan(part.name, part.arguments) }
               : {}),
+            ...(artifactCard ? { artifactCard } : {}),
             ...(sentMessage ? { sentMessage } : {}),
             ...(captured?.content ? { memoryContent: captured.content } : {}),
             ...(asked ? { ask: asked.ask } : {}),
@@ -2700,7 +2742,8 @@ function foldPrepared(
         s.fileChanges?.length ||
         (s.imagePath && s.state !== 'error') ||
         s.name === 'todo' ||
-        s.name === 'submit_plan'
+        s.name === 'submit_plan' ||
+        s.artifactCard
       )
         return true;
       if (s.state !== 'running' && s.state !== 'reviewing') return false;

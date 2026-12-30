@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { useOpenChangesOnEdit } from '@/hooks/useOpenChangesOnEdit';
 import { eventToBinding } from '@/lib/keybindings';
+import { watchConversationArtifacts } from '@/stores/artifacts';
 import { useSecretaryStore } from '@/stores/secretary';
 import { useSessionsStore } from '@/stores/sessions';
 import { chatTimelineActivity } from '@/stores/sessions/messageCache';
@@ -259,6 +260,11 @@ export function ChatSessionTimeline({
     visibleMessages,
   ]);
   useOpenChangesOnEdit(timeline, peek ? undefined : conversationId);
+
+  useEffect(() => {
+    if (!conversationId) return;
+    return watchConversationArtifacts(conversationId);
+  }, [conversationId]);
 
   const timelineActivity = chatTimelineActivity({
     started,
