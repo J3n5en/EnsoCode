@@ -654,6 +654,28 @@ describe('agy session mid-turn steer and background work', () => {
     expect(prompts()[2]).toEqual([{ type: 'text', text: '照这张图改顶部栏' }]);
   });
 
+  it('does not resend an earlier user message before an adopted steer when no assistant reply separated them', async () => {
+    const { session, dir, prompts } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    const originalMsg = { role: 'user', content: [{ type: 'text', text: 'Tell a story' }] };
+    const steeredMsg = { role: 'user', content: [{ type: 'text', text: 'Stop. Reply steered' }] };
+    let steered = false;
+    await session.turn(
+      input(dir, [originalMsg], {
+        onEvent: () => {
+          if (!steered) steered = session.steer([steeredMsg]);
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    // 模拟原轮未落盘 assistant（例如仍在工具调用阶段就被 steer 打断），下一轮末尾出现 [originalMsg, steeredMsg]
+    const followUp = await session.turn(input(dir, [originalMsg, steeredMsg]));
+    expect(followUp.text).toBe('steered');
+    // 只允许发送过最初的 originalMsg 和插话 steeredMsg 共 2 次，绝不能在插话结束后把 originalMsg 重发一遍
+    expect(prompts()).toHaveLength(2);
+    expect(prompts()[1]).toEqual([{ type: 'text', text: 'Stop. Reply steered' }]);
+  });
+
   it('settles phase back to session-ready and scopes hasPendingSteer when an unadopted steer completes', async () => {
     const { session, dir } = await open({ FAKE_AGY_SCRIPT: 'steer' });
     const steeredMsg = { role: 'user', content: [{ type: 'text', text: '被撤回的插话' }] };

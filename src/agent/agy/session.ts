@@ -771,9 +771,12 @@ function adoptSteered(
     (segment) => segment.steerMatch !== undefined && !segment.sink && !segment.aborted
   );
   const adopted: Segment[] = [];
-  const unmatched: PromptMessage[] = [];
+  const unmatchedWithIndex: Array<{ index: number; message: PromptMessage }> = [];
+  let firstMatchedIndex = -1;
   let qIdx = 0;
-  for (const message of trailingUserMessages(messages)) {
+  const trailing = trailingUserMessages(messages);
+  for (let msgIdx = 0; msgIdx < trailing.length; msgIdx += 1) {
+    const message = trailing[msgIdx]!;
     let matched: Segment | undefined;
     for (let i = qIdx; i < queued.length; i += 1) {
       const candidate = queued[i]!;
@@ -786,9 +789,19 @@ function adoptSteered(
         break;
       }
     }
-    if (matched) adopted.push(matched);
-    else unmatched.push(message);
+    if (matched) {
+      if (firstMatchedIndex < 0) firstMatchedIndex = msgIdx;
+      adopted.push(matched);
+    } else {
+      unmatchedWithIndex.push({ index: msgIdx, message });
+    }
   }
+  // 排在首个已认领插话之前的 user 消息属于上一轮已发出的原消息（例如原轮未落盘 assistant 就被 steer 提前收口），
+  // 绝不能当作尾部未发送消息重发给 agy；仅保留排在已认领插话之后的未匹配消息顺序补发。
+  const unmatched =
+    firstMatchedIndex >= 0
+      ? unmatchedWithIndex.filter((entry) => entry.index > firstMatchedIndex).map((e) => e.message)
+      : unmatchedWithIndex.map((e) => e.message);
   return { adopted, unmatched };
 }
 
