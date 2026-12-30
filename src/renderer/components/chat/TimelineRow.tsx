@@ -2309,7 +2309,9 @@ function InterruptedRow({ item }: { item: Extract<TimelineItem, { kind: 'interru
 /** 中断的续跑入口：冷会话也能点（先唤醒再从断点续跑），与更新重启的续跑同一条路 */
 function InterruptedRetryButton() {
   const { t } = useI18n();
+  const host = useChatHost();
   const canRetry = useSessionsStore((state) => {
+    if (host && !host.canRetry) return false;
     const conversation = displayedConversation(state);
     return Boolean(conversation && !conversation.spawning && conversation.status !== 'running');
   });
@@ -2465,8 +2467,9 @@ function WithdrawButton({ messageIndex }: { messageIndex: number }) {
 
 function RestartStuckButton() {
   const { t } = useI18n();
+  const host = useChatHost();
   const conversationId = useSessionsStore((state) => displayedConversation(state)?.id);
-  if (!conversationId) return null;
+  if (host || !conversationId) return null;
   return (
     <button
       type="button"
@@ -3872,16 +3875,18 @@ function ToolRow({
         {item.state === 'running' && item.callId && !host && (
           <MoveToBackgroundButton callId={item.callId} waiting={Boolean(item.waiting)} />
         )}
-        {(hasDiff || hasWrite || hasFileChanges) && (item.state === 'ok' || hasFileChanges) && (
-          <button
-            type="button"
-            title={t('Open in side panel')}
-            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            onClick={() => addSidePanelChanges()}
-          >
-            <GitCompare className="h-3 w-3" />
-          </button>
-        )}
+        {(hasDiff || hasWrite || hasFileChanges) &&
+          (item.state === 'ok' || hasFileChanges) &&
+          !host && (
+            <button
+              type="button"
+              title={t('Open in side panel')}
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              onClick={() => addSidePanelChanges()}
+            >
+              <GitCompare className="h-3 w-3" />
+            </button>
+          )}
       </div>
       {item.generatedImages?.length ? (
         <div data-slot="generated-images" className="mt-2 mb-3 ml-5 grid gap-3">

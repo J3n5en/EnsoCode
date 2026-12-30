@@ -97,10 +97,7 @@ async function mountItem(
   return { container, button, buttons, click };
 }
 
-async function mount(
-  deliveryState: 'pending' | 'rejected' | 'stuck',
-  host?: ChatHost | null
-) {
+async function mount(deliveryState: 'pending' | 'rejected' | 'stuck', host?: ChatHost | null) {
   const item = { kind: 'user', key: '0', text: 'hi', images: [], deliveryState } as TimelineItem;
   return mountItem(item, { host, deliveryState });
 }

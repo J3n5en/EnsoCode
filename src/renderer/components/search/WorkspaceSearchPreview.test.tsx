@@ -243,9 +243,12 @@ describe('WorkspaceSearchPreview', () => {
   it('readParentHistoryTail 失败后不污染缓存，切走再切回可重试成功', async () => {
     readParentHistoryTail
       .mockRejectedValueOnce(new Error('transient ipc failure'))
+      .mockResolvedValueOnce({ ok: false, code: 'unavailable', error: 'busy' })
       .mockResolvedValueOnce({
         ok: true,
-        messages: [{ role: 'user', content: [{ type: 'text', text: '重试后的历史' }], timestamp: 10 }],
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: '重试后的历史' }], timestamp: 10 },
+        ],
       });
 
     const coldA: WorkspaceSearchPreviewTarget = {
@@ -279,6 +282,15 @@ describe('WorkspaceSearchPreview', () => {
       await Promise.resolve();
     });
     expect(readParentHistoryTail).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('No preview snippet available');
+
+    act(() => root.render(createElement(WorkspaceSearchPreview, { target: hotB, query: '' })));
+    act(() => root.render(createElement(WorkspaceSearchPreview, { target: coldA, query: '' })));
+    await act(async () => {
+      vi.advanceTimersByTime(60);
+      await Promise.resolve();
+    });
+    expect(readParentHistoryTail).toHaveBeenCalledTimes(3);
     expect(container.textContent).toContain('重试后的历史');
   });
 
@@ -300,11 +312,15 @@ describe('WorkspaceSearchPreview', () => {
     });
 
     // 50ms 内从 c1 切到 c2：c1 被防抖取消
-    act(() => root.render(createElement(WorkspaceSearchPreview, { target: targetOf('c1'), query: '' })));
+    act(() =>
+      root.render(createElement(WorkspaceSearchPreview, { target: targetOf('c1'), query: '' }))
+    );
     act(() => {
       vi.advanceTimersByTime(20);
     });
-    act(() => root.render(createElement(WorkspaceSearchPreview, { target: targetOf('c2'), query: '' })));
+    act(() =>
+      root.render(createElement(WorkspaceSearchPreview, { target: targetOf('c2'), query: '' }))
+    );
     act(() => {
       vi.advanceTimersByTime(60);
     });
@@ -312,11 +328,15 @@ describe('WorkspaceSearchPreview', () => {
     expect(readParentHistoryTail).toHaveBeenCalledWith('c2');
 
     // c2 在途时切到 c3（未满 50ms）又切回 c2：复用在途请求，不再发第二次 c2 IPC
-    act(() => root.render(createElement(WorkspaceSearchPreview, { target: targetOf('c3'), query: '' })));
+    act(() =>
+      root.render(createElement(WorkspaceSearchPreview, { target: targetOf('c3'), query: '' }))
+    );
     act(() => {
       vi.advanceTimersByTime(10);
     });
-    act(() => root.render(createElement(WorkspaceSearchPreview, { target: targetOf('c2'), query: '' })));
+    act(() =>
+      root.render(createElement(WorkspaceSearchPreview, { target: targetOf('c2'), query: '' }))
+    );
     act(() => {
       vi.advanceTimersByTime(60);
     });
@@ -341,15 +361,9 @@ describe('WorkspaceSearchPreview', () => {
       baseIndex: 0,
       priorGenerations: {
         pages: [
-          {
-            genIndex: 0,
-            at: 100,
-            baseIndex: 0,
-            messages: [
-              { role: 'user', content: [{ type: 'text', text: '上一代历史消息' }], timestamp: 90 },
-            ],
-            customEntries: [],
-          },
+          { role: 'user', content: [{ type: 'text', text: '上一代历史消息' }], timestamp: 90 },
+          { role: 'assistant', content: [{ type: 'text', text: '上一代回复' }], timestamp: 95 },
+          { kind: 'generation', at: 100, generationIndex: 1 },
         ],
         cursor: null,
       },
@@ -358,7 +372,13 @@ describe('WorkspaceSearchPreview', () => {
     const target: WorkspaceSearchPreviewTarget = {
       kind: 'conversation',
       key: 'recent-rot-1',
-      hit: { conversationId: 'rot-1', projectId: 'p1', title: '换代会话', field: 'title', snippet: '' },
+      hit: {
+        conversationId: 'rot-1',
+        projectId: 'p1',
+        title: '换代会话',
+        field: 'title',
+        snippet: '',
+      },
       projectName: 'enso',
       messages: [],
       onOpen: vi.fn(),
@@ -369,6 +389,7 @@ describe('WorkspaceSearchPreview', () => {
       await Promise.resolve();
     });
     expect(container.textContent).toContain('上一代历史消息');
+    expect(container.textContent).toContain('上一代回复');
     expect(container.textContent).not.toContain('No preview snippet available');
   });
 
@@ -378,7 +399,11 @@ describe('WorkspaceSearchPreview', () => {
       baseIndex: 0,
       customEntries: [{ kind: 'side-question-boundary', inheritedMessageCount: 2, at: 150 }],
       messages: [
-        { role: 'user', content: [{ type: 'text', text: 'PARENT_SECRET_HISTORY' }], timestamp: 100 },
+        {
+          role: 'user',
+          content: [{ type: 'text', text: 'PARENT_SECRET_HISTORY' }],
+          timestamp: 100,
+        },
         { role: 'assistant', content: [{ type: 'text', text: 'PARENT_REPLY' }], timestamp: 110 },
         {
           role: 'user',
@@ -434,14 +459,14 @@ describe('WorkspaceSearchPreview', () => {
     act(() => root.render(createElement(WorkspaceSearchPreview, { target: targetA, query: '' })));
     const btnA = container.querySelector('[data-toggle-local="0"]') as HTMLButtonElement;
     act(() => btnA.click());
-    expect(container.querySelector('[data-timeline-key="0"]')?.getAttribute('data-local-open')).toBe(
-      'true'
-    );
+    expect(
+      container.querySelector('[data-timeline-key="0"]')?.getAttribute('data-local-open')
+    ).toBe('true');
 
     act(() => root.render(createElement(WorkspaceSearchPreview, { target: targetB, query: '' })));
-    expect(container.querySelector('[data-timeline-key="0"]')?.getAttribute('data-local-open')).toBe(
-      'false'
-    );
+    expect(
+      container.querySelector('[data-timeline-key="0"]')?.getAttribute('data-local-open')
+    ).toBe('false');
   });
 
   it('搜索正文命中在尾窗之外时保留高亮命中摘录而不被无关尾部淹没', async () => {
@@ -476,14 +501,23 @@ describe('WorkspaceSearchPreview', () => {
       await Promise.resolve();
     });
     expect(container.textContent).toContain('ancient_needle_token');
-    expect(container.querySelector('mark')?.textContent).toBe('ancient_needle_token');
+    const marks = [...container.querySelectorAll('mark')].map((node) => node.textContent);
+    expect(marks).toEqual(['ancient', 'needle', 'token']);
+    // 尾窗本身也仍保留
+    expect(container.textContent).toContain('无关的最新闲聊');
   });
 
   it('已完成轮次的连续工具调用与聊天视图一致折成 tool-group 且支持点击展开', () => {
     const target: WorkspaceSearchPreviewTarget = {
       kind: 'conversation',
       key: 'recent-tools',
-      hit: { conversationId: 'hot-tools', projectId: 'p1', title: '工具折叠', field: 'title', snippet: '' },
+      hit: {
+        conversationId: 'hot-tools',
+        projectId: 'p1',
+        title: '工具折叠',
+        field: 'title',
+        snippet: '',
+      },
       projectName: 'enso',
       messages: [
         { role: 'user', content: [{ type: 'text', text: '查一下代码' }], timestamp: 100 },
@@ -495,8 +529,20 @@ describe('WorkspaceSearchPreview', () => {
           ],
           timestamp: 110,
         },
-        { role: 'toolResult', toolCallId: 'tc-1', toolName: 'read', content: [{ type: 'text', text: 'A' }], timestamp: 120 },
-        { role: 'toolResult', toolCallId: 'tc-2', toolName: 'read', content: [{ type: 'text', text: 'B' }], timestamp: 130 },
+        {
+          role: 'toolResult',
+          toolCallId: 'tc-1',
+          toolName: 'read',
+          content: [{ type: 'text', text: 'A' }],
+          timestamp: 120,
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'tc-2',
+          toolName: 'read',
+          content: [{ type: 'text', text: 'B' }],
+          timestamp: 130,
+        },
         { role: 'assistant', content: [{ type: 'text', text: '检查完了' }], timestamp: 200 },
       ],
       onOpen: vi.fn(),
@@ -507,7 +553,15 @@ describe('WorkspaceSearchPreview', () => {
     expect(groupRow).not.toBeNull();
     const toggleBtn = container.querySelector('[data-toggle-group]') as HTMLButtonElement;
     expect(toggleBtn).not.toBeNull();
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLDivElement;
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 400 });
+    scroller.scrollTop = 120;
     act(() => toggleBtn.click());
-    expect(container.querySelector('[data-timeline-kind="tool-group"]')?.getAttribute('data-group-expanded')).toBe('true');
+    expect(
+      container
+        .querySelector('[data-timeline-kind="tool-group"]')
+        ?.getAttribute('data-group-expanded')
+    ).toBe('true');
+    expect(scroller.scrollTop).toBe(120);
   });
 });

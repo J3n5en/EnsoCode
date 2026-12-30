@@ -117,8 +117,18 @@ vi.mock('@/stores/sessions', async () => {
   return { useSessionsStore };
 });
 vi.mock('@/components/chat/TimelineRow', () => ({
-  TimelineRow: ({ item }: { item: { kind: string; text?: string; name?: string } }) =>
-    createElement('div', { 'data-timeline-kind': item.kind }, item.text ?? item.name ?? item.kind),
+  TimelineRow: ({
+    item,
+    secretarySession,
+  }: {
+    item: { kind: string; text?: string; name?: string; summary?: string };
+    secretarySession?: boolean;
+  }) =>
+    createElement(
+      'div',
+      { 'data-timeline-kind': item.kind, 'data-secretary': secretarySession ? 'true' : 'false' },
+      item.text ?? item.summary ?? item.name ?? item.kind
+    ),
 }));
 vi.mock('@/components/chat/thinkingCollapse', () => ({
   ThinkingCollapseProvider: ({ children }: { children?: ReactNode }) =>
@@ -405,6 +415,41 @@ describe('WorkspaceSearchDialog cold query', () => {
     await typeQuery('hello');
     const row = container.querySelector('[data-timeline-kind="user"]');
     expect(row?.textContent).toContain('hello');
+  });
+
+  it('会话预览透传 secretarySession 与 worktree 优先的 projectPath', async () => {
+    settingsMock.state.projects = [
+      { id: 'p-sec', name: 'Secretary', path: '/repo/main', kind: 'secretary' },
+    ];
+    useSessionsStore.setState({
+      activeId: 'c-sec',
+      conversations: {
+        'c-sec': {
+          ...conversation('c-sec', '秘书会话正文', '秘书'),
+          projectId: 'p-sec',
+          worktree: { path: '/repo/wt' },
+          messages: [
+            {
+              id: 'm1',
+              role: 'assistant' as const,
+              content: [
+                {
+                  type: 'toolCall',
+                  id: 'tc1',
+                  name: 'read',
+                  arguments: { path: '/repo/wt/src/app.ts' },
+                },
+              ],
+              timestamp: 2,
+            },
+          ],
+        },
+      },
+    } as never);
+    await renderDialog();
+    const row = container.querySelector('[data-timeline-kind="tool"]');
+    expect(row?.getAttribute('data-secretary')).toBe('true');
+    expect(row?.textContent).toBe('src/app.ts');
   });
 
   it('查询变化后旧的文件命中立即失效', async () => {

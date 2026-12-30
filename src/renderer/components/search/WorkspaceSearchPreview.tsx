@@ -6,7 +6,11 @@ import type {
   SettingsSearchEntry,
 } from '@shared/searchAnything';
 import type { FilesSearchNameHit } from '@shared/types';
-import type { ProjectedMessage } from '@shared/types/agent';
+import type {
+  AgentSessionCustomEntry,
+  PriorGenerationEntry,
+  ProjectedMessage,
+} from '@shared/types/agent';
 import type { WorkspaceSearchHit } from '@shared/workspaceSearch';
 import { highlightWorkspaceMatches } from '@shared/workspaceSearch';
 import {
@@ -20,7 +24,7 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type ChatHost, ChatHostContext } from '@/components/chat/chatHost';
 import { ChatSearchHighlightContext } from '@/components/chat/highlightQuery';
 import { TimelineRow } from '@/components/chat/TimelineRow';
@@ -30,10 +34,12 @@ import { Badge } from '@/components/ui/badge';
 import { Kbd } from '@/components/ui/kbd';
 import { useI18n } from '@/i18n';
 import { formatRelativeTime } from '@/lib/time';
-import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
+import { sideQuestionOwnMessages } from '@/lib/workspaceSearchDocs';
+import { buildTimeline, foldTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 
 const PREVIEW_TAIL_ITEMS = 16;
 const PREVIEW_MATCH_WINDOW = 5;
+const EMPTY_GROUP_KEYS: ReadonlySet<string> = new Set();
 
 export type WorkspaceSearchPreviewTarget =
   | {
@@ -46,6 +52,7 @@ export type WorkspaceSearchPreviewTarget =
       lastActiveAt?: number;
       parentTitle?: string;
       messages?: ProjectedMessage[];
+      btwBoundaryIndex?: number;
       onOpen: () => void;
     }
   | {
@@ -99,25 +106,76 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
 }
 
 function timelineItemSearchText(item: TimelineItem): string {
-  if (item.kind === 'user' || item.kind === 'text' || item.kind === 'thinking') return item.text;
-  if (item.kind === 'tool') return `${item.name} ${item.output ?? ''}`;
-  return '';
+  switch (item.kind) {
+    case 'user':
+    case 'text':
+    case 'thinking':
+    case 'error':
+    case 'plugin-message':
+    case 'reminder-turn':
+      return item.text;
+    case 'tool':
+      return [
+        item.name,
+        item.summary,
+        item.output,
+        item.sentMessage,
+        item.memoryContent,
+        item.writeContent,
+        item.plan?.title,
+        item.plan?.text,
+      ]
+        .filter(Boolean)
+        .join(' ');
+    case 'tool-group':
+      return [
+        item.summary,
+        item.explore?.goal,
+        item.explore?.report,
+        ...item.children.map(timelineItemSearchText),
+      ]
+        .filter(Boolean)
+        .join(' ');
+    case 'task-note':
+      return `${item.summary} ${item.detail}`;
+    case 'compaction':
+    case 'compaction-notice':
+      return item.summary;
+    case 'resumed-reply':
+      return [item.text, item.thinking, ...item.tools.map((tool) => `${tool.name} ${tool.summary}`)]
+        .filter(Boolean)
+        .join(' ');
+    default:
+      return '';
+  }
+}
+
+function queryTokensOf(query: string): string[] {
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+}
+
+function findTimelineMatchIndex(items: readonly TimelineItem[], tokens: readonly string[]): number {
+  if (tokens.length === 0) return -1;
+  const lowers = items.map((item) => timelineItemSearchText(item).toLowerCase());
+  if (tokens.length > 1) {
+    const allHit = lowers.findIndex((lower) => tokens.every((token) => lower.includes(token)));
+    if (allHit >= 0) return allHit;
+  }
+  return lowers.findIndex((lower) => tokens.some((token) => lower.includes(token)));
 }
 
 export function sliceTimelineForPreview(
   items: readonly TimelineItem[],
   query: string
 ): TimelineItem[] {
+  if (items.length === 0) return [];
   if (items.length <= PREVIEW_TAIL_ITEMS) return [...items];
-  const tokens = query
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((token) => token.length > 0);
+  const tokens = queryTokensOf(query);
   if (tokens.length > 0) {
-    const hitIndex = items.findIndex((item) => {
-      const lower = timelineItemSearchText(item).toLowerCase();
-      return tokens.some((token) => lower.includes(token));
-    });
+    const hitIndex = findTimelineMatchIndex(items, tokens);
     if (hitIndex >= 0) {
       const start = Math.max(0, hitIndex - PREVIEW_MATCH_WINDOW);
       const end = Math.min(items.length, hitIndex + PREVIEW_MATCH_WINDOW + 1);
@@ -127,66 +185,101 @@ export function sliceTimelineForPreview(
   return items.slice(-PREVIEW_TAIL_ITEMS);
 }
 
+interface LoadedPreviewHistory {
+  messages: ProjectedMessage[];
+  baseIndex: number;
+  customEntries: AgentSessionCustomEntry[];
+  priorGenerations?: readonly PriorGenerationEntry[];
+  fromCold: boolean;
+}
+
 function useConversationPreviewMessages(
   conversationId: string | undefined,
   hotMessages: ProjectedMessage[] | undefined
-): { messages: ProjectedMessage[]; loading: boolean } {
-  const cacheRef = useRef(new Map<string, ProjectedMessage[]>());
-  const [loaded, setLoaded] = useState<{ id: string; messages: ProjectedMessage[] } | null>(null);
-  const [loadingId, setLoadingId] = useState<string | null>(null);
-
-  const hasHot = Boolean(hotMessages && hotMessages.length > 0);
+): { history: LoadedPreviewHistory | null; loading: boolean } {
+  const [cache, setCache] = useState<Record<string, LoadedPreviewHistory>>({});
+  const [failedId, setFailedId] = useState<string | null>(null);
+  const inflightRef = useRef(new Map<string, Promise<LoadedPreviewHistory | null>>());
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    if (!conversationId || hasHot) {
-      setLoadingId(null);
-      return;
-    }
-    const cached = cacheRef.current.get(conversationId);
-    if (cached) {
-      setLoaded({ id: conversationId, messages: cached });
-      setLoadingId(null);
-      return;
-    }
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const hasHot = Boolean(hotMessages && hotMessages.length > 0);
+  const cached = conversationId ? cache[conversationId] : undefined;
+  const hasCached = cached !== undefined;
+  const hasReader = Boolean(window.electronAPI?.agent?.readParentHistoryTail);
+
+  useEffect(() => {
+    setFailedId(null);
+    if (!conversationId || hasHot || hasCached) return;
     const readTail = window.electronAPI?.agent?.readParentHistoryTail;
-    if (!readTail) {
-      setLoadingId(null);
-      return;
-    }
+    if (!readTail) return;
     let cancelled = false;
-    setLoadingId(conversationId);
+    const attach = (request: Promise<LoadedPreviewHistory | null>) => {
+      void request.then((entry) => {
+        if (!mountedRef.current) return;
+        if (entry) {
+          setCache((prev) => (prev[conversationId] ? prev : { ...prev, [conversationId]: entry }));
+        } else if (!cancelled) {
+          setFailedId(conversationId);
+        }
+      });
+    };
+    const existing = inflightRef.current.get(conversationId);
+    if (existing) {
+      attach(existing);
+      return () => {
+        cancelled = true;
+      };
+    }
     const timer = window.setTimeout(() => {
-      void readTail(conversationId)
-        .then((result) => {
-          if (cancelled) return;
-          const msgs = result?.ok && Array.isArray(result.messages) ? result.messages : [];
-          cacheRef.current.set(conversationId, msgs);
-          setLoaded({ id: conversationId, messages: msgs });
-          setLoadingId(null);
+      if (cancelled) return;
+      const inFlight = inflightRef.current.get(conversationId);
+      if (inFlight) {
+        attach(inFlight);
+        return;
+      }
+      const request = Promise.resolve(readTail(conversationId))
+        .then((result): LoadedPreviewHistory | null => {
+          if (!result?.ok) return null;
+          return {
+            messages: Array.isArray(result.messages) ? result.messages : [],
+            baseIndex: typeof result.baseIndex === 'number' ? result.baseIndex : 0,
+            customEntries: Array.isArray(result.customEntries) ? result.customEntries : [],
+            priorGenerations: result.priorGenerations?.pages,
+            fromCold: true,
+          };
         })
-        .catch(() => {
-          if (cancelled) return;
-          cacheRef.current.set(conversationId, []);
-          setLoaded({ id: conversationId, messages: [] });
-          setLoadingId(null);
+        .catch(() => null)
+        .finally(() => {
+          if (inflightRef.current.get(conversationId) === request) {
+            inflightRef.current.delete(conversationId);
+          }
         });
+      inflightRef.current.set(conversationId, request);
+      attach(request);
     }, 50);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [conversationId, hasHot]);
+  }, [conversationId, hasHot, hasCached]);
 
   if (hasHot && hotMessages) {
-    return { messages: hotMessages, loading: false };
+    return {
+      history: { messages: hotMessages, baseIndex: 0, customEntries: [], fromCold: false },
+      loading: false,
+    };
   }
-  if (conversationId && loaded?.id === conversationId) {
-    return { messages: loaded.messages, loading: false };
-  }
-  return {
-    messages: [],
-    loading: Boolean(conversationId && loadingId === conversationId),
-  };
+  if (!conversationId) return { history: null, loading: false };
+  if (cached) return { history: cached, loading: false };
+  if (failedId === conversationId || !hasReader) return { history: null, loading: false };
+  return { history: null, loading: true };
 }
 
 export function WorkspaceSearchPreview({
@@ -201,30 +294,84 @@ export function WorkspaceSearchPreview({
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const convTarget = target?.kind === 'conversation' ? target : null;
-  const { messages: resolvedMessages, loading: loadingHistory } = useConversationPreviewMessages(
+  const convId = convTarget?.hit.conversationId;
+  const [expandedGroupsByConv, setExpandedGroupsByConv] = useState<{
+    id: string;
+    keys: ReadonlySet<string>;
+  } | null>(null);
+  const expandedGroups =
+    convId && expandedGroupsByConv?.id === convId ? expandedGroupsByConv.keys : EMPTY_GROUP_KEYS;
+  const toggleGroup = useCallback(
+    (key: string) => {
+      if (!convId) return;
+      setExpandedGroupsByConv((prev) => {
+        const next = new Set(prev?.id === convId ? prev.keys : undefined);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return { id: convId, keys: next };
+      });
+    },
+    [convId]
+  );
+
+  const { history: resolvedHistory, loading: loadingHistory } = useConversationPreviewMessages(
     convTarget?.hit.conversationId,
     convTarget?.messages
   );
 
-  const timelineItems = useMemo(() => {
-    if (!convTarget || resolvedMessages.length === 0) return [];
-    const full = buildTimeline(resolvedMessages, false, [], convTarget.projectPath, {
-      secretarySession: convTarget.secretarySession,
+  const { timelineItems, timelineMatchedQuery } = useMemo(() => {
+    if (!convTarget || !resolvedHistory) {
+      return { timelineItems: [] as TimelineItem[], timelineMatchedQuery: false };
+    }
+    const messages =
+      resolvedHistory.fromCold && convTarget.hit.sideQuestionParentId
+        ? sideQuestionOwnMessages({
+            btwParentId: convTarget.hit.sideQuestionParentId,
+            btwBoundaryIndex: convTarget.btwBoundaryIndex,
+            historyBaseIndex: resolvedHistory.baseIndex,
+            customEntries: resolvedHistory.customEntries,
+            messages: resolvedHistory.messages,
+          })
+        : resolvedHistory.messages;
+    const hasPrior = Boolean(resolvedHistory.priorGenerations?.length);
+    if (messages.length === 0 && !hasPrior) {
+      return { timelineItems: [] as TimelineItem[], timelineMatchedQuery: false };
+    }
+    const built = buildTimeline(
+      messages,
+      false,
+      resolvedHistory.customEntries,
+      convTarget.projectPath,
+      {
+        historyBaseIndex: resolvedHistory.baseIndex,
+        secretarySession: convTarget.secretarySession,
+        priorGenerations: resolvedHistory.priorGenerations,
+      }
+    );
+    const folded = foldTimeline(built, false, expandedGroups, {
+      compact: true,
+      collapseCompletedActivity: true,
+      readableToolCards: convTarget.secretarySession,
     });
-    return sliceTimelineForPreview(full, query);
-  }, [convTarget, query, resolvedMessages]);
+    const tokens = queryTokensOf(query);
+    const matched = tokens.length > 0 && findTimelineMatchIndex(folded, tokens) >= 0;
+    return {
+      timelineItems: sliceTimelineForPreview(folded, query),
+      timelineMatchedQuery: matched,
+    };
+  }, [convTarget, expandedGroups, query, resolvedHistory]);
 
   const previewHost = useMemo<ChatHost | null>(
     () =>
-      convTarget
+      convId
         ? {
-            sessionId: convTarget.hit.conversationId,
+            sessionId: convId,
             canRewind: false,
             canRetry: false,
             canFork: false,
           }
         : null,
-    [convTarget]
+    [convId]
   );
 
   const highlightValue = useMemo(
@@ -232,17 +379,20 @@ export function WorkspaceSearchPreview({
     [query]
   );
 
-  const scrollTargetKey = convTarget?.key ?? null;
+  const targetKey = target?.key ?? null;
+  const isConversation = Boolean(convTarget);
+  const hasTimeline = timelineItems.length > 0;
+  const trimmedQuery = query.trim();
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !scrollTargetKey || timelineItems.length === 0) return;
+    if (!el || !targetKey) return;
     // 无搜索词浏览最近会话时默认滚动到底部看最新一轮；带搜索词时从命中窗口顶部开始看
-    if (!query.trim()) {
+    if (isConversation && hasTimeline && !trimmedQuery) {
       el.scrollTop = el.scrollHeight;
     } else {
       el.scrollTop = 0;
     }
-  }, [query, scrollTargetKey, timelineItems.length]);
+  }, [isConversation, hasTimeline, targetKey, trimmedQuery]);
 
   if (!target) {
     return (
@@ -268,6 +418,28 @@ export function WorkspaceSearchPreview({
       : hit.field === 'body' || hit.field === 'tool'
         ? t('Jump to match')
         : t('Open conversation');
+    const showMatchedExcerpt =
+      Boolean(query.trim()) &&
+      (hit.field === 'body' || hit.field === 'tool') &&
+      !timelineMatchedQuery &&
+      Boolean((hit.nearby && hit.nearby.length > 0) || hit.snippet);
+    const excerptBlock =
+      hit.nearby && hit.nearby.length > 0 ? (
+        <div className="space-y-2">
+          {hit.nearby.map((line) => (
+            <div
+              key={line}
+              className="rounded-lg border border-brand/30 bg-popover p-2.5 text-foreground text-xs leading-relaxed"
+            >
+              <HighlightedText text={line} query={query} />
+            </div>
+          ))}
+        </div>
+      ) : hit.snippet ? (
+        <div className="rounded-lg border border-brand/30 bg-popover p-2.5 text-foreground text-xs leading-relaxed">
+          <HighlightedText text={hit.snippet} query={query} />
+        </div>
+      ) : null;
     body = (
       <>
         <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
@@ -303,39 +475,30 @@ export function WorkspaceSearchPreview({
           <HighlightedText text={hit.title || t('New conversation')} query={query} />
         </h3>
         {timelineItems.length > 0 ? (
-          <ChatHostContext.Provider value={previewHost}>
-            <ThinkingCollapseProvider>
-              <ChatSearchHighlightContext.Provider value={highlightValue}>
-                <div className="space-y-1 text-xs">
-                  {timelineItems.map((item) => (
-                    <TimelineRow
-                      key={item.key}
-                      item={item}
-                      conversationId={hit.conversationId}
-                      secretarySession={secretarySession}
-                    />
-                  ))}
-                </div>
-              </ChatSearchHighlightContext.Provider>
-            </ThinkingCollapseProvider>
-          </ChatHostContext.Provider>
+          <div className="space-y-3">
+            {showMatchedExcerpt && excerptBlock}
+            <ChatHostContext.Provider value={previewHost}>
+              <ThinkingCollapseProvider key={hit.conversationId} items={timelineItems}>
+                <ChatSearchHighlightContext.Provider value={highlightValue}>
+                  <div className="space-y-1 text-xs">
+                    {timelineItems.map((item) => (
+                      <TimelineRow
+                        key={item.key}
+                        item={item}
+                        conversationId={hit.conversationId}
+                        secretarySession={secretarySession}
+                        onToggleGroup={toggleGroup}
+                      />
+                    ))}
+                  </div>
+                </ChatSearchHighlightContext.Provider>
+              </ThinkingCollapseProvider>
+            </ChatHostContext.Provider>
+          </div>
         ) : loadingHistory ? (
           <p className="py-6 text-center text-muted-foreground text-xs">{t('Loading…')}</p>
-        ) : hit.nearby && hit.nearby.length > 0 ? (
-          <div className="space-y-2">
-            {hit.nearby.map((line) => (
-              <div
-                key={line}
-                className="rounded-lg border border-brand/30 bg-popover p-2.5 text-foreground text-xs leading-relaxed"
-              >
-                <HighlightedText text={line} query={query} />
-              </div>
-            ))}
-          </div>
-        ) : hit.snippet ? (
-          <div className="rounded-lg border border-brand/30 bg-popover p-2.5 text-foreground text-xs leading-relaxed">
-            <HighlightedText text={hit.snippet} query={query} />
-          </div>
+        ) : excerptBlock ? (
+          excerptBlock
         ) : (
           <p className="text-muted-foreground text-xs">{t('No preview snippet available')}</p>
         )}

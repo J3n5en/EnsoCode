@@ -756,6 +756,7 @@ export function WorkspaceSearchDialog({
     };
     const pushRecentConversation = (conversation: (typeof recent)[number]) => {
       const key = `recent-${conversation.id}`;
+      const project = projects.find((item) => item.id === conversation.projectId);
       push({
         kind: 'conversation',
         key,
@@ -769,9 +770,8 @@ export function WorkspaceSearchDialog({
           archived: conversation.archived,
         },
         projectName: projectNameOf(conversation.projectId),
-        projectPath: projects.find((item) => item.id === conversation.projectId)?.path,
-        secretarySession:
-          projects.find((item) => item.id === conversation.projectId)?.kind === 'secretary',
+        projectPath: conversation.worktree?.path ?? project?.path,
+        secretarySession: project?.kind === 'secretary',
         lastActiveAt: conversationActivityAt(conversation),
         messages: conversation.messages,
         onOpen: () =>
@@ -817,16 +817,18 @@ export function WorkspaceSearchDialog({
         hit.sideQuestionParentId ??
         conversation?.btwParentId;
       const key = `conv-${hit.conversationId}-${hit.field}`;
+      const project = projects.find((item) => item.id === hit.projectId);
       push({
         kind: 'conversation',
         key,
         hit,
         projectName: projectNameOf(hit.projectId),
-        projectPath: projects.find((item) => item.id === hit.projectId)?.path,
-        secretarySession: projects.find((item) => item.id === hit.projectId)?.kind === 'secretary',
+        projectPath: conversation?.worktree?.path ?? project?.path,
+        secretarySession: project?.kind === 'secretary',
         lastActiveAt: conversation ? conversationActivityAt(conversation) : undefined,
         parentTitle: parentId ? conversations[parentId]?.title || t('New conversation') : undefined,
         messages: conversation ? sideQuestionOwnMessages(conversation) : undefined,
+        btwBoundaryIndex: conversation?.btwBoundaryIndex,
         onOpen: () => openHit(hit),
       });
     }
