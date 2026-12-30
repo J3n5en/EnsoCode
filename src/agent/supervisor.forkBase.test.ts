@@ -24,6 +24,10 @@ vi.mock('./mcp', () => ({
 vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
   const original = await importOriginal<Record<string, unknown>>();
   class Loader {
+    readonly extensionFactories: unknown[];
+    constructor(options?: { extensionFactories?: unknown[] }) {
+      this.extensionFactories = options?.extensionFactories ?? [];
+    }
     async reload() {}
     getSkills() {
       return { skills: [] };
@@ -737,17 +741,33 @@ describe('spawn-child seed_context="fork"', () => {
 
     const btwSession = mocks.sessions[0] as unknown as Fake;
     expect(btwSession.agent.state.messages).toHaveLength(2);
-    const boundaryEvent = events.find(
+    expect(
+      events.filter(
+        (event) => event.type === 'message-upsert' && event.identity.sessionId === btw.sessionId
+      )
+    ).toHaveLength(0);
+    const forkSnapshotIdx = events.findIndex(
       (event) =>
-        event.type === 'session-custom-entry' && event.entry.kind === 'side-question-boundary'
+        event.type === 'snapshot' &&
+        event.partial === true &&
+        event.sessions.some((s) => s.identity.sessionId === btw.sessionId && s.baseIndex === 2)
     );
-    expect(boundaryEvent).toMatchObject({
-      type: 'session-custom-entry',
-      entry: {
-        kind: 'side-question-boundary',
-        parentConversationId: 'cold-parent',
-        inheritedMessageCount: 2,
-      },
+    const readyIdx = events.findIndex(
+      (event) => event.type === 'parent-ready' && event.identity.sessionId === btw.sessionId
+    );
+    expect(forkSnapshotIdx).toBeGreaterThanOrEqual(0);
+    expect(forkSnapshotIdx).toBeLessThan(readyIdx);
+    const forkSnapshot = events[forkSnapshotIdx] as Extract<AgentWorkerEvent, { type: 'snapshot' }>;
+    expect(forkSnapshot.sessions[0]).toMatchObject({
+      messages: [],
+      baseIndex: 2,
+      customEntries: [
+        expect.objectContaining({
+          kind: 'side-question-boundary',
+          parentConversationId: 'cold-parent',
+          inheritedMessageCount: 2,
+        }),
+      ],
     });
     await supervisor.shutdown();
   });
@@ -834,18 +854,404 @@ describe('spawn-child seed_context="fork"', () => {
     const btwSession = mocks.sessions[0] as unknown as Fake;
     // 必须截断未闭合的第二轮（含无 toolResult 的 toolCall），仅保留第一轮的 2 条消息
     expect(btwSession.agent.state.messages).toHaveLength(2);
-    const boundaryEvent = events.find(
+    expect(
+      events.filter(
+        (event) => event.type === 'message-upsert' && event.identity.sessionId === btw.sessionId
+      )
+    ).toHaveLength(0);
+    const forkSnapshot = events.find(
       (event) =>
-        event.type === 'session-custom-entry' && event.entry.kind === 'side-question-boundary'
+        event.type === 'snapshot' &&
+        event.partial === true &&
+        event.sessions.some((s) => s.identity.sessionId === btw.sessionId && s.baseIndex === 2)
+    ) as Extract<AgentWorkerEvent, { type: 'snapshot' }> | undefined;
+    expect(forkSnapshot?.sessions[0]).toMatchObject({
+      messages: [],
+      baseIndex: 2,
+      customEntries: [
+        expect.objectContaining({
+          kind: 'side-question-boundary',
+          parentConversationId: 'cold-crashed-parent',
+          inheritedMessageCount: 2,
+        }),
+      ],
+    });
+    await supervisor.shutdown();
+  });
+
+  it('支线提问热分叉：不逐条发 message-upsert，在 parent-ready 前原子发 baseIndex 快照并锁定 forkPrefix 与 preset_tail', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-sq-hot-')),
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model: physicalSpawn,
+      systemPromptAppend: 'parent-frozen-memory',
+    } as never);
+    await waitFor(events, 'parent-ready');
+
+    const parentSession = mocks.sessions[0] as unknown as Fake & {
+      rawStream: ReturnType<typeof vi.fn>;
+    };
+    // 构造带 preset_tail 的 leading system + 20 轮父历史（40 条投影消息）
+    const parentRequest: Array<Record<string, unknown>> = [
+      {
+        role: 'system',
+        content: '',
+        sections: {
+          preamble: 'SYS',
+          preset_tail: '<preset_tail>\nparent-frozen-memory\n</preset_tail>',
+        },
+        toolsAdded: [{ name: 'read', description: 'r', parameters: { type: 'object' } }],
+        timestamp: 1,
+      },
+    ];
+    for (let i = 0; i < 20; i++) {
+      parentRequest.push(
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: `q-${i}` },
+            ...(i === 0 ? [{ type: 'image', data: 'RAW_PARENT_IMG', mimeType: 'image/png' }] : []),
+          ],
+          timestamp: 10 + i * 2,
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: `a-${i}` }],
+          stopReason: 'stop',
+          provider: 'settings-provider',
+          model: 'physical-model',
+          timestamp: 11 + i * 2,
+        }
+      );
+    }
+    const parentWrapped = parentSession.agent.streamFunction as unknown as (
+      model: unknown,
+      context: { messages: unknown[] },
+      options?: Record<string, unknown>
+    ) => Promise<unknown>;
+    await parentWrapped(
+      parentSession.physicalModel,
+      { messages: structuredClone(parentRequest) },
+      { sessionId: parentSession.sessionId }
+    ).catch(() => undefined);
+    await settle();
+
+    // 支线启动时记忆快照已漂移（与父会话不同）
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: btw,
+      cwd: '/workspace',
+      model: physicalSpawn,
+      forkFrom: parent.sessionId,
+      systemPromptAppend: 'newer-memory-snapshot-that-drifted',
+    } as never);
+    for (let i = 0; i < 40; i++) {
+      if (
+        events.some(
+          (event) => event.type === 'parent-ready' && event.identity.sessionId === btw.sessionId
+        )
+      ) {
+        break;
+      }
+      await settle();
+    }
+
+    const btwSession = mocks.sessions[1] as unknown as Fake & {
+      rawStream: ReturnType<typeof vi.fn>;
+      resourceLoader: {
+        extensionFactories: Array<{ name?: string; factory?: (pi: unknown) => void }>;
+      };
+    };
+
+    // 1. 绝不逐条广播 40 条父历史 message-upsert
+    const btwUpserts = events.filter(
+      (event) => event.type === 'message-upsert' && event.identity.sessionId === btw.sessionId
     );
-    expect(boundaryEvent).toMatchObject({
-      type: 'session-custom-entry',
-      entry: {
-        kind: 'side-question-boundary',
-        parentConversationId: 'cold-crashed-parent',
-        inheritedMessageCount: 2,
+    expect(btwUpserts).toHaveLength(0);
+
+    // 2. 在 parent-ready 之前原子下发空体 baseIndex=41 的 snapshot + side-question-boundary
+    const expectedCount = parentRequest.length;
+    const forkSnapshotIdx = events.findIndex(
+      (event) =>
+        event.type === 'snapshot' &&
+        event.partial === true &&
+        event.sessions.some(
+          (s) => s.identity.sessionId === btw.sessionId && s.baseIndex === expectedCount
+        )
+    );
+    const btwReadyIdx = events.findIndex(
+      (event) => event.type === 'parent-ready' && event.identity.sessionId === btw.sessionId
+    );
+    expect(forkSnapshotIdx).toBeGreaterThanOrEqual(0);
+    expect(forkSnapshotIdx).toBeLessThan(btwReadyIdx);
+    const forkSnapshot = events[forkSnapshotIdx] as Extract<AgentWorkerEvent, { type: 'snapshot' }>;
+    expect(forkSnapshot.sessions[0]).toMatchObject({
+      messages: [],
+      baseIndex: expectedCount,
+      customEntries: [
+        expect.objectContaining({
+          kind: 'side-question-boundary',
+          parentConversationId: parent.sessionId,
+          inheritedMessageCount: expectedCount,
+        }),
+      ],
+    });
+
+    // 3. 支线不写 enso-fork-prefix（防止年度总结把支线误判为子代理）
+    const branch = (
+      btwSession.sessionManager as { getBranch: () => Array<{ customType?: string }> }
+    ).getBranch();
+    expect(branch.some((entry) => entry.customType === 'enso-fork-prefix')).toBe(false);
+
+    // 4. preset_tail 扩展在 before_agent_start 对齐父会话冻结的 preset_tail，不触发 mid-convo system delta
+    const presetTailExt = btwSession.resourceLoader.extensionFactories.find(
+      (ext) => ext?.name === 'preset_tail'
+    );
+    expect(presetTailExt?.factory).toBeTypeOf('function');
+    let beforeAgentStart:
+      | ((event: { systemPromptOptions: { sections?: Record<string, string> } }) => void)
+      | undefined;
+    presetTailExt?.factory?.({
+      on: (name: string, fn: typeof beforeAgentStart) => {
+        if (name === 'before_agent_start') beforeAgentStart = fn;
       },
     });
+    const sysOpts: { sections?: Record<string, string> } = {};
+    beforeAgentStart?.({ systemPromptOptions: sysOpts });
+    expect(sysOpts.sections?.preset_tail).toBe('parent-frozen-memory');
+
+    // 5. forkPrefix 生效：即使支线自己的 context 变换改写了历史图片，发出的前缀仍与父请求逐字节一致
+    const mutated = structuredClone(parentRequest);
+    mutated[1] = {
+      ...mutated[1],
+      content: [
+        { type: 'text', text: 'q-0' },
+        { type: 'text', text: '[image omitted]' },
+      ],
+    };
+    mutated.push({ role: 'user', content: '支线问题', timestamp: 999 });
+    const btwWrapped = btwSession.agent.streamFunction as unknown as (
+      model: unknown,
+      context: { messages: unknown[] },
+      options?: Record<string, unknown>
+    ) => Promise<unknown>;
+    await btwWrapped(
+      btwSession.physicalModel,
+      { messages: mutated },
+      { sessionId: btwSession.sessionId }
+    ).catch(() => undefined);
+    const btwSent = (btwSession.rawStream.mock.calls[0][1] as { messages: unknown[] }).messages;
+    expect(JSON.stringify(btwSent.slice(0, parentRequest.length))).toBe(
+      JSON.stringify(parentRequest)
+    );
+    expect(btwSent).toHaveLength(parentRequest.length + 1);
+
+    await supervisor.shutdown();
+  });
+
+  it('支线提问 resume：根据 side-question-boundary 恢复 forkPrefix，重启后前缀仍逐字节对齐', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-sq-resume-'));
+    const persistedPrefix = [
+      {
+        role: 'system',
+        content: '',
+        sections: { preamble: 'SYS', preset_tail: '<preset_tail>\nparent-mem\n</preset_tail>' },
+        timestamp: 1,
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'parent turn' },
+          { type: 'image', data: 'IMG_BYTES', mimeType: 'image/png' },
+        ],
+        timestamp: 2,
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'parent reply' }],
+        stopReason: 'stop',
+        timestamp: 3,
+      },
+    ];
+    const btwFollowup = { role: 'user', content: 'side q', timestamp: 4 };
+    const branchEntries = [
+      ...persistedPrefix.map((message) => ({ type: 'message', message })),
+      {
+        type: 'custom',
+        customType: 'enso-agent-session',
+        data: {
+          kind: 'side-question-boundary',
+          parentConversationId: parent.sessionId,
+          inheritedMessageCount: 2,
+          at: 100,
+        },
+      },
+      { type: 'message', message: btwFollowup },
+    ];
+
+    const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+    vi.mocked(SessionManager.open).mockImplementationOnce(
+      () =>
+        ({
+          getBranch: () => branchEntries,
+          appendCustomEntry: vi.fn(),
+          appendMessage: vi.fn(),
+          buildSessionContext: vi.fn(() => ({ messages: [...persistedPrefix, btwFollowup] })),
+        }) as never
+    );
+    mocks.createAgentSession.mockImplementationOnce(async (options: Record<string, unknown>) => {
+      const session = fakeSession(options);
+      session.agent.state.messages.push(...persistedPrefix, btwFollowup);
+      return { session };
+    });
+
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir,
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: btw,
+      cwd: '/workspace',
+      model: physicalSpawn,
+      resumeFile: path.join(sessionDir, 'btw.jsonl'),
+      systemPromptAppend: 'drifted-mem-after-restart',
+    } as never);
+    await waitFor(events, 'parent-ready');
+
+    const btwSession = mocks.sessions[0] as unknown as Fake & {
+      rawStream: ReturnType<typeof vi.fn>;
+      resourceLoader: {
+        extensionFactories: Array<{ name?: string; factory?: (pi: unknown) => void }>;
+      };
+    };
+    const presetTailExt = btwSession.resourceLoader.extensionFactories.find(
+      (ext) => ext?.name === 'preset_tail'
+    );
+    let beforeAgentStart:
+      | ((event: { systemPromptOptions: { sections?: Record<string, string> } }) => void)
+      | undefined;
+    presetTailExt?.factory?.({
+      on: (name: string, fn: typeof beforeAgentStart) => {
+        if (name === 'before_agent_start') beforeAgentStart = fn;
+      },
+    });
+    const sysOpts: { sections?: Record<string, string> } = {};
+    beforeAgentStart?.({ systemPromptOptions: sysOpts });
+    expect(sysOpts.sections?.preset_tail).toBe('parent-mem');
+
+    const mutated = [
+      persistedPrefix[0],
+      { ...persistedPrefix[1], content: [{ type: 'text', text: '[image omitted]' }] },
+      persistedPrefix[2],
+      btwFollowup,
+    ];
+    const btwWrapped = btwSession.agent.streamFunction as unknown as (
+      model: unknown,
+      context: { messages: unknown[] },
+      options?: Record<string, unknown>
+    ) => Promise<unknown>;
+    await btwWrapped(
+      btwSession.physicalModel,
+      { messages: mutated },
+      { sessionId: btwSession.sessionId }
+    ).catch(() => undefined);
+    const btwSent = (btwSession.rawStream.mock.calls[0][1] as { messages: unknown[] }).messages;
+    expect(JSON.stringify(btwSent.slice(0, persistedPrefix.length))).toBe(
+      JSON.stringify(persistedPrefix)
+    );
+    await supervisor.shutdown();
+  });
+
+  it('支线提问 resume 已压缩掉继承前缀时：不错误回写旧 forkPrefix 或旧 preset_tail', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-sq-compacted-'));
+    const oldPrefix = [
+      {
+        role: 'system',
+        content: '',
+        sections: { preamble: 'SYS', preset_tail: '<preset_tail>\nstale-parent\n</preset_tail>' },
+        timestamp: 1,
+      },
+      { role: 'user', content: 'old parent', timestamp: 2 },
+    ];
+    const compacted = [
+      { role: 'compactionSummary', summary: 'compacted summary', timestamp: 50 },
+      { role: 'user', content: 'post-compact q', timestamp: 51 },
+    ];
+    const branchEntries = [
+      ...oldPrefix.map((message) => ({ type: 'message', message })),
+      {
+        type: 'custom',
+        customType: 'enso-agent-session',
+        data: {
+          kind: 'side-question-boundary',
+          parentConversationId: parent.sessionId,
+          inheritedMessageCount: 2,
+          at: 10,
+        },
+      },
+      { type: 'compaction', id: 'c1', firstKeptEntryId: 'e-after' },
+    ];
+    const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+    vi.mocked(SessionManager.open).mockImplementationOnce(
+      () =>
+        ({
+          getBranch: () => branchEntries,
+          appendCustomEntry: vi.fn(),
+          appendMessage: vi.fn(),
+          buildSessionContext: vi.fn(() => ({ messages: compacted })),
+        }) as never
+    );
+    mocks.createAgentSession.mockImplementationOnce(async (options: Record<string, unknown>) => {
+      const session = fakeSession(options);
+      session.agent.state.messages.push(...compacted);
+      return { session };
+    });
+
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir,
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: btw,
+      cwd: '/workspace',
+      model: physicalSpawn,
+      resumeFile: path.join(sessionDir, 'btw-compacted.jsonl'),
+      systemPromptAppend: 'fresh-post-compact-mem',
+    } as never);
+    await waitFor(events, 'parent-ready');
+
+    const btwSession = mocks.sessions[0] as unknown as Fake & {
+      resourceLoader: {
+        extensionFactories: Array<{ name?: string; factory?: (pi: unknown) => void }>;
+      };
+    };
+    const presetTailExt = btwSession.resourceLoader.extensionFactories.find(
+      (ext) => ext?.name === 'preset_tail'
+    );
+    let beforeAgentStart:
+      | ((event: { systemPromptOptions: { sections?: Record<string, string> } }) => void)
+      | undefined;
+    presetTailExt?.factory?.({
+      on: (name: string, fn: typeof beforeAgentStart) => {
+        if (name === 'before_agent_start') beforeAgentStart = fn;
+      },
+    });
+    const sysOpts: { sections?: Record<string, string> } = {};
+    beforeAgentStart?.({ systemPromptOptions: sysOpts });
+    expect(sysOpts.sections?.preset_tail).toBe('fresh-post-compact-mem');
     await supervisor.shutdown();
   });
 });

@@ -731,6 +731,8 @@ interface ManagedSession {
   readLedger?: ReadLedger;
   /** seed_context="fork" 注入的父请求前缀；每次请求原样放回开头（见 withForkPrefix） */
   forkPrefix?: Message[];
+  /** preset_tail 扩展共享引用：支线热分叉/恢复时对齐父会话已冻结的 preset_tail，避免首轮发出 system delta 破坏前缀缓存 */
+  systemPromptAppendRef?: { current: string };
   /** 父会话 spawn 时带了系统提示词：秘书档案改了就地换正文 */
   persona?: PersonaHolder;
   /** 最近一次会话请求原样留底：插件 fork 代理据此重放前缀，命中同一份提示缓存 */
@@ -2711,15 +2713,10 @@ export class SessionSupervisor {
           command.sessionPluginTools,
           command.sessionEnv,
           command.sessionMcpServers,
-          command.longCacheEligible
+          command.longCacheEligible,
+          command.forkFrom,
+          command.forkFromSessionFile
         );
-        if (command.forkFrom && !command.resumeFile) {
-          this.injectForkTranscript(
-            command.identity,
-            command.forkFrom,
-            command.forkFromSessionFile
-          );
-        }
         return;
       }
       case 'spawn-child':
@@ -3540,7 +3537,9 @@ export class SessionSupervisor {
     /** mcpServers 里只属于本会话（session_open）的服务：子会话不继承 */
     sessionMcpServerNames: readonly string[] = [],
     /** 是否允许随全局开关走 1h 长缓存；缺省 true，btw 等短生命周期旁路会话传 false */
-    longCacheEligible = true
+    longCacheEligible = true,
+    forkFrom?: string,
+    forkFromSessionFile?: string
   ): Promise<void> {
     const sessionId = identity.sessionId;
     const sessionEditMode = resolveEditMode(requestedEditMode, hashlineEditEnabled);
@@ -3649,7 +3648,9 @@ export class SessionSupervisor {
     let activeMemorySnapshot = currentSidecar?.snapshot ?? '';
     const latestMemorySnapshot = currentSidecar?.latestSnapshot ?? activeMemorySnapshot;
     const systemPromptAppendRef =
-      systemPromptAppend !== undefined ? { current: systemPromptAppend } : undefined;
+      systemPromptAppend !== undefined || forkFrom
+        ? { current: systemPromptAppend ?? '' }
+        : undefined;
     const turnContextReplay = createTurnContextReplayExtension();
     if (currentSidecar?.pendingDelta) {
       turnContextReplay.channel.setOnceBlock(
@@ -4939,6 +4940,7 @@ export class SessionSupervisor {
     managedRef.agentControl = agentControl;
     managedRef.workflowRuns = workflowRuns;
     if (rolePrompt && !resumeFile) managedRef.pendingRole = rolePrompt;
+    if (systemPromptAppendRef) managedRef.systemPromptAppendRef = systemPromptAppendRef;
     if (persona) managedRef.persona = persona;
     if (refusalRetryPrompt) managedRef.refusalRetryPrompt = refusalRetryPrompt;
     managedRef.readLedger = readLedger;
@@ -5013,6 +5015,15 @@ export class SessionSupervisor {
     managedRef.secretary = secretary;
     if (pluginEventInvoker) {
       await emitPluginSessionStart(session, resumeFile ? 'resume' : 'startup');
+    }
+    if (forkFrom && !resumeFile) {
+      this.injectForkTranscript(identity, forkFrom, forkFromSessionFile);
+    } else if (resumeFile) {
+      const restoredBtw = restoredSideQuestionForkPrefix(session);
+      if (restoredBtw) {
+        managedRef.forkPrefix = restoredBtw;
+        alignInheritedPresetTail(managedRef, restoredBtw);
+      }
     }
     this.options.emit({
       type: 'parent-ready',
@@ -6971,12 +6982,23 @@ export class SessionSupervisor {
       };
       managed.session.sessionManager.appendCustomEntry('enso-agent-session', boundary);
       managed.customEntries.push(boundary);
+      // 继承的父历史在支线时间线里默认隐藏：用单条空体 baseIndex 快照原子同步边界，
+      // 避免把数百条隐藏父消息逐条以 message-upsert 灌给渲染层引发 IPC/布局风暴。
       this.options.emit({
-        type: 'session-custom-entry',
-        identity: managed.identity,
-        seq: ++managed.seq,
-        entry: boundary,
+        type: 'snapshot',
+        partial: true,
+        sessions: [
+          {
+            identity: managed.identity,
+            status: managed.status,
+            messages: [],
+            baseIndex: managed.messages.length,
+            commands: managed.commands,
+            customEntries: [...managed.customEntries],
+          },
+        ],
       });
+      this.emitSessionMeta(managed);
     };
 
     const source = this.sessions.get(forkFrom);
@@ -6993,7 +7015,16 @@ export class SessionSupervisor {
       if (messages.length > 0) {
         try {
           writeForkMessages(managed.session, messages);
-          this.adoptForkMessages(managed, base, messages);
+          managed.forkBase = {
+            model: base.model,
+            messages: [...messages],
+            ...(base.options ? { options: base.options } : {}),
+            stream: base.stream,
+            selection: base.selection,
+          };
+          managed.forkPrefix = messages;
+          alignInheritedPresetTail(managed, messages);
+          this.syncForkMessages(managed, this.transcript(managed));
           recordBoundary();
           return;
         } catch {
@@ -7018,12 +7049,23 @@ export class SessionSupervisor {
       );
       if (messages.length === 0) return;
       writeForkMessages(managed.session, messages);
-      this.reconcileMessages(managed, this.transcript(managed));
-      managed.turnStartIndex = managed.messages.length;
+      this.syncForkMessages(managed, this.transcript(managed));
       recordBoundary();
     } catch {
       // 注入失败不阻断旁路：会话退回空起步，由首条消息兜底快照承接
     }
+  }
+
+  /** 同步支线继承的父消息投影到 worker 内部状态，不逐条广播给渲染层 */
+  private syncForkMessages(managed: ManagedSession, rawMessages: unknown[]): void {
+    const projected = rawMessages
+      .map(projectMessage)
+      .filter((message): message is ProjectedMessage => message !== null);
+    managed.messages = projected.map((rawMessage, index) =>
+      this.withTiming(managed, index, rawMessage)
+    );
+    managed.timings.length = managed.messages.length;
+    managed.turnStartIndex = managed.messages.length;
   }
 
   /** 分叉底稿已写进会话：它本身也可再被分叉，投影给渲染层，本轮从底稿之后算起 */
@@ -9193,6 +9235,64 @@ function restoredForkPrefix(session: AgentSession): Message[] | undefined {
   if (prefix[0]?.timestamp !== data?.firstTimestamp) return undefined;
   if (prefix[count - 1]?.timestamp !== data?.lastTimestamp) return undefined;
   return prefix;
+}
+
+const PRESET_TAIL_OPEN = '<preset_tail>\n';
+const PRESET_TAIL_CLOSE = '\n</preset_tail>';
+
+function inheritedPresetTailOf(messages: readonly Message[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i] as { role?: string; sections?: Record<string, unknown> };
+    if (message.role !== 'system') continue;
+    const raw = message.sections?.preset_tail;
+    if (typeof raw === 'string' && raw.length > 0) {
+      return raw.startsWith(PRESET_TAIL_OPEN) && raw.endsWith(PRESET_TAIL_CLOSE)
+        ? raw.slice(PRESET_TAIL_OPEN.length, raw.length - PRESET_TAIL_CLOSE.length)
+        : raw;
+    }
+  }
+  return undefined;
+}
+
+function alignInheritedPresetTail(managed: ManagedSession, messages: readonly Message[]): void {
+  if (!managed.systemPromptAppendRef) return;
+  const inherited = inheritedPresetTailOf(messages);
+  if (inherited !== undefined) {
+    managed.systemPromptAppendRef.current = inherited;
+  }
+}
+
+/** resume 的支线提问：边界前的消息就是分叉底稿（未压缩掉时接回前缀改写，不写 enso-fork-prefix） */
+function restoredSideQuestionForkPrefix(session: AgentSession): Message[] | undefined {
+  const branch = session.sessionManager.getBranch();
+  const boundaryIdx = branch.findLastIndex((item) => {
+    if (item.type !== 'custom' || item.customType !== 'enso-agent-session') return false;
+    const data = item.data as { kind?: unknown } | undefined;
+    return data?.kind === 'side-question-boundary';
+  });
+  if (boundaryIdx <= 0) return undefined;
+  const prefixMessages: Message[] = [];
+  for (let i = 0; i < boundaryIdx; i++) {
+    const item = branch[i] as { type?: string; message?: Message };
+    if (item.type === 'message' && item.message) prefixMessages.push(item.message);
+  }
+  const count = prefixMessages.length;
+  const messages = session.messages as Message[];
+  if (count === 0 || messages.length < count) return undefined;
+  const head = messages.slice(0, count);
+  if (
+    head[0]?.role !== prefixMessages[0]?.role ||
+    head[0]?.timestamp !== prefixMessages[0]?.timestamp
+  ) {
+    return undefined;
+  }
+  if (
+    head[count - 1]?.role !== prefixMessages[count - 1]?.role ||
+    head[count - 1]?.timestamp !== prefixMessages[count - 1]?.timestamp
+  ) {
+    return undefined;
+  }
+  return head;
 }
 
 /**
