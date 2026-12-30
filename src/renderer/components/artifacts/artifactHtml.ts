@@ -168,11 +168,13 @@ function buildBridgeScript(theme: VizTheme, inlineMode: boolean, rawSource: stri
     `const LINE_STARTS=${lineStartsJson};`,
     'const lineOf=(off)=>{let lo=0,hi=LINE_STARTS.length-1;while(lo<hi){const mid=(lo+hi+1)>>1;if(LINE_STARTS[mid]<=off)lo=mid;else hi=mid-1}return lo+1};',
     'const applyTheme=(t,tok)=>{',
-    "  root.classList.toggle('dark',t==='dark');",
-    "  root.classList.toggle('light',t==='light');",
-    '  root.dataset.theme=t;',
+    "  const scheme=t==='dark'?'dark':'light';",
+    "  root.classList.toggle('dark',scheme==='dark');",
+    "  root.classList.toggle('light',scheme==='light');",
+    '  root.dataset.theme=scheme;',
+    '  root.style.colorScheme=scheme;',
     '  for(const [k,v] of Object.entries(tok||{})) root.style.setProperty(k,String(v));',
-    "  try{window.dispatchEvent(new CustomEvent('themechange',{detail:{theme:t,tokens:tok}}))}catch{}",
+    "  try{window.dispatchEvent(new CustomEvent('themechange',{detail:{theme:scheme,tokens:tok}}))}catch{}",
     '};',
     `applyTheme(${scriptSafeJson(theme)},${initTokens});`,
     'const applyParams=(vals)=>{',
@@ -276,7 +278,7 @@ export function buildArtifactHtmlDocument(params: {
   const injected = injectArtifactSourceOffsets(code);
   const headInject = [
     `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_HTML_CSP}">`,
-    `<style>:root{${cssVarLines(THEME_TOKENS[theme])}${initialParamCss(code)}}${OFFLINE_UTILITY_CSS}</style>`,
+    `<style>:root{color-scheme:${theme};${cssVarLines(THEME_TOKENS[theme])}${initialParamCss(code)}}${OFFLINE_UTILITY_CSS}</style>`,
     buildBridgeScript(theme, inline, code),
   ].join('\n');
 

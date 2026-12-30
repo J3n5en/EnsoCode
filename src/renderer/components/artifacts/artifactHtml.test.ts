@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { ARTIFACT_SOURCE_ATTR } from '@shared/artifactSource';
 import { describe, expect, it } from 'vitest';
 import { ARTIFACT_HTML_CSP, artifactThemeTokens, buildArtifactHtmlDocument } from './artifactHtml';
@@ -18,5 +19,15 @@ describe('artifactHtml offline sandbox document', () => {
     expect(artifactThemeTokens('light')['--background']).not.toBe(
       artifactThemeTokens('dark')['--background']
     );
+    expect(doc).toContain('color-scheme:dark;');
+    expect(doc).toContain('root.style.colorScheme=scheme;');
+  });
+
+  it('外层沙箱壳同步 colorScheme 与透明背景，避免深色模式 iframe 被 Chromium 刷成不透明白底', () => {
+    const shell = readFileSync(new URL('../../public/artifact-html.html', import.meta.url), 'utf8');
+    expect(shell).toContain('document.documentElement.style.colorScheme = next');
+    expect(shell).toContain('inner.style.colorScheme = next');
+    expect(shell).toContain("new URLSearchParams(location.search).get('theme')");
+    expect(shell).toContain('background: transparent;');
   });
 });

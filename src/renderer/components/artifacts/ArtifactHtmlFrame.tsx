@@ -66,7 +66,10 @@ export function ArtifactHtmlFrame({
       if (!data || typeof data !== 'object') return;
       switch (data.type) {
         case 'enso-artifact-ready':
-          frame.contentWindow.postMessage({ type: 'enso-artifact-init', srcdoc: doc.srcdoc }, '*');
+          frame.contentWindow.postMessage(
+            { type: 'enso-artifact-init', srcdoc: doc.srcdoc, theme: themeRef.current },
+            '*'
+          );
           frame.contentWindow.postMessage(artifactThemeMessage(themeRef.current), '*');
           frame.contentWindow.postMessage(
             { type: 'enso-artifact-pick-mode', enabled: pickModeRef.current },
@@ -114,7 +117,9 @@ export function ArtifactHtmlFrame({
       }
     };
     window.addEventListener('message', onMessage);
-    frame.src = new URL(ARTIFACT_HTML_SHELL, document.baseURI).href;
+    const shellUrl = new URL(ARTIFACT_HTML_SHELL, document.baseURI);
+    shellUrl.searchParams.set('theme', themeRef.current);
+    frame.src = shellUrl.href;
     return () => {
       window.removeEventListener('message', onMessage);
       frame.removeAttribute('src');
@@ -145,8 +150,8 @@ export function ArtifactHtmlFrame({
       ref={frameRef}
       title={title}
       referrerPolicy="no-referrer"
-      className={cn('block w-full border-0', inline ? '' : 'h-full', className)}
-      style={inline ? { height } : undefined}
+      className={cn('block w-full border-0 bg-transparent', inline ? '' : 'h-full', className)}
+      style={inline ? { height, colorScheme: theme } : { colorScheme: theme }}
     />
   );
 }
