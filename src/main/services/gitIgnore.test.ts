@@ -67,9 +67,44 @@ describe('findGitIgnoredNames', () => {
 
   it('文件名带 pathspec 特殊字符也不会被误解析', async () => {
     writeFileSync(path.join(root, '.gitignore'), ':(x\nliteral.txt\n');
+    writeFileSync(path.join(root, ':(x'), '');
     writeFileSync(path.join(root, 'literal.txt'), '');
-    const ignored = await findGitIgnoredNames(root, ['literal.txt']);
-    expect([...ignored]).toEqual(['literal.txt']);
+    const ignored = await findGitIgnoredNames(root, [':(x', 'literal.txt']);
+    expect([...ignored].sort()).toEqual([':(x', 'literal.txt']);
+  });
+
+  it('支持空格、中文、换行文件名、已跟踪文件、被忽略父目录与嵌套仓库，且拒绝含 NUL 注入', async () => {
+    writeFileSync(
+      path.join(root, '.gitignore'),
+      `${readIgnore()}\nspace file.txt\n中文文件.txt\n*.log\n`
+    );
+    writeFileSync(path.join(root, 'space file.txt'), '');
+    writeFileSync(path.join(root, '中文文件.txt'), '');
+    writeFileSync(path.join(root, 'line1\nline2.log'), '');
+    writeFileSync(path.join(root, 'tracked.log'), '');
+    git('add', '-f', 'tracked.log');
+    writeFileSync(path.join(root, 'ignored-dir', 'inside.txt'), '');
+    mkdirSync(path.join(root, 'nested-repo'));
+    spawnSync('git', ['init', '-q'], { cwd: path.join(root, 'nested-repo') });
+    writeFileSync(path.join(root, 'nested-repo', '.gitignore'), 'secret.tmp\n');
+    writeFileSync(path.join(root, 'nested-repo', 'secret.tmp'), '');
+    writeFileSync(path.join(root, 'nested-repo', 'public.txt'), '');
+
+    const rootIgnored = await findGitIgnoredNames(root, [
+      'space file.txt',
+      '中文文件.txt',
+      'line1\nline2.log',
+      'tracked.log',
+      'safe.txt\0ignored.txt',
+    ]);
+    expect([...rootIgnored].sort()).toEqual(['line1\nline2.log', 'space file.txt', '中文文件.txt']);
+
+    expect([...(await findGitIgnoredNames(path.join(root, 'ignored-dir'), ['inside.txt']))]).toEqual(
+      ['inside.txt']
+    );
+    expect(
+      [...(await findGitIgnoredNames(path.join(root, 'nested-repo'), ['secret.tmp', 'public.txt']))]
+    ).toEqual(['secret.tmp']);
   });
 });
 

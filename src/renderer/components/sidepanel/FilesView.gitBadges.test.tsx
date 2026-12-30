@@ -395,8 +395,15 @@ describe('FilesView 文件树自动刷新与 ignored 区分', () => {
     expect(ignoredDir?.getAttribute('data-gitignored')).toBe('');
     expect(ignoredFile?.getAttribute('class')).toContain('text-subtle-foreground');
     expect(ignoredDir?.getAttribute('class')).toContain('text-subtle-foreground');
-    expect(ignoredFile?.getAttribute('title')).toBe('Ignored by .gitignore');
+    // 不使用原生 title 气泡，改用仓库统一 Tooltip 组件并保留 aria-label
+    expect(ignoredFile?.getAttribute('title')).toBeNull();
+    expect(ignoredDir?.getAttribute('title')).toBeNull();
+    expect(ignoredFile?.getAttribute('data-slot')).toBe('tooltip-trigger');
+    expect(ignoredDir?.getAttribute('data-slot')).toBe('tooltip-trigger');
+    expect(ignoredFile?.getAttribute('aria-label')).toContain('Ignored by .gitignore');
+    expect(ignoredDir?.getAttribute('aria-label')).toContain('Ignored by .gitignore');
     expect(row('README.md')?.getAttribute('data-gitignored')).toBeNull();
+    expect(row('README.md')?.getAttribute('data-slot')).toBeNull();
     expect(row('README.md')?.getAttribute('class')).not.toContain('text-subtle-foreground');
 
     await toggle('ignored-dir');
@@ -414,7 +421,24 @@ describe('FilesView 文件树自动刷新与 ignored 区分', () => {
       projectId: 'project',
       dirs: [''],
     });
+    const stopsBeforeExpand = harness.watchTreeStop.mock.calls.length;
     await toggle('docs');
+    // 展开目录就地更新监听列表，不先 stop 拆掉根 watcher
+    expect(harness.watchTreeStop).toHaveBeenCalledTimes(stopsBeforeExpand);
+    expect(harness.watchTreeStart).toHaveBeenLastCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      dirs: ['', 'docs'],
+    });
+    // 折叠父目录后，其下曾展开的子目录不再被监听
+    await toggle('src');
+    await toggle('a');
+    expect(harness.watchTreeStart).toHaveBeenLastCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      dirs: ['', 'docs', 'src', 'src/a'],
+    });
+    await toggle('src');
     expect(harness.watchTreeStart).toHaveBeenLastCalledWith({
       conversationId: 'a',
       projectId: 'project',
@@ -432,6 +456,32 @@ describe('FilesView 文件树自动刷新与 ignored 区分', () => {
     await act(async () => search?.click());
     expect(harness.watchTreeStart.mock.calls.length).toBe(starts + 1);
     expect(harness.listDir.mock.calls.length).toBeGreaterThan(lists);
+  });
+
+  it('初始隐藏挂载后首次切回可见时补一次刷新，避免展示挂载时的陈旧目录', async () => {
+    harness.sessions.activeId = 'b';
+    await mount();
+    expect(harness.watchTreeStart).not.toHaveBeenCalled();
+    expect(row('fresh-after-hidden.txt')).toBeNull();
+    dirs[''] = [...dirs[''], { name: 'fresh-after-hidden.txt', kind: 'file' }];
+    harness.sessions.activeId = 'a';
+    await act(async () => {
+      root.render(
+        <PanelVisibilityProvider dockConversationId="a" api={panel}>
+          <FilesView conversationId="a" projectId="project" />
+        </PanelVisibilityProvider>
+      );
+      await Promise.resolve();
+    });
+    expect(row('fresh-after-hidden.txt')).not.toBeNull();
+  });
+
+  it('主进程返回 unsupported 时停止后续重复 start', async () => {
+    harness.watchTreeStart.mockResolvedValue({ ok: false, error: 'unsupported' });
+    await mount();
+    expect(harness.watchTreeStart).toHaveBeenCalledTimes(1);
+    await toggle('docs');
+    expect(harness.watchTreeStart).toHaveBeenCalledTimes(1);
   });
 
   it('SSH 项目不启动本地目录监听', async () => {

@@ -1,7 +1,28 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import {
+  existsSync,
+  type FSWatcher,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const fsWatchOverride = vi.hoisted(() => ({
+  current: null as null | typeof import('node:fs').watch,
+}));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    watch: ((...args: Parameters<typeof actual.watch>) =>
+      (fsWatchOverride.current ?? actual.watch)(...args)) as typeof actual.watch,
+  };
+});
 import {
   assertEntryName,
   createLocalDir,
@@ -245,6 +266,8 @@ describe('watchLocalTreeDirs', () => {
       listener?.('node_modules');
       listener?.('.git');
       listener?.(Buffer.from('node_modules'));
+      listener?.('./.git/index.lock');
+      listener?.('./node_modules/pkg/index.js');
       vi.advanceTimersByTime(500);
       expect(onChange).not.toHaveBeenCalled();
       listener?.('src');
@@ -252,6 +275,28 @@ describe('watchLocalTreeDirs', () => {
       expect(onChange).toHaveBeenCalledTimes(1);
       stop();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('底层 fs.watch 触发 error 事件时不抛未捕获异常，关闭失效句柄并补一次刷新', () => {
+    vi.useFakeTimers();
+    const fakeWatcher = Object.assign(new EventEmitter(), { close: vi.fn() });
+    fsWatchOverride.current = (() =>
+      fakeWatcher as unknown as FSWatcher) as typeof import('node:fs').watch;
+    try {
+      const onChange = vi.fn();
+      const stop = watchLocalTreeDirs([{ rel: '', abs: '/root' }], onChange, { debounceMs: 50 });
+      expect(() =>
+        fakeWatcher.emit('error', Object.assign(new Error('EPERM'), { code: 'EPERM' }))
+      ).not.toThrow();
+      expect(fakeWatcher.close).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(50);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      stop();
+      expect(fakeWatcher.close).toHaveBeenCalledTimes(1);
+    } finally {
+      fsWatchOverride.current = null;
       vi.useRealTimers();
     }
   });

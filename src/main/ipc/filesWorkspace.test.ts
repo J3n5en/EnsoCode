@@ -1074,6 +1074,64 @@ describe('本地文件树监听与 ignored 标注', () => {
       ok: false,
       error: 'unsupported',
     });
+    // SSH 项目即使未配置 sshHost/凭据，也应返回 unsupported 而不是 unavailable
+    mocks.project.sshHost = '';
+    expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+      ok: false,
+      error: 'unsupported',
+    });
+  });
+
+  it('工作区迁移中拒绝启动树监听；cwd 切换到新目录时即使相对 dirs 相同也会切换 watcher', async () => {
+    const sender = watchSender(303);
+    const nextRoot = mkdtempSync(path.join(os.tmpdir(), 'enso-files-next-'));
+    try {
+      mocks.busy.mockReturnValueOnce(true);
+      expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+        ok: false,
+        error: 'unavailable',
+      });
+
+      expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+        ok: true,
+      });
+      mocks.project.canonicalPath = nextRoot;
+      expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+        ok: true,
+      });
+      sender.send.mockClear();
+      writeFileSync(path.join(nextRoot, 'moved.txt'), 'ok');
+      expect(await waitFor(() => sender.send.mock.calls.length > 0)).toBe(true);
+      expect(sender.send).toHaveBeenCalledWith(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, {
+        conversationId: 'conversation',
+        type: 'change',
+      });
+    } finally {
+      await tree(IPC_CHANNELS.FILES_TREE_WATCH_STOP, sender);
+      rmSync(nextRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('窗口销毁时自动停止并释放文件树监听', async () => {
+    let onDestroyed: (() => void) | undefined;
+    const sender = {
+      id: 304,
+      destroyed: false,
+      once: vi.fn((event: string, listener: () => void) => {
+        if (event === 'destroyed') onDestroyed = listener;
+      }),
+      send: vi.fn(),
+      isDestroyed: () => sender.destroyed,
+    };
+    expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: ['', '.'] })).toEqual({
+      ok: true,
+    });
+    sender.destroyed = true;
+    onDestroyed?.();
+    sender.send.mockClear();
+    writeFileSync(path.join(root, 'after-destroy.txt'), 'x');
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(sender.send).not.toHaveBeenCalled();
   });
 
   it('listDir 给被 .gitignore 忽略的条目加 ignored 标记，非仓库保持原样', async () => {
