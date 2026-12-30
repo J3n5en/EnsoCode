@@ -450,7 +450,7 @@ export function MessageTimeline({
     readableToolCards: secretaryChat,
   });
   const collapsibleTurns = useMemo(() => {
-    if (!collapseCompletedTurns) return [];
+    if (!turnCollapseEnabled) return [];
     // 与 prepareTimeline 的折叠边界保持一致：跳过待投递气泡与 running 中的最后一轮，
     // 避免瞬态 canCollapse=true 时把进行中轮次写入持久化
     const lastUserIndex = running
@@ -464,7 +464,7 @@ export function MessageTimeline({
       turns.push(item);
     }
     return turns;
-  }, [collapseCompletedTurns, folded, running]);
+  }, [turnCollapseEnabled, folded, running]);
   const collapsibleTurnKeys = useMemo(
     () => collapsibleTurns.map((item) => item.key),
     [collapsibleTurns]
