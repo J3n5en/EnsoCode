@@ -99,12 +99,12 @@ describe('findGitIgnoredNames', () => {
     ]);
     expect([...rootIgnored].sort()).toEqual(['line1\nline2.log', 'space file.txt', '中文文件.txt']);
 
-    expect([...(await findGitIgnoredNames(path.join(root, 'ignored-dir'), ['inside.txt']))]).toEqual(
-      ['inside.txt']
-    );
-    expect(
-      [...(await findGitIgnoredNames(path.join(root, 'nested-repo'), ['secret.tmp', 'public.txt']))]
-    ).toEqual(['secret.tmp']);
+    expect([
+      ...(await findGitIgnoredNames(path.join(root, 'ignored-dir'), ['inside.txt'])),
+    ]).toEqual(['inside.txt']);
+    expect([
+      ...(await findGitIgnoredNames(path.join(root, 'nested-repo'), ['secret.tmp', 'public.txt'])),
+    ]).toEqual(['secret.tmp']);
   });
 });
 

@@ -528,18 +528,26 @@ export function registerFilesWorkspaceHandlers(): void {
         return { ok: false, error: 'unavailable' };
       if (event.sender.isDestroyed()) return { ok: false, error: 'cancelled' };
       hookDestroyed(event);
-      if (createProjectSsh(parsed.projectId)) return { ok: false, error: 'unsupported' };
+      if (getSourceAuthorityRegistry()?.project(parsed.projectId)?.kind === 'ssh')
+        return { ok: false, error: 'unsupported' };
+      if (sessionWorktreeBusy(parsed.conversationId)) return { ok: false, error: 'unavailable' };
       const cwd = resolveLocalCwd(parsed.conversationId, parsed.projectId);
       if (!cwd) return { ok: false, error: 'unavailable' };
       const dirs = [...new Set(rawDirs)];
       const targets: { rel: string; abs: string }[] = [];
+      const seenAbs = new Set<string>();
       for (const rel of dirs) {
         const abs = resolveLocalUnderCwd(cwd, rel);
         if (!abs) return { ok: false, error: 'invalid-path' };
+        if (seenAbs.has(abs)) continue;
+        seenAbs.add(abs);
         targets.push({ rel, abs });
       }
       const key = treeWatchKey(event.sender.id, parsed.conversationId);
-      const signature = [...dirs].sort().join('\0');
+      const signature = targets
+        .map((target) => target.abs)
+        .sort()
+        .join('\0');
       const existing = treeWatches.get(key);
       if (existing?.signature === signature) return { ok: true };
       existing?.stop();

@@ -296,17 +296,35 @@ function defaultWatchDir(
   abs: string,
   listener: (filename: string | Buffer | null) => void
 ): () => void {
+  let watcher: FSWatcher | null = null;
+  const close = () => {
+    const current = watcher;
+    watcher = null;
+    if (!current) return;
+    try {
+      current.close();
+    } catch {
+      // 句柄失效或已关闭时忽略
+    }
+  };
   try {
-    const watcher = fsWatch(abs, { persistent: false }, (_event, filename) => listener(filename));
-    return () => watcher.close();
+    watcher = fsWatch(abs, { persistent: false }, (_event, filename) => listener(filename));
+    // 目录被删除/权限变化（尤其 Windows EPERM）会异步触发 error，必须接住防止主进程崩溃
+    watcher.on('error', () => {
+      close();
+      listener(null);
+    });
   } catch {
     return () => undefined;
   }
+  return close;
 }
 
 function shouldSkipWatchEvent(filename: string | Buffer | null): boolean {
   if (filename == null) return false;
-  const first = String(filename).split(/[\\/]/).find(Boolean);
+  const first = String(filename)
+    .split(/[\\/]/)
+    .find((part) => part && part !== '.');
   return Boolean(first && TREE_WATCH_SKIP_NAMES.has(first));
 }
 

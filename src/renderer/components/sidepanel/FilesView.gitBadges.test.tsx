@@ -180,6 +180,10 @@ beforeEach(() => {
   const dom = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.document);
+  vi.stubGlobal('Element', dom.window.Element);
+  vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+  vi.stubGlobal('SVGElement', dom.window.SVGElement);
+  vi.stubGlobal('Node', dom.window.Node);
   vi.stubGlobal('CSS', { escape: (value: string) => value });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.defineProperty(dom.document, 'visibilityState', { configurable: true, value: 'visible' });

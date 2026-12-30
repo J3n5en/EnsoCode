@@ -23,6 +23,7 @@ vi.mock('node:fs', async (importOriginal) => {
       (fsWatchOverride.current ?? actual.watch)(...args)) as typeof actual.watch,
   };
 });
+
 import {
   assertEntryName,
   createLocalDir,

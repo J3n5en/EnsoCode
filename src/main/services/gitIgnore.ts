@@ -22,7 +22,11 @@ function hasGitDir(dir: string): boolean {
  */
 export function findGitIgnoredNames(cwd: string, names: readonly string[]): Promise<Set<string>> {
   if (names.length === 0 || !hasGitDir(cwd)) return Promise.resolve(new Set());
-  const input = names.map((name) => `./${name}\0`).join('');
+  const safeNames = names.filter(
+    (name) => name && !name.includes('\0') && !name.includes('/') && !name.includes('\\')
+  );
+  if (safeNames.length === 0) return Promise.resolve(new Set());
+  const input = safeNames.map((name) => `./${name}\0`).join('');
   return new Promise((resolve) => {
     const child = execFile(
       gitCommand(),
@@ -40,11 +44,12 @@ export function findGitIgnoredNames(cwd: string, names: readonly string[]): Prom
         encoding: 'utf8',
         maxBuffer: GIT_CHECK_IGNORE_MAX_BUFFER,
         timeout: GIT_CHECK_IGNORE_TIMEOUT_MS,
+        windowsHide: true,
         env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
       },
       (error, stdout) => {
         // 一个都没命中时 check-ignore 退出码为 1；其他失败按无法判断处理
-        if (error && (error as { code?: unknown }).code !== 1) {
+        if (error && (error.killed || error.signal || (error as { code?: unknown }).code !== 1)) {
           resolve(new Set());
           return;
         }
