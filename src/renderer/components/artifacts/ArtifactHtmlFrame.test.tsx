@@ -171,4 +171,133 @@ describe('ArtifactHtmlFrame 导出握手排队', () => {
     // 重新挂载空 root 供 afterEach 清理
     root = createRoot(host);
   });
+
+  it('file:// 打包环境下接受 event.origin 为 null 的壳页消息并用通配 targetOrigin 投递', async () => {
+    const origLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...origLocation,
+        origin: 'file://',
+        protocol: 'file:',
+        href: 'file:///app/index.html',
+      },
+    });
+    try {
+      const apiRef: { current: ArtifactHtmlFrameApi | null } = { current: null };
+      act(() => {
+        root.render(
+          createElement(ArtifactHtmlFrame, {
+            code: '<p>Packaged</p>',
+            title: 'Packaged',
+            paramValues: { accent: '#5b4bd5' },
+            apiRef,
+          })
+        );
+      });
+
+      const frame = host.querySelector('iframe');
+      expect(frame).not.toBeNull();
+      const calls: Array<{ msg: unknown; targetOrigin: string }> = [];
+      const fakeContentWindow = {
+        postMessage: (msg: unknown, targetOrigin: string) => {
+          calls.push({ msg, targetOrigin });
+        },
+      } as unknown as Window;
+      Object.defineProperty(frame, 'contentWindow', {
+        configurable: true,
+        value: fakeContentWindow,
+      });
+
+      // 其他来源窗口即使 origin 也是 null 也必须被拒
+      const strangerWindow = {} as Window;
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: strangerWindow,
+            origin: 'null',
+            data: { type: 'enso-artifact-ready' },
+          })
+        );
+      });
+      expect(calls).toEqual([]);
+
+      // Chromium file:// 跨 iframe postMessage 的 event.origin 为 "null"
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: fakeContentWindow,
+            origin: 'null',
+            data: { type: 'enso-artifact-ready' },
+          })
+        );
+      });
+
+      const initCall = calls.find(
+        (c) => (c.msg as { type?: string }).type === 'enso-artifact-init'
+      );
+      expect(initCall).toBeDefined();
+      expect(initCall?.targetOrigin).toBe('*');
+      for (const call of calls) {
+        expect(call.targetOrigin).toBe('*');
+      }
+
+      // 后续导出请求同样使用 '*'，且接受 origin='null' 的回包
+      calls.length = 0;
+      const pending = apiRef.current?.requestImage(9, 'svg');
+      expect(calls).toEqual([{ msg: artifactSaveImageMessage(9, 'svg'), targetOrigin: '*' }]);
+
+      const svgReply = {
+        type: 'enso-artifact-image' as const,
+        id: 9,
+        kind: 'svg' as const,
+        svg: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+        reason: 'requested',
+      };
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: fakeContentWindow,
+            origin: 'null',
+            data: svgReply,
+          })
+        );
+      });
+      await expect(pending).resolves.toEqual(svgReply);
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation,
+      });
+    }
+  });
+
+  it('HTTP 环境下依然拒绝不同 origin 的伪造消息', () => {
+    act(() => {
+      root.render(createElement(ArtifactHtmlFrame, { code: '<p>Web</p>', title: 'Web' }));
+    });
+    const frame = host.querySelector('iframe');
+    expect(frame).not.toBeNull();
+    const calls: Array<{ msg: unknown; targetOrigin: string }> = [];
+    const fakeContentWindow = {
+      postMessage: (msg: unknown, targetOrigin: string) => {
+        calls.push({ msg, targetOrigin });
+      },
+    } as unknown as Window;
+    Object.defineProperty(frame, 'contentWindow', {
+      configurable: true,
+      value: fakeContentWindow,
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeContentWindow,
+          origin: 'https://evil.example',
+          data: { type: 'enso-artifact-ready' },
+        })
+      );
+    });
+    expect(calls).toEqual([]);
+  });
 });

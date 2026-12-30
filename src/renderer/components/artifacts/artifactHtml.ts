@@ -22,6 +22,13 @@ export const ARTIFACT_HTML_SHELL = 'artifact-html.html';
 export const ARTIFACT_HTML_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src 'none'";
 
+/** 解析宿主与外层沙箱壳之间的 postMessage origin；Electron file:// 页面的 location.origin 为 "file://"，但跨 iframe 消息的 event.origin 为 "null"，需回退到 "*"（仍由 event.source 校验来源） */
+export function resolveArtifactShellOrigin(origin: string | null | undefined): string {
+  const value = origin?.trim();
+  if (!value || value === 'null' || /^file:/i.test(value)) return '*';
+  return value;
+}
+
 export type ArtifactThemeTokens = Record<string, string>;
 
 const THEME_TOKENS: Record<VizTheme, ArtifactThemeTokens> = {
