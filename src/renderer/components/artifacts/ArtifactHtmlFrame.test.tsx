@@ -176,7 +176,12 @@ describe('ArtifactHtmlFrame 导出握手排队', () => {
     const origLocation = window.location;
     Object.defineProperty(window, 'location', {
       configurable: true,
-      value: { ...origLocation, origin: 'file://', protocol: 'file:', href: 'file:///app/index.html' },
+      value: {
+        ...origLocation,
+        origin: 'file://',
+        protocol: 'file:',
+        href: 'file:///app/index.html',
+      },
     });
     try {
       const apiRef: { current: ArtifactHtmlFrameApi | null } = { current: null };

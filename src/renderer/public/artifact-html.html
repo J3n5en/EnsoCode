@@ -47,7 +47,9 @@
         const pendingExports = [];
         let started = false;
         const parentOrigin =
-          location.origin && location.origin !== 'null' ? location.origin : '*';
+          location.origin && location.origin !== 'null' && !/^file:/i.test(location.origin)
+            ? location.origin
+            : '*';
         const up = (message) => window.parent.postMessage(message, parentOrigin);
         const ALLOWED_UP = new Set([
           'enso-artifact-height',

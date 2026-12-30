@@ -12,6 +12,7 @@ import {
   artifactThemeMessage,
   buildArtifactHtmlDocument,
   parseArtifactImageReply,
+  resolveArtifactShellOrigin,
 } from './artifactHtml';
 
 /** 沙箱内层异步导出 PNG / SVG 的命令式接口 */
@@ -92,10 +93,7 @@ export function ArtifactHtmlFrame({
       const sent = shellReadyRef.current;
       pendingRef.current.set(id, { format, sent, resolve, reject, timer });
       if (sent) {
-        const targetOrigin =
-          window.location.origin && window.location.origin !== 'null'
-            ? window.location.origin
-            : '*';
+        const targetOrigin = resolveArtifactShellOrigin(window.location.origin);
         win.postMessage(artifactSaveImageMessage(id, format), targetOrigin);
       }
     });
@@ -124,8 +122,7 @@ export function ArtifactHtmlFrame({
   useEffect(() => {
     const frame = frameRef.current;
     if (!frame) return;
-    const expectedOrigin =
-      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    const expectedOrigin = resolveArtifactShellOrigin(window.location.origin);
     const onMessage = (event: MessageEvent) => {
       if (!frame.contentWindow || event.source !== frame.contentWindow) return;
       if (expectedOrigin !== '*' && event.origin !== expectedOrigin) return;
@@ -216,14 +213,12 @@ export function ArtifactHtmlFrame({
   }, [doc.srcdoc, rejectAllPending]);
 
   useEffect(() => {
-    const targetOrigin =
-      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    const targetOrigin = resolveArtifactShellOrigin(window.location.origin);
     frameRef.current?.contentWindow?.postMessage(artifactThemeMessage(theme), targetOrigin);
   }, [theme]);
 
   useEffect(() => {
-    const targetOrigin =
-      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    const targetOrigin = resolveArtifactShellOrigin(window.location.origin);
     frameRef.current?.contentWindow?.postMessage(
       { type: 'enso-artifact-pick-mode', enabled: pickMode },
       targetOrigin
@@ -232,8 +227,7 @@ export function ArtifactHtmlFrame({
 
   useEffect(() => {
     if (!paramValues) return;
-    const targetOrigin =
-      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    const targetOrigin = resolveArtifactShellOrigin(window.location.origin);
     frameRef.current?.contentWindow?.postMessage(
       { type: 'enso-artifact-params', values: paramValues },
       targetOrigin

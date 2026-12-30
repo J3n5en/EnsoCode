@@ -15,6 +15,7 @@ import {
   buildArtifactHtmlDocument,
   exportArtifactHtmlImage,
   parseArtifactImageReply,
+  resolveArtifactShellOrigin,
 } from './artifactHtml';
 
 describe('artifactHtml offline sandbox document', () => {
@@ -436,6 +437,18 @@ describe('artifactHtml PNG / SVG 导出协议与编排', () => {
     ]);
   });
 
+  it('resolveArtifactShellOrigin 在空值/null/file: 下回退为 *，在 http(s) 下保留原 origin', () => {
+    expect(resolveArtifactShellOrigin(undefined)).toBe('*');
+    expect(resolveArtifactShellOrigin(null)).toBe('*');
+    expect(resolveArtifactShellOrigin('')).toBe('*');
+    expect(resolveArtifactShellOrigin('   ')).toBe('*');
+    expect(resolveArtifactShellOrigin('null')).toBe('*');
+    expect(resolveArtifactShellOrigin('file://')).toBe('*');
+    expect(resolveArtifactShellOrigin('FILE:///Applications/EnsoCode.app')).toBe('*');
+    expect(resolveArtifactShellOrigin('http://127.0.0.1:5173')).toBe('http://127.0.0.1:5173');
+    expect(resolveArtifactShellOrigin('https://enso.example.com')).toBe('https://enso.example.com');
+  });
+
   it('file:// 打包环境下外层沙箱壳接受来自宿主的 origin=null 初始化并以 * 上报', () => {
     const shellHtml = readFileSync(
       resolve(dirname(fileURLToPath(import.meta.url)), '../../public/artifact-html.html'),
@@ -461,8 +474,7 @@ describe('artifactHtml PNG / SVG 导出协议与编排', () => {
       },
     };
     const hostParent = {
-      postMessage: (msg: unknown, targetOrigin: string) =>
-        parentPosted.push({ msg, targetOrigin }),
+      postMessage: (msg: unknown, targetOrigin: string) => parentPosted.push({ msg, targetOrigin }),
     };
     const win: Record<string, unknown> = {
       parent: hostParent,
