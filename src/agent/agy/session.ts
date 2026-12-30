@@ -5,6 +5,7 @@ import {
   modelToSet,
   nearestThinking,
 } from '@shared/agy/catalog';
+import { AGY_SESSION_STARTUP_TIMEOUT_MS } from '@shared/agy/constants';
 import { fsReadAllowed } from '@shared/agy/fsAllow';
 import {
   type AgySessionMode,
@@ -241,7 +242,7 @@ export async function openAgySession(options: {
   let allowedEnsoToolNames: readonly string[] = [];
   const dynamicSlashCommands = new Set<string>();
   let steerable = false;
-  const timeout = options.timeoutMs ?? 15_000;
+  const timeout = options.timeoutMs ?? AGY_SESSION_STARTUP_TIMEOUT_MS;
   const idleLimitMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
 
   const notifyInvalidated = () => {
@@ -717,7 +718,7 @@ export async function openAgySession(options: {
     closing = true;
     sessionAllowed.clear();
     grant?.revoke();
-    const wrapped = attachStderrToError(error, proc.stderr());
+    const wrapped = attachStderrToError(startupTimeoutError(error, timeout), proc.stderr());
     fail(wrapped instanceof Error ? wrapped.message : String(wrapped));
     await proc.kill();
     throw wrapped;
@@ -1025,6 +1026,16 @@ function attachStderrToError(error: unknown, stderr: string): unknown {
     return next;
   }
   return new Error(enrichErrorMessage(String(error), tail));
+}
+
+function startupTimeoutError(error: unknown, timeoutMs: number): unknown {
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    const seconds = Math.round(timeoutMs / 100) / 10;
+    return new Error(
+      `agy session startup timed out after ${seconds}s: initialize/session/new got no response`
+    );
+  }
+  return error;
 }
 
 function instructionFlags(

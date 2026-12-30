@@ -123,7 +123,7 @@ export function createJsonRpcConnection(
 
   return {
     request(method, params, signal) {
-      if (signal?.aborted) return Promise.reject(abortError());
+      if (signal?.aborted) return Promise.reject(abortReason(signal));
       if (closed) {
         return Promise.reject(new AgyRpcError(AGY_CONNECTION_CLOSED_CODE, 'connection closed'));
       }
@@ -136,7 +136,7 @@ export function createJsonRpcConnection(
           if (error) reject(error);
           else resolve(value);
         };
-        const onAbort = () => finish(abortError());
+        const onAbort = () => finish(abortReason(signal));
         pending.set(id, {
           resolve: (value) => finish(undefined, value),
           reject: (error) => finish(error),
@@ -198,4 +198,9 @@ function abortError(): Error {
   const error = new Error('aborted');
   error.name = 'AbortError';
   return error;
+}
+
+/** 超时（AbortSignal.timeout）保留 TimeoutError，调用方才能区分超时与主动取消 */
+function abortReason(signal: AbortSignal | undefined): unknown {
+  return signal?.reason ?? abortError();
 }
