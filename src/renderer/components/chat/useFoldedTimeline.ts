@@ -26,7 +26,13 @@ export function useFoldedTimeline(
   const live = prep.collapseLiveActivity === true;
   const turnOverrides = prep.turnOverrides;
 
-  const base = { compact, autoCollapseCompletedTurns, oldTurnCutoff, turnOverrides };
+  const base = {
+    compact,
+    autoCollapseCompletedTurns,
+    oldTurnCutoff,
+    pendingPlanKey: prep.pendingPlanKey,
+    turnOverrides,
+  };
   const release = live ? nextActivityRelease(items, running, prep, witnessRef.current, now) : null;
   witnessRef.current = release?.witness ?? EMPTY_ACTIVITY_WITNESS;
   const wakeAt = release?.wakeAt ?? null;

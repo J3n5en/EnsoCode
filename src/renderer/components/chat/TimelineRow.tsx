@@ -4101,7 +4101,7 @@ function PlanRow({
   const planApprovalFullText = useSettingsStore((s) => s.planApprovalFullText === true);
   const full = pending && planApprovalFullText;
   const [expanded, setExpanded] = useState(false);
-  useSessionCollapseTarget(expanded, () => setExpanded(false));
+  useSessionCollapseTarget(expanded && !full, () => setExpanded(false));
   if (full) {
     return (
       <div

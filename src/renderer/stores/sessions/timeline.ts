@@ -2363,6 +2363,8 @@ export interface TimelinePrep {
   autoCollapseCompletedTurns?: boolean;
   /** 早于这个时间戳（毫秒）的轮次默认折叠；页签打开/切会话时算一次快照，不做实时计时 */
   oldTurnCutoff?: number;
+  /** 待审批计划对应行 key：含该行的轮次不自动折叠，避免审批框最小化后正文被吞；手动覆盖仍优先 */
+  pendingPlanKey?: string | null;
   collapseCompletedActivity?: boolean;
   /** 这一轮还在跑时，也把已经结束的尾段收成过程组 */
   collapseLiveActivity?: boolean;
@@ -2525,6 +2527,7 @@ function prepareTimeline(
   const autoCollapse = prep.autoCollapseCompletedTurns === true;
   const oldTurnCutoff = prep.oldTurnCutoff;
   const turnOverrides = prep.turnOverrides;
+  const pendingPlanKey = prep.pendingPlanKey ?? null;
   // 提醒轮次先聚合：聚合行本身就是「一轮已经收好了」，轮次折叠既不碰它也吞不掉它
   let sourceItems: TimelineItem[] = foldReminderTurns(items, expandedKeys);
   // 正在生成的最新一轮不折叠。自动折叠只作用于历史轮次。压缩标记和错误行不随轮次隐藏。
@@ -2538,8 +2541,22 @@ function prepareTimeline(
       const item = sourceItems[idx];
       if (item.kind === 'user') {
         const isLastUser = idx === lastUserIndex;
+        let containsPendingPlan = false;
+        if (pendingPlanKey) {
+          for (
+            let scan = idx + 1;
+            scan < sourceItems.length && !isTurnBoundary(sourceItems[scan]);
+            scan += 1
+          ) {
+            if (sourceItems[scan]?.key === pendingPlanKey) {
+              containsPendingPlan = true;
+              break;
+            }
+          }
+        }
         const defaultCollapsed =
           item.canCollapse === true &&
+          !containsPendingPlan &&
           ((autoCollapse && !isLastUser) ||
             (oldTurnCutoff !== undefined &&
               item.timestamp !== undefined &&

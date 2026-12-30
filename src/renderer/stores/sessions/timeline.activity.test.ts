@@ -607,7 +607,7 @@ describe('submit_plan 计划卡片', () => {
     const byAge = foldTimeline(items, false, new Set(), {
       oldTurnCutoff: 6000,
       pendingPlanKey: planKey,
-    } as Parameters<typeof foldTimeline>[3]);
+    });
     expect(byAge.some((item) => item.key === 'u1' && item.kind === 'user' && item.collapsed)).toBe(
       true
     );
@@ -620,7 +620,7 @@ describe('submit_plan 计划卡片', () => {
     const byAuto = foldTimeline(withLaterTurn, false, new Set(), {
       autoCollapseCompletedTurns: true,
       pendingPlanKey: planKey,
-    } as Parameters<typeof foldTimeline>[3]);
+    });
     expect(byAuto.some((item) => item.key === 'u1' && item.kind === 'user' && item.collapsed)).toBe(
       true
     );
@@ -634,7 +634,7 @@ describe('submit_plan 计划卡片', () => {
       oldTurnCutoff: 6000,
       pendingPlanKey: planKey,
       turnOverrides: new Map([['t2', true]]),
-    } as Parameters<typeof foldTimeline>[3]);
+    });
     expect(manual.some((item) => item.key === 'u2' && item.kind === 'user' && item.collapsed)).toBe(
       true
     );

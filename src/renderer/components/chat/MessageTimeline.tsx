@@ -444,10 +444,12 @@ export function MessageTimeline({
     conversationId ? s.toolRowsByConversation[conversationId] : undefined
   );
   const imageDefaultCollapsed = !autoExpandImageViews;
+  const planPendingKey = useMemo(() => pendingPlanRowKey(items, pendingPlan), [items, pendingPlan]);
   const folded = useFoldedTimeline(items, running, expandedGroups, {
     compact,
     autoCollapseCompletedTurns: collapseCompletedTurns,
     oldTurnCutoff,
+    pendingPlanKey: planPendingKey,
     collapseCompletedActivity,
     collapseLiveActivity,
     liveActivityFoldDelaySec,
@@ -457,7 +459,6 @@ export function MessageTimeline({
     // 必须与 TimelineRow 的卡片判断同源：卡片不进过程组，工具行照旧折
     readableToolCards: secretaryChat,
   });
-  const planPendingKey = useMemo(() => pendingPlanRowKey(items, pendingPlan), [items, pendingPlan]);
   const collapsibleTurns = useMemo(() => {
     if (!turnCollapseEnabled) return [];
     // 与 prepareTimeline 的折叠边界保持一致：跳过待投递气泡与 running 中的最后一轮，
