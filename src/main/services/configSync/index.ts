@@ -170,6 +170,8 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   expandLiveReasoning: { mode: 'portable' },
   autoExpandImageViews: { mode: 'portable' },
   autoCollapseTurns: { mode: 'portable' },
+  autoCollapseOldTurns: { mode: 'portable' },
+  autoCollapseOldTurnsHours: { mode: 'portable' },
   quoteSelectionButton: { mode: 'portable' },
   learnButtonEnabled: { mode: 'portable' },
   reminderBarVisible: { mode: 'portable' },

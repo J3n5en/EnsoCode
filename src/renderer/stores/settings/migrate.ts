@@ -1,4 +1,5 @@
 import { type AccentColor, resolveAccentColor } from '@shared/accentColor';
+import { normalizeAutoCollapseOldTurnsHours } from '@shared/autoCollapseOldTurns';
 import { normalizeChatTypography } from '@shared/chatTypography';
 import { resolveCompactStrategy } from '@shared/compactStrategy';
 import { normalizeContextMenuOpen, normalizeFileOpenRules } from '@shared/fileOpening';
@@ -95,6 +96,18 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     'pastedTextFileMinChars' in source
       ? { pastedTextFileMinChars: normalizePastedTextFileMinChars(source.pastedTextFileMinChars) }
       : {};
+  const autoCollapseOldTurns =
+    'autoCollapseOldTurns' in source
+      ? { autoCollapseOldTurns: source.autoCollapseOldTurns === true }
+      : {};
+  const autoCollapseOldTurnsHours =
+    'autoCollapseOldTurnsHours' in source
+      ? {
+          autoCollapseOldTurnsHours: normalizeAutoCollapseOldTurnsHours(
+            source.autoCollapseOldTurnsHours
+          ),
+        }
+      : {};
   return {
     ...current,
     ...rest,
@@ -105,6 +118,8 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...chatTypography,
     ...reminderBar,
     ...pastedText,
+    ...autoCollapseOldTurns,
+    ...autoCollapseOldTurnsHours,
     ...theme,
     ...('borderOpacity' in source
       ? {

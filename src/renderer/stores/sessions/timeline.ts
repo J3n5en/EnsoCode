@@ -2278,6 +2278,8 @@ export interface TimelinePrep {
   /** 用户显式操作过的轮次：key → 是否折叠；优先于自动折叠默认值 */
   turnOverrides?: ReadonlyMap<string, boolean>;
   autoCollapseCompletedTurns?: boolean;
+  /** 早于这个时间戳（毫秒）的轮次默认折叠；页签打开/切会话时算一次快照，不做实时计时 */
+  oldTurnCutoff?: number;
   collapseCompletedActivity?: boolean;
   /** 这一轮还在跑时，也把已经结束的尾段收成过程组 */
   collapseLiveActivity?: boolean;
@@ -2433,11 +2435,12 @@ function prepareTimeline(
   // 先于轮次折叠配对：折叠会吞掉 turn_discard 而留下投递行
   const items = pairTurnDiscards(rawItems, expandedKeys);
   const autoCollapse = prep.autoCollapseCompletedTurns === true;
+  const oldTurnCutoff = prep.oldTurnCutoff;
   const turnOverrides = prep.turnOverrides;
   // 提醒轮次先聚合：聚合行本身就是「一轮已经收好了」，轮次折叠既不碰它也吞不掉它
   let sourceItems: TimelineItem[] = foldReminderTurns(items, expandedKeys);
   // 正在生成的最新一轮不折叠。自动折叠只作用于历史轮次。压缩标记和错误行不随轮次隐藏。
-  if (autoCollapse || (turnOverrides && turnOverrides.size > 0)) {
+  if (autoCollapse || oldTurnCutoff !== undefined || (turnOverrides && turnOverrides.size > 0)) {
     const lastUserIndex = sourceItems.findLastIndex(
       (item) => item.kind === 'user' && !item.deliveryState
     );
@@ -2447,7 +2450,12 @@ function prepareTimeline(
       const item = sourceItems[idx];
       if (item.kind === 'user') {
         const isLastUser = idx === lastUserIndex;
-        const defaultCollapsed = autoCollapse && !isLastUser && item.canCollapse === true;
+        const defaultCollapsed =
+          item.canCollapse === true &&
+          ((autoCollapse && !isLastUser) ||
+            (oldTurnCutoff !== undefined &&
+              item.timestamp !== undefined &&
+              item.timestamp < oldTurnCutoff));
         const isCollapsed =
           !item.deliveryState &&
           !(running && isLastUser) &&

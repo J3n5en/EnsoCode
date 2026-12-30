@@ -37,6 +37,20 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'appearance.auto-switch', category: 'appearance', title: 'Auto switch' },
   {
+    id: 'appearance.autoCollapseOldTurns',
+    category: 'conversation',
+    title: 'Collapse old turns when opening',
+    description:
+      'When you open a conversation, fold turns older than the limit below; turns you expand stay open, and the latest running turn stays expanded',
+  },
+  {
+    id: 'appearance.autoCollapseOldTurnsHours',
+    category: 'conversation',
+    title: 'Fold turns older than',
+    description:
+      'Only affects how the conversation opens; turns without a timestamp are never folded by age',
+  },
+  {
     id: 'appearance.autoCollapseTurns',
     category: 'conversation',
     title: 'Auto-collapse previous turns',

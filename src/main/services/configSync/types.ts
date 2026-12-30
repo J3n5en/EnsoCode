@@ -172,6 +172,8 @@ export interface ConfigSyncState {
   expandLiveReasoning?: boolean;
   autoExpandImageViews?: boolean;
   autoCollapseTurns?: boolean;
+  autoCollapseOldTurns?: boolean;
+  autoCollapseOldTurnsHours?: number;
   quoteSelectionButton?: boolean;
   reminderBarVisible?: boolean;
   collapseCompletedActivity?: boolean;

@@ -115,6 +115,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `quoteSelectionButton`（布尔，默认 `true`）控制会话里选中文字时是否浮出「引用」按钮，只接受布尔值，热生效，无需重启。
 
+`autoCollapseOldTurns`（布尔，默认 `false`）与 `autoCollapseOldTurnsHours`（整数，默认 `24`，可选 `1`、`6`、`24`、`72`、`168`、`720`，单位小时）控制打开会话时是否默认折叠早于时限的旧轮次。只接受布尔值与上述整数；热生效，无需重启，参与配置同步。关闭开关即完全保持原有行为；缺时间戳、不可折叠和正在运行的最新轮次不折叠，手动展开/收起的轮次优先。
+
 `learnButtonEnabled`（布尔，默认 `true`）控制会话 composer 工具行是否显示「复盘」按钮，只接受布尔值，热生效，无需重启。
 
 `reminderBarVisible`（布尔，默认 `true`）控制输入框上方的提醒条是否显示，只接受布尔值，热生效，无需重启。关掉只隐藏这条 UI：提醒本身照常到点触发，仍可在设置 → 提醒里新建、暂停或立即运行。

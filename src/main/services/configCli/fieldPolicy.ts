@@ -80,6 +80,8 @@ export const CLI_FIELD_POLICY = {
   expandLiveReasoning: 'default',
   autoExpandImageViews: 'default',
   autoCollapseTurns: 'default',
+  autoCollapseOldTurns: 'default',
+  autoCollapseOldTurnsHours: 'default',
   quoteSelectionButton: 'default',
   learnButtonEnabled: 'default',
   reminderBarVisible: 'default',

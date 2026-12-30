@@ -796,6 +796,94 @@ describe('buildTimeline', () => {
       });
     });
 
+    describe('oldTurnCutoff (按轮次时间戳默认折叠旧轮次)', () => {
+      it('未给 oldTurnCutoff 时行为与现状一致，不折叠任何轮次', () => {
+        const completedTimeline = buildTimeline(fixtureMessages, false);
+        const folded = foldTimeline(completedTimeline, false, new Set(), {});
+        expect(users(folded).every((item) => item.collapsed !== true)).toBe(true);
+        expect(folded.some((item) => item.kind === 'text' && item.text === '回答1')).toBe(true);
+        expect(folded.some((item) => item.kind === 'text' && item.text === '回答2')).toBe(true);
+      });
+
+      it('超过时限的旧轮次和最后一轮都折叠', () => {
+        const completedTimeline = buildTimeline(fixtureMessages, false);
+        const folded = foldTimeline(completedTimeline, false, new Set(), {
+          oldTurnCutoff: 6000,
+        });
+        expect(userByText(folded, '问题1').collapsed).toBe(true);
+        expect(userByText(folded, '问题2').collapsed).toBe(true);
+        expect(folded.some((item) => item.kind === 'text' && item.text === '回答1')).toBe(false);
+        expect(folded.some((item) => item.kind === 'text' && item.text === '回答2')).toBe(false);
+      });
+
+      it('运行中的最新轮次即使时间戳早于时限也保持展开', () => {
+        const runningTimeline = buildTimeline(fixtureMessages, true);
+        const folded = foldTimeline(runningTimeline, true, new Set(), { oldTurnCutoff: 6000 });
+        expect(userByText(folded, '问题1').collapsed).toBe(true);
+        expect(userByText(folded, '问题2').collapsed).toBeFalsy();
+        expect(folded.some((item) => item.kind === 'text' && item.text === '回答2')).toBe(true);
+      });
+
+      it('缺时间戳的轮次不按时长折叠', () => {
+        const noTimestampTimeline = buildTimeline(
+          [
+            { role: 'user', content: [{ type: 'text', text: '无时间问题' }] },
+            {
+              role: 'assistant',
+              content: [{ type: 'text', text: '无时间回答' }],
+              duration: 1000,
+            },
+          ],
+          false
+        );
+        const folded = foldTimeline(noTimestampTimeline, false, new Set(), {
+          oldTurnCutoff: 1_000_000,
+        });
+        expect(userByText(folded, '无时间问题').collapsed).toBeFalsy();
+        expect(folded.some((item) => item.kind === 'text' && item.text === '无时间回答')).toBe(
+          true
+        );
+      });
+
+      it('canCollapse=false 的轮次不按时长折叠', () => {
+        const orphanTimeline = buildTimeline(
+          [{ role: 'user', content: [{ type: 'text', text: '孤立问题' }], timestamp: 1000 }],
+          false
+        );
+        expect(users(orphanTimeline)[0].canCollapse).toBe(false);
+        const folded = foldTimeline(orphanTimeline, false, new Set(), { oldTurnCutoff: 6000 });
+        expect(userByText(folded, '孤立问题').collapsed).toBeFalsy();
+      });
+
+      it('手动覆盖 true/false 始终优先于时限默认值', () => {
+        const completedTimeline = buildTimeline(fixtureMessages, false);
+        const user1Key =
+          userByText(completedTimeline, '问题1').turnId ??
+          userByText(completedTimeline, '问题1').key;
+        const user2Key =
+          userByText(completedTimeline, '问题2').turnId ??
+          userByText(completedTimeline, '问题2').key;
+        const expandedOld = foldTimeline(completedTimeline, false, new Set(), {
+          oldTurnCutoff: 6000,
+          turnOverrides: new Map([[user1Key, false]]),
+        });
+        expect(userByText(expandedOld, '问题1').collapsed).toBeFalsy();
+        expect(expandedOld.some((item) => item.kind === 'text' && item.text === '回答1')).toBe(
+          true
+        );
+
+        const collapsedRecent = foldTimeline(completedTimeline, false, new Set(), {
+          oldTurnCutoff: 3000,
+          turnOverrides: new Map([[user2Key, true]]),
+        });
+        expect(userByText(collapsedRecent, '问题1').collapsed).toBe(true);
+        expect(userByText(collapsedRecent, '问题2').collapsed).toBe(true);
+        expect(collapsedRecent.some((item) => item.kind === 'text' && item.text === '回答2')).toBe(
+          false
+        );
+      });
+    });
+
     it('后台任务注入消息（task-note）不回写耗时到上一条真实 user 消息', () => {
       const timeline = buildTimeline(
         [

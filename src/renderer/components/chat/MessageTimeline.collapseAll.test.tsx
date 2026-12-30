@@ -21,6 +21,8 @@ import { MessageTimeline } from './MessageTimeline';
 
 const settings = {
   autoCollapseTurns: true,
+  autoCollapseOldTurns: false,
+  autoCollapseOldTurnsHours: 24,
   expandLiveReasoning: true,
   autoExpandImageViews: true,
   compactReadOnlyTools: false,
@@ -161,6 +163,9 @@ let container: HTMLElement;
 const memoryStorage = new Map<string, string>();
 
 beforeEach(() => {
+  settings.autoCollapseTurns = true;
+  settings.autoCollapseOldTurns = false;
+  settings.autoCollapseOldTurnsHours = 24;
   settings.collapseCompletedActivity = false;
   virtualRange.start = 0;
   virtualRange.end = Number.POSITIVE_INFINITY;
@@ -468,5 +473,69 @@ describe('轮次「全部收起」按钮', () => {
       (item) => item.kind === 'user' && item.turnId === 'u2'
     );
     expect(virtuosoScrollCalls).toContainEqual({ index: expandedU2Index, align: 'start' });
+  });
+
+  it('只开旧轮次默认折叠时也显示「全部展开/全部收起」，批量展开后旧轮次不被 cutoff 立刻折回', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = true;
+    settings.autoCollapseOldTurnsHours = 24;
+    const oldAt = Date.now() - 48 * 60 * 60 * 1000;
+    const oldItems = buildTimeline(
+      completedMessages.map((message, index) => ({ ...message, timestamp: oldAt + index * 1000 })),
+      false
+    );
+
+    await render({ rows: oldItems });
+    expect(collapsedTurnButtons()).toHaveLength(2);
+    expect(container.textContent).not.toContain('第一轮回答');
+    expect(container.textContent).not.toContain('第二轮回答');
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0]?.textContent).toBe('Expand all turns');
+
+    // 批量展开后写入 overrides=false，不被 oldTurnCutoff 重新折回
+    await act(async () => bulkButtons()[0]?.click());
+    expect(storedTurnOverrides()).toEqual({ u1: false, u2: false });
+    expect(collapsedTurnButtons()).toHaveLength(0);
+    expect(container.textContent).toContain('第一轮回答');
+    expect(container.textContent).toContain('第二轮回答');
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0]?.textContent).toBe('Collapse all turns');
+
+    // 重挂后重新计算 cutoff 快照，已批量展开的旧轮次仍保持展开
+    await render({ rows: oldItems, key: 'old-remount' });
+    expect(collapsedTurnButtons()).toHaveLength(0);
+    expect(container.textContent).toContain('第一轮回答');
+    expect(container.textContent).toContain('第二轮回答');
+    expect(bulkButtons()[0]?.textContent).toBe('Collapse all turns');
+
+    // 再点「全部收起」可重新折回全部旧轮次
+    await act(async () => bulkButtons()[0]?.click());
+    expect(storedTurnOverrides()).toEqual({ u1: true, u2: true });
+    expect(collapsedTurnButtons()).toHaveLength(2);
+    expect(bulkButtons()[0]?.textContent).toBe('Expand all turns');
+  });
+
+  it('只开旧轮次默认折叠且末轮运行中时，批量按钮只作用于历史旧轮次，不折叠运行中末轮', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = true;
+    settings.autoCollapseOldTurnsHours = 24;
+    const oldAt = Date.now() - 48 * 60 * 60 * 1000;
+    const oldRunningItems = buildTimeline(
+      runningMessages.map((message, index) => ({ ...message, timestamp: oldAt + index * 1000 })),
+      true
+    );
+
+    await render({ rows: oldRunningItems, running: true });
+    expect(collapsedTurnButtons()).toHaveLength(2);
+    expect(container.textContent).toContain('第三轮回答');
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0]?.textContent).toBe('Expand all turns');
+
+    await act(async () => bulkButtons()[0]?.click());
+    expect(storedTurnOverrides()).toEqual({ u1: false, u2: false });
+    expect(storedTurnOverrides().u3).toBeUndefined();
+    expect(container.textContent).toContain('第一轮回答');
+    expect(container.textContent).toContain('第二轮回答');
+    expect(container.textContent).toContain('第三轮回答');
   });
 });

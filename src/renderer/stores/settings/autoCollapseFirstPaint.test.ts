@@ -45,4 +45,18 @@ describe('localStorage 写不进去时的「自动折叠轮次」', () => {
     settings.useSettingsStore.getState().setAutoCollapseTurns(true);
     expect(settings.useSettingsStore.getState().autoCollapseTurns).toBe(true);
   });
+
+  it('旧轮次折叠开关和时限照常生效，非法时限回落 24 小时', () => {
+    const store = settings.useSettingsStore.getState();
+    expect(store.autoCollapseOldTurns).toBe(false);
+    expect(store.autoCollapseOldTurnsHours).toBe(24);
+
+    store.setAutoCollapseOldTurns(true);
+    store.setAutoCollapseOldTurnsHours(168);
+    expect(settings.useSettingsStore.getState().autoCollapseOldTurns).toBe(true);
+    expect(settings.useSettingsStore.getState().autoCollapseOldTurnsHours).toBe(168);
+
+    store.setAutoCollapseOldTurnsHours(2);
+    expect(settings.useSettingsStore.getState().autoCollapseOldTurnsHours).toBe(24);
+  });
 });

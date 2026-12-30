@@ -4,13 +4,25 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { acquireOverlayGuard, resetOverlayGuard, setOverlayGuardSink } from '@/lib/overlayGuard';
 import type { TimelineItem } from '@/stores/sessions/timeline';
-import { useTurnCollapseStore, writeAutoCollapseFirstPaint } from '@/stores/turnCollapse';
+import {
+  useTurnCollapseStore,
+  writeAutoCollapseFirstPaint,
+  writeAutoCollapseOldTurnsFirstPaint,
+} from '@/stores/turnCollapse';
 import { MessageTimeline } from './MessageTimeline';
 
-const settings = { autoCollapseTurns: true };
+const settings = {
+  autoCollapseTurns: true,
+  autoCollapseOldTurns: false,
+  autoCollapseOldTurnsHours: 24,
+};
 const hydration = { hydrated: true };
 /** 每次折叠计算的入参：断言首个渲染帧就用对了默认值和折叠态 */
-const foldCalls: { autoCollapse: boolean; overrides: ReadonlyMap<string, boolean> }[] = [];
+const foldCalls: {
+  autoCollapse: boolean;
+  oldTurnCutoff?: number;
+  overrides: ReadonlyMap<string, boolean>;
+}[] = [];
 const memoryStorage = new Map<string, string>();
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -37,22 +49,33 @@ vi.mock('./WelcomeSuggestions', () => ({ WelcomeSuggestions: () => null }));
 vi.mock('./useFoldedTimeline', () => ({
   useFoldedTimeline: (
     rows: TimelineItem[],
-    _running: boolean,
+    running: boolean,
     _groups: unknown,
     options: {
       autoCollapseCompletedTurns?: boolean;
+      oldTurnCutoff?: number;
       turnOverrides: ReadonlyMap<string, boolean>;
     }
   ) => {
     foldCalls.push({
       autoCollapse: options.autoCollapseCompletedTurns === true,
+      oldTurnCutoff: options.oldTurnCutoff,
       overrides: options.turnOverrides,
     });
     const out: TimelineItem[] = [];
     let hidden = false;
-    for (const row of rows) {
+    const lastUserIndex = rows.findLastIndex((row) => row.kind === 'user' && !row.deliveryState);
+    for (const [index, row] of rows.entries()) {
       if (row.kind === 'user') {
-        hidden = options.turnOverrides.get(row.turnId ?? row.key) === true;
+        const isLast = index === lastUserIndex;
+        const override = options.turnOverrides.get(row.turnId ?? row.key);
+        const defaultCollapsed =
+          options.oldTurnCutoff !== undefined &&
+          row.canCollapse === true &&
+          row.timestamp !== undefined &&
+          row.timestamp < options.oldTurnCutoff &&
+          !(running && isLast);
+        hidden = !row.deliveryState && !(running && isLast) && (override ?? defaultCollapsed);
         out.push(hidden ? { ...row, collapsed: true } : row);
       } else if (!hidden) out.push(row);
     }
@@ -70,6 +93,29 @@ const items = [
   { kind: 'user', key: '0', turnId: 'q1', text: 'q1', images: [], canCollapse: true },
   { kind: 'text', key: '1-0', text: 'a1', streaming: false },
   { kind: 'user', key: '2', turnId: 'q2', text: 'q2', images: [], canCollapse: false },
+  { kind: 'text', key: '3-0', text: 'a2', streaming: false },
+] as unknown as TimelineItem[];
+
+const oldItems = [
+  {
+    kind: 'user',
+    key: '0',
+    turnId: 'q1',
+    text: 'q1',
+    images: [],
+    canCollapse: true,
+    timestamp: Date.now() - 48 * 60 * 60 * 1000,
+  },
+  { kind: 'text', key: '1-0', text: 'a1', streaming: false },
+  {
+    kind: 'user',
+    key: '2',
+    turnId: 'q2',
+    text: 'q2',
+    images: [],
+    canCollapse: true,
+    timestamp: Date.now() - 30 * 60 * 60 * 1000,
+  },
   { kind: 'text', key: '3-0', text: 'a2', streaming: false },
 ] as unknown as TimelineItem[];
 
@@ -100,6 +146,8 @@ beforeEach(() => {
     }
   );
   settings.autoCollapseTurns = true;
+  settings.autoCollapseOldTurns = false;
+  settings.autoCollapseOldTurnsHours = 24;
   hydration.hydrated = true;
   foldCalls.length = 0;
   memoryStorage.clear();
@@ -156,7 +204,7 @@ async function mount(props: Partial<ComponentProps<typeof MessageTimeline>> = {}
     value: () => ({ top: 0, bottom: 600, left: 0, right: 390, width: 390, height: 600 }),
   });
   for (const row of container.querySelectorAll('[data-nav-key]')) {
-    const [rowTop, rowBottom] = RECTS[row.getAttribute('data-nav-key') ?? ''];
+    const [rowTop, rowBottom] = RECTS[row.getAttribute('data-nav-key') ?? ''] ?? [0, 100];
     Object.defineProperty(row, 'getBoundingClientRect', {
       configurable: true,
       value: () => ({ top: rowTop, bottom: rowBottom, left: 0, right: 390 }),
@@ -196,6 +244,147 @@ describe('MessageTimeline 轮次末尾收起', () => {
     expect(footers()).toHaveLength(0);
     expect(await pressEscape(scroller)).toBe(false);
     expect(collapsed()).toBe(false);
+  });
+});
+
+const rowVisible = (key: string) => container.querySelector(`[data-nav-key="${key}"]`) !== null;
+
+describe('MessageTimeline 旧轮次超过时限默认折叠', () => {
+  it('开关关闭时完全保持现状，不传 oldTurnCutoff 也不折叠', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = false;
+
+    await mount({ items: oldItems, conversationId: 'c1' });
+
+    expect(foldCalls[0]?.oldTurnCutoff).toBeUndefined();
+    expect(rowVisible('1-0')).toBe(true);
+    expect(rowVisible('3-0')).toBe(true);
+  });
+
+  it('开启后旧会话里超过时限的轮次全部默认折叠', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = true;
+
+    await mount({ items: oldItems, conversationId: 'c1' });
+
+    expect(foldCalls[0]?.oldTurnCutoff).toEqual(expect.any(Number));
+    expect(rowVisible('1-0')).toBe(false);
+    expect(rowVisible('3-0')).toBe(false);
+  });
+
+  it('只开旧轮次折叠时，手动展开一轮后仍有单轮「收起」并可用', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = true;
+
+    await mount({ items: oldItems, conversationId: 'c1' });
+    expect(rowVisible('1-0')).toBe(false);
+
+    await act(async () => {
+      useTurnCollapseStore.getState().setTurnCollapsed('c1', 'q1', false);
+    });
+    expect(rowVisible('1-0')).toBe(true);
+    expect(footers()).toHaveLength(1);
+
+    await act(async () => (footers()[0] as HTMLButtonElement).click());
+    expect(rowVisible('1-0')).toBe(false);
+  });
+
+  it('手动展开后重挂会话仍保持展开，不会弹回折叠', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = true;
+    useTurnCollapseStore.getState().setTurnCollapsed('c1', 'q1', false);
+
+    await mount({ items: oldItems, conversationId: 'c1' });
+
+    expect(foldCalls[0]?.overrides.get('q1')).toBe(false);
+    expect(rowVisible('1-0')).toBe(true);
+    expect(rowVisible('3-0')).toBe(false);
+  });
+
+  it('切会话时折叠态互不影响', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = true;
+    useTurnCollapseStore.getState().setTurnCollapsed('c1', 'q1', false);
+
+    await mount({ items: oldItems, conversationId: 'c1' });
+    expect(rowVisible('1-0')).toBe(true);
+
+    await act(async () => root.unmount());
+    foldCalls.length = 0;
+    root = createRoot(container);
+    await mount({ items: oldItems, conversationId: 'c2' });
+    expect(foldCalls[0]?.overrides.size).toBe(0);
+    expect(rowVisible('1-0')).toBe(false);
+
+    await act(async () => root.unmount());
+    foldCalls.length = 0;
+    root = createRoot(container);
+    await mount({ items: oldItems, conversationId: 'c1' });
+    expect(foldCalls[0]?.overrides.get('q1')).toBe(false);
+    expect(rowVisible('1-0')).toBe(true);
+  });
+
+  it('新消息到来时不重算快照，旧轮次保持折叠且最新轮保持展开', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = true;
+    await mount({ items: oldItems, conversationId: 'c1' });
+    const cutoffAtMount = foldCalls.at(-1)?.oldTurnCutoff;
+    expect(rowVisible('1-0')).toBe(false);
+    expect(rowVisible('3-0')).toBe(false);
+
+    const withNewTurn = [
+      ...oldItems,
+      {
+        kind: 'user',
+        key: '4',
+        turnId: 'q3',
+        text: 'q3',
+        images: [],
+        canCollapse: true,
+        timestamp: Date.now(),
+      },
+      { kind: 'text', key: '5-0', text: 'a3', streaming: false },
+    ] as unknown as TimelineItem[];
+    await mount({ items: withNewTurn, conversationId: 'c1' });
+
+    expect(foldCalls.at(-1)?.oldTurnCutoff).toBe(cutoffAtMount);
+    expect(rowVisible('1-0')).toBe(false);
+    expect(rowVisible('3-0')).toBe(false);
+    expect(rowVisible('5-0')).toBe(true);
+  });
+
+  it('设置未水合时按 localStorage 首帧镜像的开关和时限折叠，水合后用实时值', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = false;
+    settings.autoCollapseOldTurnsHours = 24;
+    hydration.hydrated = false;
+    writeAutoCollapseOldTurnsFirstPaint(true, 6);
+
+    const before = Date.now();
+    await mount({ items: oldItems, conversationId: 'c1' });
+    const after = Date.now();
+    const cutoff = foldCalls[0]?.oldTurnCutoff;
+    expect(cutoff).toBeGreaterThanOrEqual(before - 6 * 60 * 60 * 1000 - 5);
+    expect(cutoff).toBeLessThanOrEqual(after - 6 * 60 * 60 * 1000 + 5);
+    expect(rowVisible('1-0')).toBe(false);
+
+    hydration.hydrated = true;
+    foldCalls.length = 0;
+    await mount({ items: oldItems, conversationId: 'c1' });
+    expect(foldCalls[0]?.oldTurnCutoff).toBeUndefined();
+    expect(rowVisible('1-0')).toBe(true);
+  });
+});
+
+describe('MessageTimeline 只开旧轮次折叠时的 Esc', () => {
+  it('任一折叠开关打开即可收起当前轮', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = true;
+    await mount();
+
+    expect(footers()).toHaveLength(1);
+    expect(await pressEscape(scroller)).toBe(true);
+    expect(collapsed()).toBe(true);
   });
 });
 

@@ -2729,7 +2729,9 @@ function UserMeta({
   onToggleTurn?: (key: string, collapsed: boolean) => void;
 }) {
   const { t } = useI18n();
-  const autoCollapseTurns = useSettingsStore((s) => s.autoCollapseTurns);
+  // 任一轮次折叠开关打开时都保留单轮「收起」入口：
+  // 只开旧轮次默认折叠时，手动展开的旧轮次也要能直接收回去。
+  const autoCollapseTurns = useSettingsStore((s) => s.autoCollapseTurns || s.autoCollapseOldTurns);
   return (
     <div
       data-quote-skip=""
@@ -2795,7 +2797,7 @@ export function TurnCollapseFooter({
   onCollapseGroups?: () => void;
 }) {
   const { t } = useI18n();
-  const autoCollapseTurns = useSettingsStore((s) => s.autoCollapseTurns);
+  const autoCollapseTurns = useSettingsStore((s) => s.autoCollapseTurns || s.autoCollapseOldTurns);
   if (!autoCollapseTurns || !canCollapse || !onToggleTurn || collapsed) return null;
   return (
     <div data-quote-skip="" className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
