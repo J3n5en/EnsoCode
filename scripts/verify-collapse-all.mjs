@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// 会话级「全部收起」真机验收：隔离 userData + 注入两轮长消息/思考/工具输出，
-// 展开多项后点顶部浮动「全部收起」，断言全部收起并截图。
+// 会话级「全部收起」真机验收：隔离 userData + 注入两轮已完成对话，
+// 断言按钮只在轮次「收起」旁出现，点一次折叠全部轮次，再点「全部展开」恢复。
 //
 //   VITE_ENSO_EXPOSE_STORES=1 pnpm build
 //   xvfb-run -a node scripts/verify-collapse-all.mjs [--keep]
 //
-// 截图：/tmp/collapse-all-expanded.png /tmp/collapse-all-collapsed.png
+// 截图：/tmp/collapse-all-turns-expanded.png /tmp/collapse-all-turns-collapsed.png
+//       /tmp/collapse-all-turns-reexpanded.png
 
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
@@ -21,8 +22,9 @@ const OUT = mkdtempSync('/tmp/enso-collapse-all-');
 const USER_DATA = path.join(OUT, 'userData');
 const PROJ = path.join(OUT, 'proj');
 const SHOTS = {
-  expanded: '/tmp/collapse-all-expanded.png',
-  collapsed: '/tmp/collapse-all-collapsed.png',
+  expanded: '/tmp/collapse-all-turns-expanded.png',
+  collapsed: '/tmp/collapse-all-turns-collapsed.png',
+  reexpanded: '/tmp/collapse-all-turns-reexpanded.png',
 };
 const VIEWPORT = { width: 1440, height: 1300 };
 
@@ -298,7 +300,7 @@ async function main() {
       collapseCompletedActivity: false,
       collapseLiveActivity: false,
       compactReadOnlyTools: false,
-      autoCollapseTurns: false,
+      autoCollapseTurns: true,
       expandLiveReasoning: true,
     });
     const existing = settings.getState().projects.find((p) => p.path === ${JSON.stringify(PROJ)});
@@ -321,8 +323,11 @@ async function main() {
   log(`conversation ${id}`);
 
   await waitFor(
-    () => cdp.eval(`document.querySelectorAll('[data-collapsible-toggle]').length >= 2`),
-    'two long messages render',
+    () =>
+      cdp.eval(
+        `!!document.querySelector('[data-enso="timeline"]') && document.querySelectorAll('[data-enso="message-user"]').length >= 2`
+      ),
+    'two turns render',
     30_000
   );
   await cdp.eval(`(() => {
@@ -336,55 +341,60 @@ async function main() {
     }
     return true;
   })()`);
-  await sleep(500);
+  await sleep(300);
 
-  const expanded = await cdp.eval(`(() => {
-    const q = (sel) => [...document.querySelectorAll(sel)];
-    const toggles = q('[data-collapsible-toggle]');
-    for (const node of toggles) node.click();
-    const thinking = q('[data-enso="thinking"] > button');
-    for (const node of thinking) node.click();
-    const tool = q('[data-enso="tool-row"] button').filter((node) =>
-      node.textContent.includes('bash')
-    );
-    for (const node of tool) node.click();
-    return {
-      longMessages: toggles.length,
-      thinking: thinking.length,
-      tools: tool.length,
-    };
+  const expandFirstTurn = await cdp.eval(`(() => {
+    const button = [...document.querySelectorAll('[data-enso="message-user"] button')]
+      .find((node) => node.textContent?.trim() === '展开');
+    if (!button) return false;
+    button.click();
+    return true;
   })()`);
-  log(`expanded ${JSON.stringify(expanded)}`);
-  await sleep(500);
+  check(expandFirstTurn, '先展开第一轮，形成多轮均展开的初始状态');
+  await waitFor(
+    () =>
+      cdp.eval(
+        `document.querySelectorAll('[data-enso="turn-collapse"]').length >= 2 && document.querySelectorAll('[data-enso="turn-collapse-all"]').length === 1`
+      ),
+    'turn collapse buttons render'
+  );
+  await sleep(300);
 
   const expandedState = await cdp.eval(`(() => {
     const timeline = document.querySelector('[data-enso="timeline"]');
-    const bodies = [...timeline.querySelectorAll('[data-collapsible-body]')];
-    const button = timeline.querySelector('[data-enso="collapse-all"]');
-    const box = button?.getBoundingClientRect();
+    const bulk = [...timeline.querySelectorAll('[data-enso="turn-collapse-all"]')];
+    const turnButtons = [...timeline.querySelectorAll('[data-enso="turn-collapse"]')];
+    const bulkButton = bulk[0];
+    const row = bulkButton?.parentElement;
     return {
-      bodies: bodies.length,
-      clippedBodies: bodies.filter((node) => node.hasAttribute('data-clipped')).length,
-      buttonText: button?.textContent ?? '',
-      button: box ? { top: Math.round(box.top), right: Math.round(box.right) } : null,
-      thinkingExpanded: timeline.querySelectorAll('[data-enso="thinking-collapse"]').length,
-      toolExpanded: [...timeline.querySelectorAll('[data-enso="tool-row"]')].some((node) =>
-        node.textContent.includes('tool output line 1')
-      ),
-      scrollTop: timeline.querySelector('[data-virtuoso-scroller], .overflow-y-auto')?.scrollTop ?? null,
+      bulkCount: bulk.length,
+      bulkText: bulkButton?.textContent ?? '',
+      bulkNextToTurnButton: Boolean(row?.querySelector('[data-enso="turn-collapse"]')),
+      turnButtonTexts: turnButtons.map((node) => node.textContent),
+      floating: Boolean(document.querySelector('[data-enso="collapse-all"]')),
+      collapsedTurnBars: [...timeline.querySelectorAll('[data-enso="message-user"] button')].filter(
+        (node) => node.textContent?.trim() === '展开'
+      ).length,
+      keepsReplies:
+        timeline.textContent.includes('第一轮回答') && timeline.textContent.includes('第二轮回答'),
     };
   })()`);
   log(`expandedState ${JSON.stringify(expandedState)}`);
-  check(expandedState.bodies === 2, '两条长消息都有可折叠正文', expandedState);
-  check(expandedState.clippedBodies === 0, '两条长消息均已展开', expandedState);
-  check(expandedState.thinkingExpanded === 2, '两个思考块均已展开', expandedState);
-  check(expandedState.toolExpanded === true, '工具输出已展开', expandedState);
-  check(expandedState.buttonText === '全部收起', '出现「全部收起」按钮', expandedState);
-  check(expandedState.button !== null, '「全部收起」按钮可见', expandedState);
+  check(expandedState.bulkCount === 1, '只有一个会话级批量按钮', expandedState);
+  check(expandedState.bulkText === '全部收起', '批量按钮文案为「全部收起」', expandedState);
+  check(expandedState.bulkNextToTurnButton, '批量按钮与轮次「收起」在同一按钮行', expandedState);
+  check(
+    expandedState.turnButtonTexts.every((text) => text === '收起'),
+    '单轮按钮文案保持「收起」',
+    expandedState
+  );
+  check(expandedState.floating === false, '右上角没有浮动「全部收起」入口', expandedState);
+  check(expandedState.collapsedTurnBars === 0, '两轮均已展开', expandedState);
+  check(expandedState.keepsReplies, '两轮回答均可见', expandedState);
   await screenshot(cdp, SHOTS.expanded);
 
   const clickResult = await cdp.eval(`(() => {
-    const button = document.querySelector('[data-enso="timeline"] [data-enso="collapse-all"]');
+    const button = document.querySelector('[data-enso="timeline"] [data-enso="turn-collapse-all"]');
     if (!button) return '';
     button.click();
     return button.textContent ?? '';
@@ -394,38 +404,72 @@ async function main() {
 
   const collapsedState = await cdp.eval(`(() => {
     const timeline = document.querySelector('[data-enso="timeline"]');
-    const bodies = [...timeline.querySelectorAll('[data-collapsible-body]')];
+    const bulk = [...timeline.querySelectorAll('[data-enso="turn-collapse-all"]')];
+    const bulkButton = bulk[0];
+    const row = bulkButton?.parentElement;
     return {
-      bodies: bodies.length,
-      clippedBodies: bodies.filter((node) => node.hasAttribute('data-clipped')).length,
-      toggles: [...timeline.querySelectorAll('[data-collapsible-toggle]')].map(
-        (node) => node.textContent
-      ),
-      thinkingCollapseButtons: timeline.querySelectorAll('[data-enso="thinking-collapse"]').length,
-      toolExpanded: [...timeline.querySelectorAll('[data-enso="tool-row"]')].some((node) =>
-        node.textContent.includes('tool output line 1')
-      ),
-      button: Boolean(timeline.querySelector('[data-enso="collapse-all"]')),
+      bulkCount: bulk.length,
+      bulkText: bulkButton?.textContent ?? '',
+      bulkNextToExpand: Boolean(row?.querySelector('button[title="展开"]')),
+      turnCollapseButtons: timeline.querySelectorAll('[data-enso="turn-collapse"]').length,
+      collapsedTurnBars: [...timeline.querySelectorAll('[data-enso="message-user"] button')].filter(
+        (node) => node.textContent?.trim() === '展开'
+      ).length,
+      floating: Boolean(document.querySelector('[data-enso="collapse-all"]')),
+      keepsReplies:
+        timeline.textContent.includes('第一轮回答') && timeline.textContent.includes('第二轮回答'),
+      keepsQuestions:
+        timeline.textContent.includes('第一段长消息') &&
+        timeline.textContent.includes('第二段长消息'),
+    };
+  })()`);
+  log(`collapsedState ${JSON.stringify(collapsedState)}`);
+  check(collapsedState.bulkCount === 1, '折叠后仍只有一个批量按钮', collapsedState);
+  check(collapsedState.bulkText === '全部展开', '按钮切换为「全部展开」', collapsedState);
+  check(collapsedState.bulkNextToExpand, '「全部展开」与轮次「展开」并排', collapsedState);
+  check(
+    collapsedState.turnCollapseButtons === 0,
+    '所有轮次都已折叠，不再显示「收起」',
+    collapsedState
+  );
+  check(collapsedState.collapsedTurnBars === 2, '两轮都只剩用户消息与展开入口', collapsedState);
+  check(collapsedState.keepsReplies === false, '助手回复已隐藏', collapsedState);
+  check(collapsedState.keepsQuestions === true, '用户消息保留', collapsedState);
+  check(collapsedState.floating === false, '右上角仍无浮动入口', collapsedState);
+  await screenshot(cdp, SHOTS.collapsed);
+
+  const clickExpand = await cdp.eval(`(() => {
+    const button = document.querySelector('[data-enso="timeline"] [data-enso="turn-collapse-all"]');
+    if (!button) return '';
+    button.click();
+    return button.textContent ?? '';
+  })()`);
+  check(clickExpand === '全部展开', '点击「全部展开」按钮', clickExpand);
+  await sleep(600);
+
+  const reexpandedState = await cdp.eval(`(() => {
+    const timeline = document.querySelector('[data-enso="timeline"]');
+    const bulk = [...timeline.querySelectorAll('[data-enso="turn-collapse-all"]')];
+    return {
+      bulkCount: bulk.length,
+      bulkText: bulk[0]?.textContent ?? '',
+      turnCollapseButtons: timeline.querySelectorAll('[data-enso="turn-collapse"]').length,
+      collapsedTurnBars: [...timeline.querySelectorAll('[data-enso="message-user"] button')].filter(
+        (node) => node.textContent?.trim() === '展开'
+      ).length,
+      floating: Boolean(document.querySelector('[data-enso="collapse-all"]')),
       keepsReplies:
         timeline.textContent.includes('第一轮回答') && timeline.textContent.includes('第二轮回答'),
     };
   })()`);
-  log(`collapsedState ${JSON.stringify(collapsedState)}`);
-  check(
-    collapsedState.bodies === 2 && collapsedState.clippedBodies === 2,
-    '两条长消息都收起',
-    collapsedState
-  );
-  check(
-    collapsedState.toggles.every((text) => text === '展开全文'),
-    '长消息按钮回到「展开全文」',
-    collapsedState
-  );
-  check(collapsedState.thinkingCollapseButtons === 0, '思考块全部收起', collapsedState);
-  check(collapsedState.toolExpanded === false, '工具输出收起', collapsedState);
-  check(collapsedState.button === false, '没有可收起项后按钮消失', collapsedState);
-  check(collapsedState.keepsReplies === true, '普通回复正文仍然保留', collapsedState);
-  await screenshot(cdp, SHOTS.collapsed);
+  log(`reexpandedState ${JSON.stringify(reexpandedState)}`);
+  check(reexpandedState.bulkCount === 1, '展开后仍只有一个批量按钮', reexpandedState);
+  check(reexpandedState.bulkText === '全部收起', '按钮恢复为「全部收起」', reexpandedState);
+  check(reexpandedState.turnCollapseButtons === 2, '两轮都恢复「收起」入口', reexpandedState);
+  check(reexpandedState.collapsedTurnBars === 0, '两轮都已展开', reexpandedState);
+  check(reexpandedState.keepsReplies === true, '两轮回答恢复可见', reexpandedState);
+  check(reexpandedState.floating === false, '右上角仍无浮动入口', reexpandedState);
+  await screenshot(cdp, SHOTS.reexpanded);
 
   cdp.close();
   const failed = results.filter((r) => !r.ok);
