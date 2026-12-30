@@ -1792,6 +1792,7 @@ export const TimelineRow = memo(function TimelineRow({
               text={copyText}
               timestamp={item.timestamp}
               turnDurationMs={item.turnDurationMs}
+              align={fromMain ? 'start' : 'end'}
               onToggle={onToggleTurn}
               showCollapseAll={showTurnCollapseAll}
               allTurnsCollapsed={allTurnsCollapsed}
@@ -2572,10 +2573,10 @@ function RewindButton({ messageIndex }: { messageIndex: number }) {
 }
 
 const COLLAPSED_TURN_BUTTON_CLASS =
-  'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground cursor-pointer border border-border/40';
+  'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground cursor-pointer border border-border/40';
 
 const TURN_COLLAPSE_FOOTER_BUTTON_CLASS =
-  'flex min-h-6 select-none items-center gap-1 text-[12px] transition-colors hover:text-foreground [@media(hover:none)]:min-h-10 [@media(hover:none)]:pr-3';
+  'flex min-h-6 select-none items-center gap-1 whitespace-nowrap text-[12px] transition-colors hover:text-foreground [@media(hover:none)]:min-h-10 [@media(hover:none)]:pr-3';
 
 /** 会话级轮次批量收起/展开：并入最后一轮可折叠轮次的按钮行，同时收起已展开的行内折叠项 */
 export function TurnCollapseAllButton({
@@ -2629,6 +2630,7 @@ function CollapsedTurnBar({
   text,
   timestamp,
   turnDurationMs,
+  align = 'end',
   onToggle,
   showCollapseAll,
   allTurnsCollapsed,
@@ -2640,6 +2642,7 @@ function CollapsedTurnBar({
   text: string;
   timestamp?: number;
   turnDurationMs?: number;
+  align?: 'start' | 'end';
   onToggle?: (key: string, collapsed: boolean) => void;
   showCollapseAll?: boolean;
   allTurnsCollapsed?: boolean;
@@ -2652,7 +2655,10 @@ function CollapsedTurnBar({
   return (
     <div
       data-quote-skip=""
-      className="flex items-center gap-1.5 text-[11px] text-muted-foreground/80 select-none"
+      className={cn(
+        'flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground/80 select-none',
+        align === 'start' ? 'justify-start' : 'justify-end'
+      )}
     >
       <button
         type="button"
@@ -2680,9 +2686,13 @@ function CollapsedTurnBar({
         />
       )}
       <UserPromptCopy text={text} />
-      {typeof timestamp === 'number' && <span>{formatClock(timestamp)}</span>}
+      {typeof timestamp === 'number' && (
+        <span className="whitespace-nowrap">{formatClock(timestamp)}</span>
+      )}
       {turnDurationMs !== undefined && (
-        <span>· {t('took {{duration}}', { duration: formatDuration(turnDurationMs) })}</span>
+        <span className="whitespace-nowrap">
+          · {t('took {{duration}}', { duration: formatDuration(turnDurationMs) })}
+        </span>
       )}
     </div>
   );

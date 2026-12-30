@@ -2,7 +2,8 @@ import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TurnCollapseFooter } from './TimelineRow';
+import type { TimelineItem } from '@/stores/sessions/timeline';
+import { TimelineRow, TurnCollapseFooter } from './TimelineRow';
 
 const settings = { autoCollapseTurns: true };
 
@@ -111,5 +112,36 @@ describe('轮次末尾收起入口', () => {
     await render({});
     expect(footer()).not.toBeNull();
     expect(collapseAll()).toBeNull();
+  });
+
+  it('窄容器下折叠栏支持自动换行且按钮文案不折行', async () => {
+    const collapsedUser = {
+      kind: 'user',
+      key: '2',
+      text: 'hello',
+      images: [],
+      timestamp: 1_700_000_000_000,
+      turnDurationMs: 83_000,
+      canCollapse: true,
+      collapsed: true,
+    } as unknown as TimelineItem;
+
+    await act(async () =>
+      root.render(
+        createElement(TimelineRow, {
+          item: collapsedUser,
+          onToggleTurn: () => {},
+          showTurnCollapseAll: true,
+          allTurnsCollapsed: true,
+          onToggleAllTurns: () => {},
+        })
+      )
+    );
+    const bulk = collapseAll();
+    const bar = bulk?.parentElement;
+    const expand = bar?.querySelector<HTMLButtonElement>('button[title="Expand"]');
+    expect(bar?.className.split(/\s+/)).toContain('flex-wrap');
+    expect(expand?.className.split(/\s+/)).toContain('whitespace-nowrap');
+    expect(bulk?.className.split(/\s+/)).toContain('whitespace-nowrap');
   });
 });
