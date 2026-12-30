@@ -1293,16 +1293,17 @@ export function WorkspaceSearchDialog({
                   <CommandGroup>
                     <div className="flex items-center justify-between pr-2">
                       <CommandGroupLabel>{t('Conversations')}</CommandGroupLabel>
-                      {activeCategory === 'all' && conversationHits.length > visibleConvHits.length && (
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          onClick={() => selectCategory('conversations')}
-                          className="text-[11px] text-brand hover:underline"
-                        >
-                          {t('View all {{count}}', { count: conversationHits.length })}
-                        </button>
-                      )}
+                      {activeCategory === 'all' &&
+                        conversationHits.length > visibleConvHits.length && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => selectCategory('conversations')}
+                            className="text-[11px] text-brand hover:underline"
+                          >
+                            {t('View all {{count}}', { count: conversationHits.length })}
+                          </button>
+                        )}
                     </div>
                     {visibleConvHits.map((hit) => {
                       const key = `conv-${hit.conversationId}-${hit.field}`;
