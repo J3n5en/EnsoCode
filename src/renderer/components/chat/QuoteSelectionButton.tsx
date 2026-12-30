@@ -11,6 +11,7 @@ import {
   type QuoteAnchorRect,
   quoteButtonPosition,
   selectionQuoteText,
+  selectionRowKey,
 } from './quoteSelection';
 
 const BASE_BUTTON_SIZE = { width: 184, height: 28 };
@@ -87,6 +88,7 @@ export function QuoteSelectionButton({
   const enabled = useSettingsStore((s) => s.quoteSelectionButton);
   const mobile = useIsMobile();
   const [anchor, setAnchor] = useState<{
+    key: string;
     text: string;
     rect: QuoteAnchorRect;
     top: number;
@@ -118,7 +120,7 @@ export function QuoteSelectionButton({
         setAnchor(null);
         return;
       }
-      const selectionKey = text;
+      const selectionKey = `${selectionRowKey(selection, container) ?? ''}:${text}`;
       if (lastSelectionKeyRef.current !== selectionKey) {
         lastSelectionKeyRef.current = selectionKey;
         setCopiedKey(null);
@@ -131,6 +133,7 @@ export function QuoteSelectionButton({
       const viewport = { width: window.innerWidth, height: window.innerHeight };
       const obstacles = visibleObstacles(container, viewport.height);
       setAnchor({
+        key: selectionKey,
         text,
         rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
         ...quoteButtonPosition(rect, viewport, buttonSize, mobile, obstacles),
@@ -164,7 +167,7 @@ export function QuoteSelectionButton({
     };
   }, []);
 
-  const anchorKey = anchor?.text ?? null;
+  const anchorKey = anchor?.key ?? null;
   const copied = anchorKey !== null && copiedKey === anchorKey;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: copied 与 sideQuestionParentId 会改变工具栏真实宽度，需重测定位

@@ -101,17 +101,27 @@ function fragmentText(node: Node): string {
   return element && BLOCK_TAGS.has(element.tagName) ? `${inner}\n` : inner;
 }
 
-/**
- * 当前选区 → 引用原文。只认时间线内、同一条消息内的非空选区：
- * 跨消息会把工具行、时间戳等界面元素一起带进来，且无法说明出处，不支持。
- */
-export function selectionQuoteText(selection: Selection | null, container: Element): string | null {
+function selectionRow(selection: Selection | null, container: Element): Element | null {
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const anchor = elementOf(selection.anchorNode);
   const focus = elementOf(selection.focusNode);
   if (!anchor || !focus || !container.contains(anchor) || !container.contains(focus)) return null;
   const row = anchor.closest('[data-nav-key]');
   if (!row || row !== focus.closest('[data-nav-key]')) return null;
+  return row;
+}
+
+/** 选区所在消息行的 key，用于区分不同消息里相同的选中文本 */
+export function selectionRowKey(selection: Selection | null, container: Element): string | null {
+  return selectionRow(selection, container)?.getAttribute('data-nav-key') ?? null;
+}
+
+/**
+ * 当前选区 → 引用原文。只认时间线内、同一条消息内的非空选区：
+ * 跨消息会把工具行、时间戳等界面元素一起带进来，且无法说明出处，不支持。
+ */
+export function selectionQuoteText(selection: Selection | null, container: Element): string | null {
+  if (!selection || !selectionRow(selection, container)) return null;
   const plain = selection.toString();
   if (!plain.trim()) return null;
   const range = selection.getRangeAt(0);

@@ -479,7 +479,7 @@ describe('输入框引用块折叠 / 展开', () => {
     });
     expect(copyQuoteButton()?.dataset.copied).toBe('true');
     await act(async () => select(textNode('msg-dup'), 'hello world'));
-    expect(copyQuoteButton()?.dataset.copied).toBeUndefined();
+    expect(copyQuoteButton()?.getAttribute('data-copied')).toBeNull();
     expect(copyQuoteButton()?.textContent).toContain('Copy quote');
   });
 });
