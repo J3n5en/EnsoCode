@@ -216,6 +216,13 @@ function lastUser(messages: readonly PromptMessage[]): PromptMessage | undefined
   return undefined;
 }
 
+function lastUserIndex(messages: readonly PromptMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === 'user') return index;
+  }
+  return -1;
+}
+
 /** 一条消息的用户文字（图片之外的 text 块） */
 export function userText(message: PromptMessage | undefined): string {
   return textOf(message?.content);
@@ -424,11 +431,18 @@ export function hasLeadingCompactionSummary(messages: readonly PromptMessage[]):
   return false;
 }
 
-/** 当前请求尾部本轮 user 消息段（含合并插话的多条连续 user）之前的对话指纹；全新首轮返回空串 `''`。 */
+/**
+ * 当前请求尾部本轮 user 消息段（含合并插话的多条连续 user）之前的对话指纹；全新首轮返回空串 `''`。
+ * 上下文停在工具结果上（重启续跑 / 工具批后继续）时没有尾部 user，当前在途请求从最后一条 user 开始，
+ * 指纹覆盖它之前的已完成历史，与上一轮落盘的 completed 指纹保持一致。
+ */
 export function agyPriorHistoryFingerprint(messages: readonly PromptMessage[]): string {
   const idx = firstTrailingUserIndex(messages);
-  if (idx <= 0) return '';
-  return digestTurns(extractDialogueTurns(messages, idx));
+  if (idx > 0) return digestTurns(extractDialogueTurns(messages, idx));
+  if (idx === 0) return '';
+  const inFlightStart = lastUserIndex(messages);
+  if (inFlightStart <= 0) return '';
+  return digestTurns(extractDialogueTurns(messages, inFlightStart));
 }
 
 /** 一轮完全落盘（message_end）后整段会话的对话指纹，等于下一轮未改写时的 agyPriorHistoryFingerprint。 */
@@ -467,9 +481,11 @@ export function formatAgyReplayHistory(
   maxBytes = REPLAY_DEFAULT_MAX_BYTES
 ): string | undefined {
   const idx = firstTrailingUserIndex(messages);
-  if (idx <= 0 || maxBytes <= 256) return undefined;
+  const endExclusive = idx >= 0 ? idx : messages.length;
+  if (idx === 0 || maxBytes <= 256) return undefined;
+  if (idx < 0 && lastUserIndex(messages) <= 0) return undefined;
   const entries: string[] = [];
-  for (let i = 0; i < idx; i += 1) {
+  for (let i = 0; i < endExclusive; i += 1) {
     const msg = messages[i];
     if (!msg) continue;
     if (msg.role === 'user') {
@@ -514,6 +530,10 @@ export function formatAgyReplayHistory(
   return joined ? defuseAgySlashCommands(joined) : undefined;
 }
 
+/** 没有尾部 user 消息的续跑请求：当前在途请求已经在历史里，只要求接着做，不重发旧请求。 */
+const AGY_CONTINUATION_REQUEST =
+  'Continue the same task from where it left off. The tool results above are already available; do not repeat steps that already completed.';
+
 /**
  * ACP prompt 默认只含本轮用户文字和图片（pi 的 system、注入消息一律不读进输出）；
  * 当会话刚新建或历史分叉重开时，可通过 replayHistory 显式带入 Enso 侧的对话历史上下文。
@@ -536,12 +556,14 @@ export function buildAgyPrompt(input: {
   takeoverTools?: boolean;
 }): AgyContentBlock[] {
   const trailingUsers = trailingUserMessages(input.messages);
-  const fallbackUser = trailingUsers.length === 0 ? lastUser(input.messages) : undefined;
-  const activeUsers = trailingUsers.length > 0 ? trailingUsers : fallbackUser ? [fallbackUser] : [];
-  const rawText = activeUsers
-    .map((user) => textOf(user.content))
-    .filter(Boolean)
-    .join('\n\n');
+  const continuation = trailingUsers.length === 0 && lastUser(input.messages) !== undefined;
+  const activeUsers = continuation ? [] : trailingUsers;
+  const rawText = continuation
+    ? AGY_CONTINUATION_REQUEST
+    : activeUsers
+        .map((user) => textOf(user.content))
+        .filter(Boolean)
+        .join('\n\n');
   const images = activeUsers.flatMap((user) => imagesOf(user.content));
   if (rawText.trimStart().startsWith('/')) {
     const blocks: AgyContentBlock[] = [];
