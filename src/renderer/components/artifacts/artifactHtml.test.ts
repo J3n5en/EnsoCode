@@ -436,6 +436,94 @@ describe('artifactHtml PNG / SVG 导出协议与编排', () => {
     ]);
   });
 
+  it('file:// 打包环境下外层沙箱壳接受来自宿主的 origin=null 初始化并以 * 上报', () => {
+    const shellHtml = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../../public/artifact-html.html'),
+      'utf8'
+    );
+    const scriptMatch = shellHtml.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+
+    const parentPosted: Array<{ msg: unknown; targetOrigin: string }> = [];
+    const innerPosted: unknown[] = [];
+    const loadListeners: Array<() => void> = [];
+    const messageListeners: Array<
+      (event: { source: unknown; origin: string; data: unknown }) => void
+    > = [];
+
+    const inner = {
+      style: {} as Record<string, string>,
+      srcdoc: '',
+      contentWindow: { postMessage: (msg: unknown) => innerPosted.push(msg) },
+      setAttribute: vi.fn(),
+      addEventListener: (type: string, fn: () => void) => {
+        if (type === 'load') loadListeners.push(fn);
+      },
+    };
+    const hostParent = {
+      postMessage: (msg: unknown, targetOrigin: string) =>
+        parentPosted.push({ msg, targetOrigin }),
+    };
+    const win: Record<string, unknown> = {
+      parent: hostParent,
+      addEventListener: (
+        type: string,
+        fn: (event: { source: unknown; origin: string; data: unknown }) => void
+      ) => {
+        if (type === 'message') messageListeners.push(fn);
+      },
+    };
+    const doc = {
+      documentElement: { style: {} as Record<string, string> },
+      createElement: () => inner,
+      body: { append: () => {} },
+    };
+
+    const context = createContext({
+      window: win,
+      document: doc,
+      location: { origin: 'file://', search: '?theme=light' },
+      URLSearchParams,
+    });
+    runInContext(scriptMatch![1], context);
+
+    // 就绪上报不能传 targetOrigin='file://'，否则 Chromium file:// 会拒收或丢弃
+    expect(parentPosted).toEqual([{ msg: { type: 'enso-artifact-ready' }, targetOrigin: '*' }]);
+
+    // 非宿主 source 仍必须被忽略
+    for (const fn of messageListeners) {
+      fn({
+        source: {},
+        origin: 'null',
+        data: { type: 'enso-artifact-init', srcdoc: '<p>bad</p>', theme: 'light' },
+      });
+    }
+    expect(inner.srcdoc).toBe('');
+
+    // 宿主发来的 init 在 file:// 下 event.origin 为 'null'，应正常写入内层 srcdoc
+    for (const fn of messageListeners) {
+      fn({
+        source: hostParent,
+        origin: 'null',
+        data: { type: 'enso-artifact-init', srcdoc: '<p>ok</p>', theme: 'light' },
+      });
+    }
+    expect(inner.srcdoc).toBe('<p>ok</p>');
+
+    // 内层沙箱上报高度也必须以 targetOrigin='*' 转发给宿主
+    parentPosted.length = 0;
+    for (const fn of messageListeners) {
+      fn({
+        source: inner.contentWindow,
+        origin: 'null',
+        data: { type: 'enso-artifact-height', height: 420 },
+      });
+    }
+    expect(parentPosted).toEqual([
+      { msg: { type: 'enso-artifact-height', height: 420 }, targetOrigin: '*' },
+    ]);
+  });
+
   it('参数值含 </style> 与 JS 替换特殊符号 $ 时不破坏样式块或重复文档', () => {
     const base = `<!doctype html><html><head><title>Safe</title></head><body>
 <script type="application/json" data-enso-params>${JSON.stringify({
