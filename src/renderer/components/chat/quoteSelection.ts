@@ -140,7 +140,9 @@ export function selectionQuoteDetails(
   const plain = selection.toString();
   if (!plain.trim()) return null;
   const range = selection.getRangeAt(0);
-  const codeBlock = elementOf(range.commonAncestorContainer)?.closest(CODE_BLOCK);
+  const common = elementOf(range.commonAncestorContainer);
+  if (common?.closest(SKIP)) return null;
+  const codeBlock = common?.closest(CODE_BLOCK);
   const text = codeBlock
     ? fence(plain, codeBlock.getAttribute('data-language') ?? undefined)
     : (() => {
@@ -150,6 +152,7 @@ export function selectionQuoteDetails(
           .replace(/\n{3,}/g, '\n\n')
           .trim();
       })();
+  if (!text.trim()) return null;
   return {
     text,
     role: quoteSourceRole(row),
@@ -196,29 +199,29 @@ export function quoteButtonPosition(
   obstacles: QuoteAnchorRect[] = []
 ): { top: number; left: number } {
   const clamp = (value: number, max: number) => Math.min(Math.max(EDGE, value), max);
-  const maxTop = viewport.height - size.height - EDGE;
-  const maxLeft = viewport.width - size.width - EDGE;
-  const above = rect.top - size.height - GAP;
+  const width = Math.min(size.width, Math.max(0, viewport.width - EDGE * 2));
+  const height = Math.min(size.height, Math.max(0, viewport.height - EDGE * 2));
+  const maxTop = Math.max(EDGE, viewport.height - height - EDGE);
+  const maxLeft = Math.max(EDGE, viewport.width - width - EDGE);
+  const above = rect.top - height - GAP;
   const below = rect.bottom + GAP;
-  const center = clamp((rect.left + rect.right) / 2 - size.width / 2, maxLeft);
+  const center = clamp((rect.left + rect.right) / 2 - width / 2, maxLeft);
   const tops = (mobile ? [below, above] : [above, below]).filter(
     (top) => top >= EDGE && top <= maxTop
   );
   const blocker = (top: number, left: number) =>
     obstacles.find(
-      (o) =>
-        left < o.right && left + size.width > o.left && top < o.bottom && top + size.height > o.top
+      (o) => left < o.right && left + width > o.left && top < o.bottom && top + height > o.top
     );
   const candidates: { top: number; left: number }[] = tops.map((top) => ({ top, left: center }));
   for (const top of tops) {
     const hit = blocker(top, center);
-    if (hit)
-      candidates.push({ top, left: hit.right + GAP }, { top, left: hit.left - size.width - GAP });
+    if (hit) candidates.push({ top, left: hit.right + GAP }, { top, left: hit.left - width - GAP });
   }
-  const middle = clamp((rect.top + rect.bottom) / 2 - size.height / 2, maxTop);
+  const middle = clamp((rect.top + rect.bottom) / 2 - height / 2, maxTop);
   candidates.push(
     { top: middle, left: rect.right + GAP },
-    { top: middle, left: rect.left - size.width - GAP }
+    { top: middle, left: rect.left - width - GAP }
   );
   const fits = ({ top, left }: { top: number; left: number }) =>
     top >= EDGE && top <= maxTop && left >= EDGE && left <= maxLeft && !blocker(top, left);

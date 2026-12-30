@@ -468,8 +468,24 @@ describe('MessageTimeline 顶部翻页恢复', () => {
       { kind: 'tool', key: 'k-tool', name: 'bash', summary: 'ls', output: '', state: 'ok' },
       { kind: 'tool-group', key: 'k-group', expanded: false, count: 1, children: [] },
       { kind: 'plugin-message', key: 'k-plugin', text: 'p', pluginId: 'p1', pluginName: 'P' },
-      { kind: 'resumed-reply', key: 'k-resumed', thinking: '', text: 'part', tools: [], expanded: true },
-      { kind: 'discarded-turn', key: 'k-discarded', reason: 'r', pluginId: 'p1', pluginName: 'P', messages: ['m'], tools: [], expanded: true },
+      {
+        kind: 'resumed-reply',
+        key: 'k-resumed',
+        thinking: '',
+        text: 'part',
+        tools: [],
+        expanded: true,
+      },
+      {
+        kind: 'discarded-turn',
+        key: 'k-discarded',
+        reason: 'r',
+        pluginId: 'p1',
+        pluginName: 'P',
+        messages: ['m'],
+        tools: [],
+        expanded: true,
+      },
       { kind: 'error', key: 'k-err', text: 'boom' },
     ] as unknown as TimelineItem[];
     await act(async () =>

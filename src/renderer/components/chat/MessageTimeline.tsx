@@ -302,6 +302,7 @@ function quoteSourceRole(item: TimelineItem): QuoteSourceRole {
     case 'user':
       return 'user';
     case 'text':
+    case 'resumed-reply':
       return 'assistant';
     case 'thinking':
       return 'thinking';
@@ -309,6 +310,7 @@ function quoteSourceRole(item: TimelineItem): QuoteSourceRole {
     case 'tool-group':
       return 'tool';
     case 'plugin-message':
+    case 'discarded-turn':
       return 'plugin';
     default:
       return 'system';
