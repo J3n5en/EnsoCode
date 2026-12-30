@@ -250,6 +250,9 @@ export const zhTranslations: Record<string, string> = {
   General: '通用',
   'General application settings': '应用通用设置',
   'File opening': '文件打开',
+  'Show hidden and ignored entries': '显示隐藏和被忽略的条目',
+  'Show dotfiles, dot folders, and folders such as node_modules or dist in the file tree and file search. .gitignore still applies; .git stays hidden.':
+    '在文件树和文件搜索中显示点文件、点目录以及 node_modules、dist 等目录。仍遵循 .gitignore，.git 始终隐藏。',
   'Context menu opening': '右键打开方式',
   'File manager': '文件管理器',
   'VS Code': 'VS Code',

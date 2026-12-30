@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,6 +15,7 @@ import {
   createLocalDir,
   createLocalFile,
   joinUnderCwd,
+  listLocalDir,
   RefCountWatchers,
   readLocalImage,
   removeLocal,
@@ -100,6 +109,38 @@ describe('local mutate', () => {
     expect(removeLocal(tmp, tmp)).toBe('invalid-path');
     expect(removeLocal(file, tmp)).toBeNull();
     expect(existsSync(file)).toBe(false);
+  });
+});
+
+describe('listLocalDir', () => {
+  let tmp = '';
+  afterEach(() => {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+    tmp = '';
+  });
+
+  it('默认过滤点目录和硬编码忽略目录，开启后全部放开但始终跳过 .git', () => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), 'enso-list-'));
+    for (const dir of ['.claude', '.git', 'node_modules', 'dist', 'build', 'src']) {
+      mkdirSync(path.join(tmp, dir));
+    }
+    writeFileSync(path.join(tmp, '.env'), 'secret');
+    writeFileSync(path.join(tmp, 'README.md'), 'readme');
+
+    expect(listLocalDir(tmp)).toEqual([
+      { name: 'src', kind: 'dir' },
+      { name: '.env', kind: 'file' },
+      { name: 'README.md', kind: 'file' },
+    ]);
+    expect(listLocalDir(tmp, { showHiddenEntries: true })).toEqual([
+      { name: '.claude', kind: 'dir' },
+      { name: 'build', kind: 'dir' },
+      { name: 'dist', kind: 'dir' },
+      { name: 'node_modules', kind: 'dir' },
+      { name: 'src', kind: 'dir' },
+      { name: '.env', kind: 'file' },
+      { name: 'README.md', kind: 'file' },
+    ]);
   });
 });
 

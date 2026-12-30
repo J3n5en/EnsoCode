@@ -222,6 +222,7 @@ const initialState = {
   language: getDefaultLocale(),
   fileOpenRules: [] as FileOpenRule[],
   contextMenuOpen: normalizeContextMenuOpen(undefined),
+  filesShowHiddenEntries: false,
   terminalTheme: 'Dracula',
   terminalFontSize: 14,
   terminalFontFamily: 'ui-monospace, SF Mono, Menlo, Monaco, Consolas, monospace',
@@ -488,6 +489,7 @@ export const useSettingsStore = create<SettingsState>()(
       setWorktreeRoot: (worktreeRoot) => set({ worktreeRoot: worktreeRoot.trim() }),
       setFileOpenRules: (rules) => set({ fileOpenRules: normalizeFileOpenRules(rules) }),
       setContextMenuOpen: (value) => set({ contextMenuOpen: normalizeContextMenuOpen(value) }),
+      setFilesShowHiddenEntries: (filesShowHiddenEntries) => set({ filesShowHiddenEntries }),
 
       toggleFavoriteTerminalTheme: (theme) =>
         set((state) => ({

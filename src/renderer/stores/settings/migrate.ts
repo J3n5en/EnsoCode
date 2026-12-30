@@ -112,6 +112,10 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     'planApprovalFullText' in source
       ? { planApprovalFullText: source.planApprovalFullText === true }
       : {};
+  const filesShowHiddenEntries =
+    'filesShowHiddenEntries' in source
+      ? { filesShowHiddenEntries: source.filesShowHiddenEntries === true }
+      : {};
   return {
     ...current,
     ...rest,
@@ -125,6 +129,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...autoCollapseOldTurns,
     ...autoCollapseOldTurnsHours,
     ...planApprovalFullText,
+    ...filesShowHiddenEntries,
     ...theme,
     ...('borderOpacity' in source
       ? {

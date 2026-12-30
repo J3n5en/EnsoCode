@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { useSettingsStore } from '@/stores/settings';
 import { fileTypeIcon, fileTypeIconClass } from './fileIcons';
 import { FileTreeMenu } from './fileTreeMenu';
 
@@ -39,6 +40,7 @@ export function FilesSearchPane({
   menu,
 }: FilesSearchPaneProps) {
   const { t } = useI18n();
+  const filesShowHiddenEntries = useSettingsStore((s) => s.filesShowHiddenEntries);
   const seqRef = useRef(0);
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<FilesSearchMode>('names');
@@ -46,6 +48,8 @@ export function FilesSearchPane({
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    // 设置切换后重新发起当前搜索；主进程按最新设置决定是否带 --hidden
+    void filesShowHiddenEntries;
     const trimmed = query.trim();
     if (!trimmed) {
       seqRef.current += 1;
@@ -65,7 +69,7 @@ export function FilesSearchPane({
         });
     }, 150);
     return () => clearTimeout(timer);
-  }, [conversationId, mode, projectId, query]);
+  }, [conversationId, filesShowHiddenEntries, mode, projectId, query]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">

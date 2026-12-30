@@ -177,7 +177,8 @@ export class RefCountWatchers {
   }
 }
 
-export function listLocalDir(abs: string): DirEntry[] {
+export function listLocalDir(abs: string, options?: { showHiddenEntries?: boolean }): DirEntry[] {
+  const showHiddenEntries = options?.showHiddenEntries === true;
   let entries: import('node:fs').Dirent[];
   try {
     entries = readdirSync(abs, { withFileTypes: true });
@@ -187,6 +188,13 @@ export function listLocalDir(abs: string): DirEntry[] {
   const out: DirEntry[] = [];
   for (const entry of entries) {
     if (entry.name === '.' || entry.name === '..') continue;
+    if (showHiddenEntries) {
+      // .git 是唯一硬排除：gitignore 管不到它，列 git 元数据既慢又无意义
+      if (entry.name === '.git') continue;
+      if (entry.isDirectory()) out.push({ name: entry.name, kind: 'dir' });
+      else if (entry.isFile()) out.push({ name: entry.name, kind: 'file' });
+      continue;
+    }
     if (entry.isDirectory()) {
       if (IGNORED_DIR_NAMES.has(entry.name)) continue;
       if (entry.name.startsWith('.')) continue;

@@ -195,6 +195,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
   }>(null);
   const [confirmDelete, setConfirmDelete] = useState<null | { rel: string; name: string }>(null);
   const project = useSettingsStore((s) => s.projects.find((p) => p.id === projectId));
+  const filesShowHiddenEntries = useSettingsStore((s) => s.filesShowHiddenEntries);
   // 宿主桌面操作（定位、复制文件、内置浏览器）：SSH 项目与远程客户端都不可用
   const local = project?.kind !== 'ssh' && !window.electronAPI.remote;
   // 内置工具里关了浏览器：右键菜单不再提供「在浏览器中打开」
@@ -499,6 +500,12 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
   const seenWritesEpochRef = useRef(historyBaseIndex);
 
   const bumpTree = useCallback(() => setTreeGen((n) => n + 1), []);
+  const prevFilesShowHiddenEntriesRef = useRef(filesShowHiddenEntries);
+  useEffect(() => {
+    if (prevFilesShowHiddenEntriesRef.current === filesShowHiddenEntries) return;
+    prevFilesShowHiddenEntriesRef.current = filesShowHiddenEntries;
+    bumpTree();
+  }, [bumpTree, filesShowHiddenEntries]);
   useEffect(() => {
     if (workspaceRevision === 0 || workspaceMigrating) return;
     let alive = true;

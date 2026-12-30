@@ -167,6 +167,7 @@ export interface ConfigSyncState {
   /** @deprecated 仅用于读取旧配置包；校验后迁为 editMode。 */
   hashlineEditEnabled?: boolean;
   openChangesOnFileEdit?: boolean;
+  filesShowHiddenEntries?: boolean;
   compactReadOnlyTools?: boolean;
   expandLiveEdits?: boolean;
   expandLiveReasoning?: boolean;

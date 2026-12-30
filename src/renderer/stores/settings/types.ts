@@ -106,6 +106,8 @@ export interface SettingsState {
    */
   fileOpenRules: FileOpenRule[];
   contextMenuOpen: ContextMenuOpen;
+  /** 文件树与文件搜索是否显示点文件/点目录及默认忽略目录；缺省 false（保持原行为） */
+  filesShowHiddenEntries: boolean;
 
   // 终端外观
   terminalTheme: string;
@@ -479,6 +481,7 @@ export interface SettingsState {
   setWorktreeRoot: (path: string) => void;
   setFileOpenRules: (rules: unknown) => void;
   setContextMenuOpen: (value: unknown) => void;
+  setFilesShowHiddenEntries: (value: boolean) => void;
   toggleFavoriteTerminalTheme: (theme: string) => void;
   togglePinnedModel: (key: string) => void;
   recordRecentModel: (ref: ModelRef) => void;

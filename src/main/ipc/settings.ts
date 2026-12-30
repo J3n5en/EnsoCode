@@ -135,6 +135,7 @@ export const SETTINGS_STATE_FIELDS = [
   'openChangesOnFileEdit',
   'fileOpenRules',
   'contextMenuOpen',
+  'filesShowHiddenEntries',
   'compactReadOnlyTools',
   'expandLiveEdits',
   'expandLiveReasoning',
@@ -1161,6 +1162,11 @@ export function readLocale(): Locale {
 
 export function readContextMenuOpen(): ContextMenuOpen {
   return normalizeContextMenuOpen(settingsStateOf(readSettings()).contextMenuOpen);
+}
+
+/** 文件树与文件搜索是否放开默认忽略清单和点前缀过滤（仅 .git 始终隐藏） */
+export function readFilesShowHiddenEntries(): boolean {
+  return settingsStateOf(readSettings()).filesShowHiddenEntries === true;
 }
 
 export function writeTrayPreventDisplaySleep(enabled: boolean): boolean {

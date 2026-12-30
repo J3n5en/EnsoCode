@@ -378,6 +378,14 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'Run `enso .` in a terminal to open the current folder in EnsoCode. Links the command into /usr/local/bin and may ask for your password.',
   },
+  { id: 'general.files', category: 'general', title: 'Files' },
+  {
+    id: 'general.filesShowHiddenEntries',
+    category: 'general',
+    title: 'Show hidden and ignored entries',
+    description:
+      'Show dotfiles, dot folders, and folders such as node_modules or dist in the file tree and file search. .gitignore still applies; .git stays hidden.',
+  },
   {
     id: 'general.finderQuickAction',
     category: 'general',

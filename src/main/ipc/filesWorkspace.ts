@@ -58,6 +58,7 @@ import { getSourceAuthorityRegistry } from './agent';
 import {
   readContextMenuOpen,
   readFileOpenRules,
+  readFilesShowHiddenEntries,
   readLocale,
   readSshTimeoutSeconds,
 } from './settings';
@@ -276,6 +277,7 @@ export function registerFilesWorkspaceHandlers(): void {
     async (_event, request: unknown): Promise<FilesListResult> => {
       const parsed = parseRequest(request);
       if (!parsed) return { ok: false, error: 'unavailable' };
+      const showHiddenEntries = readFilesShowHiddenEntries();
       const ssh = createProjectSsh(parsed.projectId);
       if (ssh) {
         const abs = await resolveRemoteUnderCwd(ssh, parsed.rel);
@@ -292,7 +294,12 @@ export function registerFilesWorkspaceHandlers(): void {
           .flatMap((name) => {
             const dir = name.endsWith('/');
             const base = dir ? name.slice(0, -1) : name;
-            if (!base || base.startsWith('.')) return [];
+            if (!base) return [];
+            if (showHiddenEntries) {
+              if (base === '.git') return [];
+              return [{ name: base, kind: dir ? ('dir' as const) : ('file' as const) }];
+            }
+            if (base.startsWith('.')) return [];
             if (dir && IGNORED_DIR_NAMES.has(base)) return [];
             return [{ name: base, kind: dir ? ('dir' as const) : ('file' as const) }];
           });
@@ -302,7 +309,7 @@ export function registerFilesWorkspaceHandlers(): void {
       if (!cwd) return { ok: false, error: 'unavailable' };
       const abs = resolveLocalUnderCwd(cwd, parsed.rel);
       if (!abs) return { ok: false, error: 'invalid-path' };
-      return { ok: true, entries: listLocalDir(abs) };
+      return { ok: true, entries: listLocalDir(abs, { showHiddenEntries }) };
     }
   );
 
@@ -759,7 +766,9 @@ export function registerFilesWorkspaceHandlers(): void {
     const controller = new AbortController();
     workspaceSearches.set(key, controller);
     try {
-      return await searchWorkspaceFiles(cwd, parsedSearch, undefined, controller.signal);
+      return await searchWorkspaceFiles(cwd, parsedSearch, undefined, controller.signal, {
+        showHiddenEntries: readFilesShowHiddenEntries(),
+      });
     } finally {
       if (workspaceSearches.get(key) === controller) workspaceSearches.delete(key);
     }

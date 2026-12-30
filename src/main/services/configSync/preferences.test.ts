@@ -92,6 +92,7 @@ describe('config sync portable preference contract', () => {
       'memoryDistillEnabled',
       'memoryKgEnabled',
       'openChangesOnFileEdit',
+      'filesShowHiddenEntries',
       'compactReadOnlyTools',
       'expandLiveEdits',
       'expandLiveReasoning',
@@ -179,6 +180,7 @@ describe('config sync portable preference contract', () => {
       rtkEnabled: false,
       editMode: 'apply_patch',
       openChangesOnFileEdit: true,
+      filesShowHiddenEntries: true,
       compactReadOnlyTools: false,
       expandLiveEdits: false,
       expandLiveReasoning: true,
@@ -238,6 +240,14 @@ describe('config sync portable preference contract', () => {
       false
     );
     expect(() => validateBundle(bundle({ reminderBarVisible: 'no' as never }))).toThrow();
+  });
+
+  it('文件树隐藏条目开关随配置包导入，非布尔值被拒', () => {
+    const incoming = validateBundle(bundle({ filesShowHiddenEntries: true }));
+    expect(planImport({ ...baseState() }, incoming, 'replace').state.filesShowHiddenEntries).toBe(
+      true
+    );
+    expect(() => validateBundle(bundle({ filesShowHiddenEntries: 'no' as never }))).toThrow();
   });
 
   it('接受旧配置包里已移除的按住说话快捷键，但不写回', () => {

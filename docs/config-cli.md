@@ -119,6 +119,8 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `planApprovalFullText`（布尔，默认 `false`）控制计划待审批时是否直接展示计划全文而不是可折叠、限高的审批框。只接受布尔值，热生效，无需重启，参与配置同步。关闭开关即完全保持原有审批框行为；开启后批准、修改意见、放弃等审批操作照常可用，其它审批不受影响。
 
+`filesShowHiddenEntries`（布尔，默认 `false`）控制文件树与文件搜索是否放开硬编码的默认忽略清单和点前缀过滤。关闭时保持原有行为；开启后点文件、点目录以及 `node_modules`、`dist`、`build` 等目录都会显示并可搜索，`.gitignore` 仍然生效，只有 `.git` 始终隐藏。只接受布尔值，热生效，无需重启，参与配置同步。
+
 `learnButtonEnabled`（布尔，默认 `true`）控制会话 composer 工具行是否显示「复盘」按钮，只接受布尔值，热生效，无需重启。
 
 `reminderBarVisible`（布尔，默认 `true`）控制输入框上方的提醒条是否显示，只接受布尔值，热生效，无需重启。关掉只隐藏这条 UI：提醒本身照常到点触发，仍可在设置 → 提醒里新建、暂停或立即运行。
