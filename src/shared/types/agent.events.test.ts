@@ -627,6 +627,42 @@ describe('apply_patch fileChanges 事件收窄', () => {
     ).toBeNull();
   });
 
+  it('tool-output 与 snapshot.toolFileChanges 同样按白名单收窄 fileChanges', () => {
+    const changes = [{ path: 'a.ts', oldText: 'a', newText: 'b', type: 'update' as const }];
+    const toolOutput = {
+      type: 'tool-output',
+      identity: parent,
+      seq: 2,
+      toolCallId: 'enso_p1',
+      output: 'Applied patch successfully:\n- a.ts',
+      ended: 'ok',
+      fileChanges: changes,
+    };
+    expect(parseAgentWorkerEvent(toolOutput)).toEqual(toolOutput);
+    expect(parseAgentWorkerEvent({ ...toolOutput, ended: undefined })).toBeNull();
+    expect(
+      parseAgentWorkerEvent({
+        ...toolOutput,
+        fileChanges: [{ ...changes[0], extra: 1 }],
+      })
+    ).toBeNull();
+
+    const snap = {
+      identity: parent,
+      status: 'running',
+      messages: [],
+      commands: [],
+      toolFileChanges: { enso_p1: changes },
+    };
+    expect(parseSessionSnapshot(snap)).toEqual(snap);
+    expect(
+      parseSessionSnapshot({
+        ...snap,
+        toolFileChanges: { enso_p1: [{ ...changes[0], extra: 1 }] },
+      })
+    ).toBeNull();
+  });
+
   it('拒绝 applyPatchOutcome 脏字段、超预算路径与不一致 applied', () => {
     for (const applyPatchOutcome of [
       { ...event.message.applyPatchOutcome, status: 'unknown' },

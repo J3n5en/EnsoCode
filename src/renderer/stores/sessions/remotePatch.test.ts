@@ -117,6 +117,7 @@ describe('applyConversationsPatchToState', () => {
     expect(phone.toolStartedAt).toEqual({});
     expect(phone.toolEnded).toEqual({});
     expect(phone.toolTodos).toEqual({});
+    expect(phone.toolFileChanges).toEqual({});
     expect(phone.pendingApprovals).toEqual([]);
     expect(phone.pendingAsks).toEqual([]);
     expect(phone.backgroundTasks).toEqual([]);

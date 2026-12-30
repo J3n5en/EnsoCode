@@ -349,6 +349,7 @@ interface SnapshotEvent {
     customEntries?: unknown[];
     toolEnded?: Record<string, 'ok' | 'error'>;
     toolTodos?: Record<string, unknown>;
+    toolFileChanges?: Record<string, unknown>;
   }[];
 }
 
@@ -426,7 +427,13 @@ function trimSnapshot(event: SnapshotEvent): SnapshotEvent {
       const ids = toolCallIds(tail.messages);
       const trimmedEnded = trimByToolIds(session.toolEnded, ids);
       const trimmedTodos = trimByToolIds(session.toolTodos, ids);
-      const { toolEnded: _ended, toolTodos: _todos, ...rest } = session;
+      const trimmedFileChanges = trimByToolIds(session.toolFileChanges, ids);
+      const {
+        toolEnded: _ended,
+        toolTodos: _todos,
+        toolFileChanges: _fileChanges,
+        ...rest
+      } = session;
       return {
         ...rest,
         messages: tail.messages,
@@ -436,6 +443,7 @@ function trimSnapshot(event: SnapshotEvent): SnapshotEvent {
           : {}),
         ...(trimmedEnded ? { toolEnded: trimmedEnded } : {}),
         ...(trimmedTodos ? { toolTodos: trimmedTodos } : {}),
+        ...(trimmedFileChanges ? { toolFileChanges: trimmedFileChanges } : {}),
       };
     }),
   };

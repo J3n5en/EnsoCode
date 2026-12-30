@@ -98,6 +98,7 @@ describe('electronShim 设置写入', () => {
               toolDeadlineAt: {},
               toolEnded: {},
               toolTodos: {},
+              toolFileChanges: {},
               pendingApprovals: [],
               pendingAsks: [],
               backgroundTasks: [],

@@ -184,6 +184,7 @@ import {
   emptyProjection,
   isVisibleGenerationOutput,
   joinsMidStream,
+  omitKey,
   prependPriorGenerationPage,
   rewindTruncatedNeedsSnapshotResync,
   type SessionProjection,
@@ -2234,6 +2235,25 @@ export const useSessionsStore = create<SessionsState>()(
               ? event.deadlineAt
               : undefined;
           const toolCallId = event.type === 'tool-output' ? event.toolCallId : undefined;
+          const settledToolCallId =
+            event.type === 'message-upsert' && event.message.role === 'toolResult'
+              ? event.message.toolCallId
+              : undefined;
+          const hasSettledRuntime =
+            settledToolCallId !== undefined &&
+            ((currentConversation.toolDeadlineAt !== undefined &&
+              settledToolCallId in currentConversation.toolDeadlineAt) ||
+              (currentConversation.toolEnded !== undefined &&
+                settledToolCallId in currentConversation.toolEnded) ||
+              (currentConversation.toolTodos !== undefined &&
+                settledToolCallId in currentConversation.toolTodos) ||
+              (currentConversation.toolFileChanges !== undefined &&
+                settledToolCallId in currentConversation.toolFileChanges));
+          const restartingTool =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            event.ended === undefined &&
+            event.startedAt !== undefined;
           const toolEndedStatus =
             event.type === 'tool-output' &&
             currentConversation.status === 'running' &&
@@ -2248,6 +2268,33 @@ export const useSessionsStore = create<SessionsState>()(
             event.todos !== undefined
               ? event.todos
               : undefined;
+          const toolFileChangesList =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            event.ended !== undefined &&
+            event.fileChanges !== undefined &&
+            event.fileChanges.length > 0
+              ? event.fileChanges
+              : undefined;
+          const clearToolEnded =
+            restartingTool &&
+            toolCallId !== undefined &&
+            currentConversation.toolEnded !== undefined &&
+            toolCallId in currentConversation.toolEnded;
+          const clearToolTodos =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            ((event.ended !== undefined && toolTodosList === undefined) || restartingTool) &&
+            toolCallId !== undefined &&
+            currentConversation.toolTodos !== undefined &&
+            toolCallId in currentConversation.toolTodos;
+          const clearToolFileChanges =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            ((event.ended !== undefined && toolFileChangesList === undefined) || restartingTool) &&
+            toolCallId !== undefined &&
+            currentConversation.toolFileChanges !== undefined &&
+            toolCallId in currentConversation.toolFileChanges;
           const toolHeartbeat =
             event.type === 'tool-output' &&
             currentConversation.status === 'running' &&
@@ -2262,39 +2309,89 @@ export const useSessionsStore = create<SessionsState>()(
             toolDeadline !== undefined ||
             toolEndedStatus !== undefined ||
             toolTodosList !== undefined ||
+            toolFileChangesList !== undefined ||
+            clearToolEnded ||
+            clearToolTodos ||
+            clearToolFileChanges ||
+            hasSettledRuntime ||
             clearAttempted
           ) {
-            set((state) =>
-              patch(state, id, {
+            set((state) => {
+              const latest = state.conversations[id];
+              const settledDeadline =
+                settledToolCallId !== undefined
+                  ? omitKey(latest?.toolDeadlineAt, settledToolCallId)
+                  : undefined;
+              const settledEnded =
+                settledToolCallId !== undefined
+                  ? omitKey(latest?.toolEnded, settledToolCallId)
+                  : undefined;
+              const settledTodos =
+                settledToolCallId !== undefined
+                  ? omitKey(latest?.toolTodos, settledToolCallId)
+                  : undefined;
+              const settledFileChanges =
+                settledToolCallId !== undefined
+                  ? omitKey(latest?.toolFileChanges, settledToolCallId)
+                  : undefined;
+              const clearedEnded =
+                clearToolEnded && toolCallId !== undefined
+                  ? omitKey(latest?.toolEnded, toolCallId)
+                  : undefined;
+              const clearedTodos =
+                clearToolTodos && toolCallId !== undefined
+                  ? omitKey(latest?.toolTodos, toolCallId)
+                  : undefined;
+              const clearedFileChanges =
+                clearToolFileChanges && toolCallId !== undefined
+                  ? omitKey(latest?.toolFileChanges, toolCallId)
+                  : undefined;
+              return patch(state, id, {
                 ...(heartbeat || toolHeartbeat ? { lastOutputAt: now } : {}),
                 ...(advance ? { lastActiveAt: activeAt } : {}),
                 ...(clearAttempted ? { historyLoadAttempted: undefined } : {}),
                 ...(toolDeadline !== undefined && toolCallId !== undefined
                   ? {
                       toolDeadlineAt: {
-                        ...(state.conversations[id]?.toolDeadlineAt ?? {}),
+                        ...(latest?.toolDeadlineAt ?? {}),
                         [toolCallId]: toolDeadline,
                       },
                     }
-                  : {}),
+                  : settledDeadline
+                    ? { toolDeadlineAt: settledDeadline }
+                    : {}),
                 ...(toolEndedStatus !== undefined && toolCallId !== undefined
                   ? {
                       toolEnded: {
-                        ...(state.conversations[id]?.toolEnded ?? {}),
+                        ...(latest?.toolEnded ?? {}),
                         [toolCallId]: toolEndedStatus,
                       },
                     }
-                  : {}),
+                  : (settledEnded ?? clearedEnded)
+                    ? { toolEnded: settledEnded ?? clearedEnded }
+                    : {}),
                 ...(toolTodosList !== undefined && toolCallId !== undefined
                   ? {
                       toolTodos: {
-                        ...(state.conversations[id]?.toolTodos ?? {}),
+                        ...(latest?.toolTodos ?? {}),
                         [toolCallId]: toolTodosList,
                       },
                     }
-                  : {}),
-              })
-            );
+                  : (settledTodos ?? clearedTodos)
+                    ? { toolTodos: settledTodos ?? clearedTodos }
+                    : {}),
+                ...(toolFileChangesList !== undefined && toolCallId !== undefined
+                  ? {
+                      toolFileChanges: {
+                        ...(latest?.toolFileChanges ?? {}),
+                        [toolCallId]: toolFileChangesList,
+                      },
+                    }
+                  : (settledFileChanges ?? clearedFileChanges)
+                    ? { toolFileChanges: settledFileChanges ?? clearedFileChanges }
+                    : {}),
+              });
+            });
           }
           // persist 在 set 返回原 state 时也会写，必须在调用 set 之前跳过。
           return;

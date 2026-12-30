@@ -1,5 +1,6 @@
 import { secretaryAvatarUrl } from '@shared/localImage';
 import type { AgentSessionCustomEntry, ProjectedMessage, TodoItem } from '@shared/types/agent';
+import type { ProjectedFileChange } from '@shared/types/fileChanges';
 import {
   type RefObject,
   useCallback,
@@ -143,6 +144,9 @@ export function ChatSessionTimeline({
   );
   const toolEnded = useSessionsStore((state) => state.conversations[conversationId]?.toolEnded);
   const toolTodos = useSessionsStore((state) => state.conversations[conversationId]?.toolTodos);
+  const toolFileChanges = useSessionsStore(
+    (state) => state.conversations[conversationId]?.toolFileChanges
+  );
   const pendingApprovals = useSessionsStore(
     (state) => state.conversations[conversationId]?.pendingApprovals
   );
@@ -183,6 +187,7 @@ export function ChatSessionTimeline({
     items: TimelineItem[];
     toolEnded?: Record<string, 'ok' | 'error'>;
     toolTodos?: Record<string, TodoItem[]>;
+    toolFileChanges?: Record<string, ProjectedFileChange[]>;
     priorPages?: typeof priorPages;
   }>({
     conversationId: '',
@@ -200,6 +205,7 @@ export function ChatSessionTimeline({
     const patched =
       cache.current.toolEnded === toolEnded &&
       cache.current.toolTodos === toolTodos &&
+      cache.current.toolFileChanges === toolFileChanges &&
       cache.current.priorPages === priorPages
         ? patchStreamingTimeline(
             cache.current.items,
@@ -218,6 +224,7 @@ export function ChatSessionTimeline({
         toolOutputs,
         toolEnded,
         toolTodos,
+        toolFileChanges,
         toolStartedAt,
         pendingApprovals,
         secretarySession,
@@ -227,6 +234,7 @@ export function ChatSessionTimeline({
     cache.current.items = items;
     cache.current.toolEnded = toolEnded;
     cache.current.toolTodos = toolTodos;
+    cache.current.toolFileChanges = toolFileChanges;
     cache.current.priorPages = priorPages;
     return items;
   }, [
@@ -244,6 +252,7 @@ export function ChatSessionTimeline({
     running,
     secretarySession,
     toolEnded,
+    toolFileChanges,
     toolOutputs,
     toolStartedAt,
     toolTodos,
