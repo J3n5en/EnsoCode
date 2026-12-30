@@ -1106,7 +1106,10 @@ function SkillTag({ name, content }: { name: string; content: string }) {
 
 function ChipBubble({ chip, extra }: { chip: ReactNode; extra?: string }) {
   return (
-    <div className="chat-prose max-w-[80%] break-words rounded-2xl rounded-br-md bg-muted px-4 py-2.5 text-sm leading-relaxed">
+    <div
+      data-slot="user-bubble"
+      className="chat-prose max-w-[80%] break-words rounded-2xl rounded-br-md bg-muted px-4 py-2.5 text-sm leading-relaxed"
+    >
       <CollapsibleMessageBody contentKey={extra ?? ''}>
         {chip}
         {extra ? (
@@ -1181,7 +1184,10 @@ function WorkflowPresetInvocation({
 }) {
   const { t } = useI18n();
   return (
-    <div className="min-w-64 max-w-[80%] overflow-hidden rounded-2xl rounded-br-md bg-muted text-sm">
+    <div
+      data-slot="user-bubble"
+      className="min-w-64 max-w-[80%] overflow-hidden rounded-2xl rounded-br-md bg-muted text-sm"
+    >
       <div className="flex items-center gap-2.5 px-3.5 py-2.5">
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-info/15 text-info">
           <Workflow className="h-4 w-4" />
@@ -1620,7 +1626,7 @@ function UserText({
   }
   if (planMessage?.kind === 'feedback') {
     return (
-      <div className={cn(USER_BUBBLE, 'whitespace-pre-wrap')}>
+      <div data-slot="user-bubble" className={cn(USER_BUBBLE, 'whitespace-pre-wrap')}>
         <p className="mb-1 flex items-center gap-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           <ClipboardList className="h-3 w-3" />
           {t('Plan feedback')}
@@ -1644,7 +1650,7 @@ function UserText({
   const refs = splitMentionRefs(text);
   if (refs.files.length + refs.chats.length > 0) {
     return (
-      <div className={USER_BUBBLE}>
+      <div data-slot="user-bubble" className={USER_BUBBLE}>
         <CollapsibleMessageBody contentKey={refs.body}>
           <InlineMentionText text={refs.body} searchQuery={searchQuery} activeNth={activeNth} />
         </CollapsibleMessageBody>
@@ -1682,6 +1688,7 @@ function UserText({
   // 主 agent 的消息:左侧气泡 + 蓝色弱底 + markdown 渲染,与用户(右侧灰底纯文本)区分
   return (
     <div
+      data-slot={fromMain ? undefined : 'user-bubble'}
       className={cn(
         fromMain
           ? 'max-w-[80%] rounded-2xl rounded-bl-md border border-blue-500/20 bg-blue-500/8 px-4 py-2.5 text-sm'
