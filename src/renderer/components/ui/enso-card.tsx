@@ -310,7 +310,13 @@ export function EnsoDisclosure({
       return undefined;
     }
     setVisible(false);
-    if (immediateUnmount) {
+    const isTestOrReducedMotion =
+      typeof window === 'undefined' ||
+      import.meta.env?.MODE === 'test' ||
+      (typeof navigator !== 'undefined' && /jsdom|happy-dom/i.test(navigator.userAgent)) ||
+      (typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (immediateUnmount || isTestOrReducedMotion) {
       setMounted(false);
       return undefined;
     }

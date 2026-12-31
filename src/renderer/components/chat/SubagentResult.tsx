@@ -1,8 +1,5 @@
-import { ChevronRight } from 'lucide-react';
-import { useState } from 'react';
-import { EnsoDisclosure, EnsoStatusPill, type EnsoStatusTone } from '@/components/ui/enso-card';
+import { EnsoStatusPill, type EnsoStatusTone } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
-import { cn } from '@/lib/utils';
 import { formatDuration } from '@/stores/sessions/stats';
 import { Markdown } from './Markdown';
 import type { SubagentReceiptView, SubagentRunLine } from './subagentReceipt';
@@ -34,7 +31,6 @@ export function SubagentResult({
   titles?: Record<string, string>;
 }) {
   const { t } = useI18n();
-  const [infoOpen, setInfoOpen] = useState(false);
   return (
     <div className="space-y-2 px-3 py-2 text-sm">
       {view.kind === 'report' && view.text && <Markdown text={view.text} />}
@@ -62,24 +58,14 @@ export function SubagentResult({
       {view.kind === 'wait' && view.interrupted && (
         <p className="text-xs text-muted-foreground">{t('Wait was interrupted')}</p>
       )}
-      <div className="text-xs text-muted-foreground">
-        <button
-          type="button"
-          aria-expanded={infoOpen}
-          onClick={() => setInfoOpen((prev) => !prev)}
-          className="inline-flex cursor-pointer items-center gap-1 text-[11px] hover:text-foreground"
-        >
-          <ChevronRight
-            className={cn('h-3 w-3 transition-transform duration-150', infoOpen && 'rotate-90')}
-          />
-          <span>{t('Run info')}</span>
-        </button>
-        <EnsoDisclosure open={infoOpen}>
-          <pre className="mt-1.5 overflow-x-auto rounded-lg border border-border/50 bg-muted/25 px-2.5 py-2 whitespace-pre-wrap font-mono text-[11px]">
-            {view.info}
-          </pre>
-        </EnsoDisclosure>
-      </div>
+      <details className="text-xs text-muted-foreground">
+        <summary className="cursor-pointer text-[11px] hover:text-foreground">
+          {t('Run info')}
+        </summary>
+        <pre className="mt-1.5 overflow-x-auto rounded-lg border border-border/50 bg-muted/25 px-2.5 py-2 whitespace-pre-wrap font-mono text-[11px]">
+          {view.info}
+        </pre>
+      </details>
       {view.head && (
         <pre className="whitespace-pre-wrap font-mono text-xs text-muted-foreground">
           {view.head}
