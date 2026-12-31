@@ -1,5 +1,6 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { TodoItem } from '@shared/types/agent';
+import type { WorkingStateStore, WorkingStateUpdate } from './workingState';
 
 const STATUSES = ['pending', 'in_progress', 'completed'] as const;
 
@@ -9,7 +10,7 @@ const PARAMETERS = {
   properties: {
     todos: {
       type: 'array',
-      description: 'The full updated todo list (replaces the previous list entirely)',
+      description: 'Full updated todo list (replaces previous). Omit to keep the current list.',
       items: {
         type: 'object',
         properties: {
@@ -19,8 +20,15 @@ const PARAMETERS = {
         required: ['content', 'status'],
       },
     },
+    goal: {
+      type: 'string',
+      description: 'Working state goal (replaces; empty clears).',
+    },
+    note: {
+      type: 'string',
+      description: 'Durable fact, blocker, or verification status (empty clears).',
+    },
   },
-  required: ['todos'],
 } as unknown as ToolDefinition['parameters'];
 
 const isTodo = (value: unknown): value is TodoItem =>
@@ -76,37 +84,56 @@ export class TodoStaleReminder {
 /**
  * 会话内任务清单工具。状态随 toolResult.details 写进会话 jsonl——
  * resume/branch 时读最后一条 todo toolResult 即为当前状态，无需外部存储。
+ * 传入 workingState 时同时镜像 todos 并接受可选的 goal/note，写入常驻的 working state sidecar。
  */
-export function createTodoTool(onUpdate?: (todos: TodoItem[]) => void): ToolDefinition {
+export function createTodoTool(
+  onUpdate?: (todos: TodoItem[]) => void,
+  workingState?: WorkingStateStore
+): ToolDefinition {
   return {
     name: 'todo',
     label: 'Todo',
     description:
-      'Update the task list for the current session. Pass the FULL list every time (it replaces the previous one). ' +
-      'Use for multi-step tasks: mark the current step in_progress (only one at a time), completed steps completed. ' +
-      'Call it again as soon as each step finishes (mark it completed and the next one in_progress); ' +
-      'never batch several steps into one update or leave the list stale while working. ' +
-      'Revise the list right away when the plan changes. ' +
-      'Skip it for trivial single-step requests.',
-    promptSnippet: 'todo: track multi-step work; update the list as soon as each step finishes',
+      'Update the task list and working state. todos replaces the whole list; omit it to keep the list when setting goal/note. ' +
+      'Use for multi-step tasks: mark the current step in_progress (one at a time) and finished steps completed when done; ' +
+      'never leave the list stale; revise when the plan changes; skip trivial single-step requests. ' +
+      'Set goal/note to keep working state current across compaction.',
+    promptSnippet:
+      'todo: track multi-step work and pinned working state (goal/note); update as steps finish',
     promptGuidelines: [
       'Call todo as soon as each step finishes (mark it completed and the next one in_progress); do not wait until the end or batch several steps into one update.',
       'Before the final response, make sure the todo list reflects reality: finished steps completed, abandoned steps removed.',
+      'Keep the working state current through todo: set goal for the objective and note for durable facts, blockers, or verification status.',
     ],
     parameters: PARAMETERS,
     async execute(_toolCallId, params) {
-      const raw = (params as { todos?: unknown }).todos;
-      const todos = Array.isArray(raw) ? raw.filter(isTodo) : [];
+      const record = (params && typeof params === 'object' ? params : {}) as Record<
+        string,
+        unknown
+      >;
+      const raw = record.todos;
+      const providedTodos = Array.isArray(raw) ? raw.filter(isTodo) : undefined;
+      const todos =
+        providedTodos ?? (raw !== undefined ? [] : (workingState?.currentTodos() ?? []));
+      const goal = typeof record.goal === 'string' ? record.goal : undefined;
+      const note = typeof record.note === 'string' ? record.note : undefined;
       onUpdate?.(todos);
+      if (workingState) {
+        const update: WorkingStateUpdate = { todos };
+        if (goal !== undefined) update.goal = goal;
+        if (note !== undefined) update.note = note;
+        workingState.update(update);
+      }
       const done = todos.filter((todo) => todo.status === 'completed').length;
+      const stateNote = goal !== undefined || note !== undefined ? '\nWorking state updated.' : '';
       return {
         content: [
           {
             type: 'text',
             text:
-              todos.length > 0
+              (todos.length > 0
                 ? `Todos (${done}/${todos.length} done):\n${formatTodos(todos)}`
-                : 'Todo list cleared',
+                : 'Todo list cleared') + stateNote,
           },
         ],
         details: { todos },

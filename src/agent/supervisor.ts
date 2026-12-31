@@ -540,6 +540,11 @@ import { registerVirtualModel } from './virtualModels';
 import { ACTIVE_WORKFLOW_RUN_IDS, createWorkflowTool, WORKFLOW_STOPPED_BY_USER } from './workflow';
 import { claimInterruptedWorkflowRuns } from './workflowJournal';
 import { listWorkflowPresets, loadWorkflowPreset, workflowPresetRoots } from './workflowPresets';
+import {
+  createWorkingStateExtension,
+  WORKING_STATE_ENTRY,
+  WorkingStateStore,
+} from './workingState';
 import { WorkspaceClaims, withExclusiveCommand, withFileClaims } from './workspaceClaims';
 import {
   ARTIFACT_GUIDANCE_PROMPT,
@@ -928,6 +933,8 @@ function createSessionResourceLoader(options: {
   memoryDistillReady?: () => void;
   /** 仅父会话：缓存安全的用户侧每轮上下文重放通道（当前本地时间、恢复增量、按轮记忆指针） */
   turnContextReplay?: InlineExtension;
+  /** 仅父会话：每轮注入的小型 working state（goal/note/todo），不随历史压缩丢失 */
+  workingState?: InlineExtension;
   /** 仅父会话：按轮轻量记忆指针召回（默认关闭，仅真实人类消息触发） */
   memoryTurnRecall?: InlineExtension;
   /** 仅父会话：压缩完成后刷新冻结记忆快照与增量状态 */
@@ -1000,6 +1007,7 @@ function createSessionResourceLoader(options: {
       ...(options.oauthPoolRecovery ? [options.oauthPoolRecovery] : []),
       ...(options.autoThinking ? [options.autoThinking] : []),
       ...(options.turnContextReplay ? [options.turnContextReplay] : []),
+      ...(options.workingState ? [options.workingState] : []),
       ...(options.memoryTurnRecall ? [options.memoryTurnRecall] : []),
       ...(options.memorySnapshotCompaction ? [options.memorySnapshotCompaction] : []),
       options.branchContext,
@@ -3686,6 +3694,8 @@ export class SessionSupervisor {
         ? { current: systemPromptAppend ?? '' }
         : undefined;
     const turnContextReplay = createTurnContextReplayExtension();
+    const workingState = new WorkingStateStore();
+    const workingStateExtension = createWorkingStateExtension(workingState);
     if (currentSidecar?.pendingDelta) {
       turnContextReplay.channel.setOnceBlock(
         TURN_CONTEXT_SNAPSHOT_DELTA_KEY,
@@ -3773,6 +3783,7 @@ export class SessionSupervisor {
       branchContext: this.branchContextExtension(() => managedRef),
       oauthPoolRecovery: this.oauthPoolRecovery(),
       turnContextReplay: turnContextReplay.extension,
+      workingState: workingStateExtension,
       ...(memoryTurnRecall ? { memoryTurnRecall } : {}),
       ...(memorySnapshotCompaction ? { memorySnapshotCompaction } : {}),
       autoThinking: createAutoThinkingExtension({
@@ -4778,7 +4789,7 @@ export class SessionSupervisor {
           confirmOutside: confirmImageReference(gate, !!remote),
         }),
       ]),
-      ...builtin('todo', [createTodoTool((todos) => todoReminder.update(todos))]),
+      ...builtin('todo', [createTodoTool((todos) => todoReminder.update(todos), workingState)]),
       ...(computer
         ? builtin('computer', [withComputerApproval(gate, createComputerTool(computer))])
         : []),
@@ -4949,6 +4960,10 @@ export class SessionSupervisor {
     turnContextReplay.channel.setPersistHandler((record) => {
       session.sessionManager.appendCustomEntry(TURN_CONTEXT_REPLAY_ENTRY, record);
     });
+    workingState.hydrate(session.sessionManager.getBranch());
+    workingState.setPersistHandler((state) => {
+      session.sessionManager.appendCustomEntry(WORKING_STATE_ENTRY, state);
+    });
     ownerGate.syncFromMessages(session.messages);
     const longCacheMode = secretaryMode
       ? 'always'
@@ -5094,6 +5109,7 @@ export class SessionSupervisor {
     }
     if (forkFrom && !resumeFile) {
       this.injectForkTranscript(identity, forkFrom, forkFromSessionFile);
+      workingState.hydrate(session.sessionManager.getBranch());
     } else if (resumeFile) {
       const restoredBtw = restoredSideQuestionForkPrefix(session);
       if (restoredBtw) {

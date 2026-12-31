@@ -211,6 +211,54 @@ describe('SessionSupervisor compact failure', () => {
     expect(await names({})).toEqual([]);
   });
 
+  it('父会话装配 working-state 扩展，并把 todo 的 goal/note 写进会话 custom entry', async () => {
+    mocks.loaderOptions.length = 0;
+    mocks.managers.length = 0;
+    mocks.createAgentSession.mockClear();
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-working-state-')),
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model,
+    } as never);
+    await waitFor(events, 'parent-ready');
+
+    const factories = mocks.loaderOptions[0]?.extensionFactories as Array<{ name: string }>;
+    expect(factories.map((factory) => factory.name)).toContain('working-state');
+
+    const customTools = mocks.createAgentSession.mock.calls[0]?.[0]?.customTools as
+      | Array<{ name: string; execute: (...args: unknown[]) => Promise<unknown> }>
+      | undefined;
+    const todo = customTools?.find((tool) => tool.name === 'todo');
+    expect(todo).toBeTruthy();
+    await todo!.execute(
+      'call-1',
+      {
+        todos: [{ content: 'ship', status: 'in_progress' }],
+        goal: 'working state sidecar',
+        note: 'wired through supervisor',
+      },
+      undefined,
+      undefined,
+      undefined
+    );
+    const manager = mocks.managers.at(-1) as { appendCustomEntry: ReturnType<typeof vi.fn> };
+    expect(manager.appendCustomEntry).toHaveBeenCalledWith(
+      'enso-working-state',
+      expect.objectContaining({
+        goal: 'working state sidecar',
+        note: 'wired through supervisor',
+      })
+    );
+    await supervisor.shutdown();
+  });
+
   it('后台压缩只包 standard 与 smart 的压缩扩展，开关随设置命令实时生效', async () => {
     const COMPACT = [
       'agy-compact-guard',
