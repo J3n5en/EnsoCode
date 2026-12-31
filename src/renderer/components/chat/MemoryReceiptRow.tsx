@@ -8,6 +8,7 @@ import { parseMemoryMarkdown } from '@shared/memory/v2';
 import { AlertTriangle, Brain, ChevronRight, ExternalLink, Loader2, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MemoryDiffStats, MemoryDiffViewer } from '@/components/memory/MemoryDiffOperationsList';
+import { EnsoCard, EnsoDisclosure } from '@/components/ui/enso-card';
 import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -108,7 +109,7 @@ function MemoryReceiptPreview({
         type="button"
         data-enso="memory-receipt-item-open-memory"
         onClick={onOpenMemory}
-        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline dark:text-teal-300"
+        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-primary hover:underline"
       >
         <span>{t('Open Memory')}</span>
         <ExternalLink className="h-3 w-3" />
@@ -264,14 +265,16 @@ export function MemoryReceiptBar({
       : t('Updated {{count}} memory notes in this turn', { count });
 
   return (
-    <aside
+    <EnsoCard
+      variant="rail"
+      accent={allUndone ? 'neutral' : 'running'}
       data-enso="memory-session-receipt"
       data-quote-skip=""
-      className="mt-2 rounded-lg border border-border/60 bg-muted/25 px-3 py-1.5 text-[11.5px] text-muted-foreground"
+      className="mt-2 py-1.5 text-[11.5px] text-muted-foreground"
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="inline-flex min-w-0 items-center gap-1.5 text-foreground/85">
-          <Brain className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+          <Brain className="h-3.5 w-3.5 shrink-0 text-primary" />
           <span className="truncate">{headline}</span>
         </span>
         <span aria-hidden="true" className="opacity-50">
@@ -282,7 +285,7 @@ export function MemoryReceiptBar({
           data-enso="memory-receipt-view"
           aria-expanded={expanded}
           onClick={(event) => anchoredToggle(event.currentTarget, () => setExpanded(!expanded))}
-          className="cursor-pointer font-medium text-teal-700 hover:underline dark:text-teal-300"
+          className="cursor-pointer font-medium text-primary hover:underline"
         >
           {expanded ? t('Hide details') : t('View')}
         </button>
@@ -309,41 +312,43 @@ export function MemoryReceiptBar({
         )}
       </div>
 
-      {expanded && (
-        <div
-          data-enso="memory-receipt-details"
-          className="mt-2 space-y-1.5 border-t border-border/50 pt-2"
-        >
-          {items.map((item) => {
-            const key = itemKey(item.diffId, item.opIndex);
-            const conflict = conflictsByKey[key];
-            const isUndoing = undoingAll || undoingKey === key;
-            return (
-              <MemoryReceiptItem
-                key={key}
-                item={item}
-                conflict={conflict}
-                isUndoing={isUndoing}
-                onUndoItem={onUndoItem}
-                onOpenMemory={onOpenMemory}
-              />
-            );
-          })}
+      <EnsoDisclosure open={expanded}>
+        {expanded && (
+          <div
+            data-enso="memory-receipt-details"
+            className="mt-2 space-y-1.5 border-t border-border/50 pt-2"
+          >
+            {items.map((item) => {
+              const key = itemKey(item.diffId, item.opIndex);
+              const conflict = conflictsByKey[key];
+              const isUndoing = undoingAll || undoingKey === key;
+              return (
+                <MemoryReceiptItem
+                  key={key}
+                  item={item}
+                  conflict={conflict}
+                  isUndoing={isUndoing}
+                  onUndoItem={onUndoItem}
+                  onOpenMemory={onOpenMemory}
+                />
+              );
+            })}
 
-          <div className="flex justify-end pt-0.5">
-            <button
-              type="button"
-              data-enso="memory-receipt-open-memory"
-              onClick={onOpenMemory}
-              className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline dark:text-teal-300"
-            >
-              <span>{t('Open Memory')}</span>
-              <ExternalLink className="h-3 w-3" />
-            </button>
+            <div className="flex justify-end pt-0.5">
+              <button
+                type="button"
+                data-enso="memory-receipt-open-memory"
+                onClick={onOpenMemory}
+                className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+              >
+                <span>{t('Open Memory')}</span>
+                <ExternalLink className="h-3 w-3" />
+              </button>
+            </div>
           </div>
-        </div>
-      )}
-    </aside>
+        )}
+      </EnsoDisclosure>
+    </EnsoCard>
   );
 }
 

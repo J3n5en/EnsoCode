@@ -1,5 +1,6 @@
 import { ChevronRight, Image as ImageIcon, ZoomIn } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { EnsoCard } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { formatBytes } from '@/lib/toolCards/render';
 import {
@@ -49,23 +50,27 @@ export function ImageViewPlaceholder({
   const { t } = useI18n();
   return (
     <ImageViewBulkMenu>
-      <button
-        type="button"
-        data-enso="image-view-placeholder"
-        title={title}
-        onClick={onExpand}
-        className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
-      >
-        <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-        <span className="min-w-0 truncate font-mono text-foreground">{name || t('Not set')}</span>
-        {meta.length > 0 ? (
-          <span className="min-w-0 truncate tabular-nums">{meta.join(' · ')}</span>
-        ) : null}
-        <span className="ml-auto inline-flex shrink-0 items-center gap-1">
-          {t('Show image')}
-          <ChevronRight className="h-3 w-3" />
-        </span>
-      </button>
+      <EnsoCard variant="rail" accent="neutral" className="p-0">
+        <button
+          type="button"
+          data-enso="image-view-placeholder"
+          title={title}
+          onClick={onExpand}
+          className="flex min-h-8 w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <ImageIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 truncate font-mono font-medium text-foreground">
+            {name || t('Not set')}
+          </span>
+          {meta.length > 0 ? (
+            <span className="min-w-0 truncate tabular-nums text-[11px]">{meta.join(' · ')}</span>
+          ) : null}
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px]">
+            {t('Show image')}
+            <ChevronRight className="h-3 w-3" />
+          </span>
+        </button>
+      </EnsoCard>
     </ImageViewBulkMenu>
   );
 }
@@ -132,7 +137,7 @@ export function ToolImagePreview({
       lazy
       onError={() => setFailed(true)}
       frameClassName="block max-w-full"
-      className="block max-h-64 max-w-full rounded-md border border-border/60 bg-muted/40 object-contain"
+      className="block max-h-64 max-w-full rounded-lg border border-border/50 bg-muted/25 object-contain"
     />
   );
 }

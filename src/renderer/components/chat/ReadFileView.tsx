@@ -32,8 +32,27 @@ export function ReadFileView({ path, contents }: { path: string; contents: strin
     [path, contents]
   );
 
+  const lineCount = useMemo(() => {
+    if (!file.contents) return 0;
+    return file.contents.split('\n').length;
+  }, [file.contents]);
+
   if (!ready) {
-    return <div className="px-3 py-2 text-xs text-muted-foreground">{t('Loading...')}</div>;
+    return (
+      <div className="border-t border-border/50 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+        {t('Loading...')}
+      </div>
+    );
   }
-  return <File file={file} disableWorkerPool options={options} />;
+  return (
+    <div className="border-t border-border/50 bg-muted/15">
+      <div className="flex items-center justify-between gap-2 border-b border-border/40 bg-muted/25 px-3 py-1 text-[11px] text-muted-foreground">
+        <span className="min-w-0 truncate font-mono text-foreground/85" title={path}>
+          {file.name}
+        </span>
+        <span className="shrink-0 tabular-nums">{lineCount}L</span>
+      </div>
+      <File file={file} disableWorkerPool options={options} />
+    </div>
+  );
 }

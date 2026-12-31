@@ -1672,9 +1672,9 @@
 :root[data-ui-style="liquid-glass"] [data-enso="approval"] pre,
 :root[data-ui-style="liquid-glass"] [data-enso="approval"] .shiki {
   border-radius: 8px;
-  background: var(--sunken) !important;
-  border: 1px solid var(--border);
-  padding: 8px 10px;
+  background: color-mix(in srgb, var(--foreground) 3.5%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  padding: 7px 10px;
 }
 
 :root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] {

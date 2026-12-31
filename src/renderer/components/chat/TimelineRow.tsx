@@ -1189,11 +1189,13 @@ function WorkflowPresetInvocation({
 }) {
   const { t } = useI18n();
   return (
-    <div
+    <EnsoCard
+      variant="rail"
+      accent="running"
       data-slot="user-bubble"
-      className="min-w-64 max-w-[80%] overflow-hidden rounded-2xl rounded-br-md bg-muted text-sm"
+      className="min-w-64 max-w-[80%] overflow-hidden p-0 text-sm"
     >
-      <div className="flex items-center gap-2.5 px-3.5 py-2.5">
+      <div className="flex items-center gap-2.5 px-3 py-2">
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-info/15 text-info">
           <Workflow className="h-4 w-4" />
         </span>
@@ -1205,7 +1207,7 @@ function WorkflowPresetInvocation({
         </div>
       </div>
       {preset.args.length > 0 && (
-        <dl className="space-y-1 border-t border-border/60 px-3.5 py-2 text-xs">
+        <dl className="space-y-1 border-t border-border/50 bg-muted/20 px-3 py-2 text-xs">
           {preset.args.map(([key, value]) => (
             <div key={key} className="flex gap-2">
               <dt className="shrink-0 font-mono text-muted-foreground">{key}</dt>
@@ -1214,7 +1216,7 @@ function WorkflowPresetInvocation({
           ))}
         </dl>
       )}
-    </div>
+    </EnsoCard>
   );
 }
 
@@ -3628,10 +3630,10 @@ function SandboxOutput({
   const value =
     view?.status === 'completed' ? formatSandboxValue(view.value) : (view?.error ?? output);
   return (
-    <div className="space-y-1 px-3 py-1">
+    <div className="space-y-2 border-t border-border/50 bg-muted/15 px-3 py-2">
       {source ? <CodeBlock code={source} language="javascript" /> : null}
       {view && view.calls.length > 0 ? (
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-1.5">
           {[...new Map(view.calls.map((call) => [call.name, call])).keys()].map((name) => {
             const group = view.calls.filter((call) => call.name === name);
             const failed = group.find((call) => !call.ok);
@@ -3639,16 +3641,17 @@ function SandboxOutput({
             return (
               <span
                 key={name}
-                className={cn(
-                  'rounded-md border px-1.5 py-0.5 font-mono text-[10px]',
-                  failed ? 'border-destructive/40 text-destructive' : 'text-muted-foreground'
-                )}
                 title={group
                   .map((call) => call.summary)
                   .filter(Boolean)
                   .join('\n')}
               >
-                {failed ? `${label} · ${failed.error ?? 'error'}` : label}
+                <EnsoStatusPill
+                  tone={failed ? 'error' : 'neutral'}
+                  dot={Boolean(failed)}
+                  label={failed ? `${label} · ${failed.error ?? 'error'}` : label}
+                  className="font-mono"
+                />
               </span>
             );
           })}
@@ -3664,7 +3667,7 @@ function SandboxOutput({
         )
       ) : null}
       {view?.console ? (
-        <pre className="border-l-2 pl-2 font-mono text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap">
+        <pre className="rounded-r-md border-l-2 border-primary/40 bg-muted/25 px-2.5 py-1.5 font-mono text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap">
           {stripAnsi(view.console)}
         </pre>
       ) : null}

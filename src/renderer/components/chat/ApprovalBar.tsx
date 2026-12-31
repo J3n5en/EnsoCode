@@ -60,7 +60,7 @@ function SummaryView({ kind, summary }: { kind: ApprovalKind; summary: string })
   const copy = (
     <CopyButton
       text={summary}
-      className="absolute top-1 right-1 z-10 rounded-md bg-background/95 p-1 text-muted-foreground"
+      className="absolute top-1 right-1 z-10 rounded-md bg-card/80 p-1 text-muted-foreground backdrop-blur-xs"
     />
   );
 
@@ -68,7 +68,7 @@ function SummaryView({ kind, summary }: { kind: ApprovalKind; summary: string })
     return (
       <div className="relative mt-1.5">
         <div
-          className="max-h-24 overflow-auto rounded-md text-xs leading-relaxed [&_pre]:m-0 [&_pre]:py-1.5 [&_pre]:pr-7 [&_pre]:pl-2 [&_pre]:font-mono [&_pre]:whitespace-pre-wrap"
+          className="max-h-24 overflow-auto rounded-lg border border-border/50 bg-muted/30 text-xs leading-relaxed [&_pre]:m-0 [&_pre]:!bg-transparent [&_pre]:py-1.5 [&_pre]:pr-8 [&_pre]:pl-2.5 [&_pre]:font-mono [&_pre]:whitespace-pre-wrap"
           // biome-ignore lint/security/noDangerouslySetInnerHtml: shiki 输出的受控 HTML（本地生成，无用户注入）
           dangerouslySetInnerHTML={{ __html: html }}
         />
@@ -78,7 +78,7 @@ function SummaryView({ kind, summary }: { kind: ApprovalKind; summary: string })
   }
   return (
     <div className="relative mt-1.5">
-      <pre className="max-h-24 overflow-auto rounded-md bg-muted/50 py-1.5 pr-7 pl-2 font-mono text-xs whitespace-pre-wrap">
+      <pre className="max-h-24 overflow-auto rounded-lg border border-border/50 bg-muted/30 py-1.5 pr-8 pl-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap">
         {summary}
       </pre>
       {copy}

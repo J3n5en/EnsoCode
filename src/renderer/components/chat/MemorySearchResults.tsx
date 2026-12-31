@@ -44,7 +44,7 @@ const MEMORY_MD_COMPONENTS: Components = {
     );
   },
   pre: ({ children }) => (
-    <pre className="my-1.5 overflow-x-auto rounded-md border border-border/60 bg-muted/40 px-2.5 py-2 font-mono text-[11px] leading-relaxed">
+    <pre className="my-1.5 overflow-x-auto rounded-lg border border-border/50 bg-muted/30 px-2.5 py-2 font-mono text-[11px] leading-relaxed">
       {children}
     </pre>
   ),
@@ -65,7 +65,7 @@ const MEMORY_MD_COMPONENTS: Components = {
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="text-teal-700 underline underline-offset-2 hover:opacity-80 dark:text-teal-300"
+      className="text-primary underline underline-offset-2 hover:opacity-80"
     >
       {children}
     </a>

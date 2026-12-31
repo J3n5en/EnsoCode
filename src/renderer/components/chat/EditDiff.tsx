@@ -100,14 +100,14 @@ export function EditDiff({
 
   if (state.kind === 'loading') {
     return (
-      <div className="border-t border-border/60 px-3 py-2 text-xs text-muted-foreground">
+      <div className="border-t border-border/50 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
         {t('Loading diff…')}
       </div>
     );
   }
 
   return (
-    <div data-ui-slot="diff-panel" className="border-t border-border/60 text-xs">
+    <div data-ui-slot="diff-panel" className="border-t border-border/50 bg-muted/15 text-xs">
       {state.kind === 'full' ? (
         <DiffView
           name={name}
@@ -117,16 +117,18 @@ export function EditDiff({
         />
       ) : (
         // 读不到文件时的兜底：每个替换块单独一段片段 diff（无真实行号/上下文）
-        blocks.map((block, index) => (
-          <DiffView
-            // biome-ignore lint/suspicious/noArrayIndexKey: edits 随消息整体快照替换，无独立 id
-            key={index}
-            name={name}
-            oldText={block.oldText}
-            newText={block.newText}
-            diffStyle={diffStyle}
-          />
-        ))
+        <div className="divide-y divide-border/40">
+          {blocks.map((block, index) => (
+            <DiffView
+              // biome-ignore lint/suspicious/noArrayIndexKey: edits 随消息整体快照替换，无独立 id
+              key={index}
+              name={name}
+              oldText={block.oldText}
+              newText={block.newText}
+              diffStyle={diffStyle}
+            />
+          ))}
+        </div>
       )}
     </div>
   );

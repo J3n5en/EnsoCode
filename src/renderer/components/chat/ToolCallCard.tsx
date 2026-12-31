@@ -218,27 +218,28 @@ export function ToolCallCards({
         </div>
       ) : null}
       <EnsoDisclosure open={open}>
-        {present.grouped ? (
-          present.cards.map((card, index) => (
-            <NestedCard
-              // biome-ignore lint/suspicious/noArrayIndexKey: 卡片顺序随这一次调用快照整体替换
-              key={`${card.title}-${index}`}
-              card={card}
+        {open &&
+          (present.grouped ? (
+            present.cards.map((card, index) => (
+              <NestedCard
+                // biome-ignore lint/suspicious/noArrayIndexKey: 卡片顺序随这一次调用快照整体替换
+                key={`${card.title}-${index}`}
+                card={card}
+                known={knownSessions}
+                onOpen={openSessionFromSecretary}
+                framed={framed}
+                conversationId={conversationId}
+                rowId={`${rowId}#${index}`}
+              />
+            ))
+          ) : single ? (
+            <CardDetails
+              card={single}
               known={knownSessions}
               onOpen={openSessionFromSecretary}
               framed={framed}
-              conversationId={conversationId}
-              rowId={`${rowId}#${index}`}
             />
-          ))
-        ) : single ? (
-          <CardDetails
-            card={single}
-            known={knownSessions}
-            onOpen={openSessionFromSecretary}
-            framed={framed}
-          />
-        ) : null}
+          ) : null)}
       </EnsoDisclosure>
     </div>
   );
@@ -303,7 +304,9 @@ function NestedCard({
         </button>
       </ImageViewBulkMenu>
       <EnsoDisclosure open={open}>
-        <CardDetails card={card} known={known} onOpen={onOpen} framed={framed} nested />
+        {open ? (
+          <CardDetails card={card} known={known} onOpen={onOpen} framed={framed} nested />
+        ) : null}
       </EnsoDisclosure>
       {!open && isViewedImage(card) ? (
         <div className="mt-1 mb-1.5">

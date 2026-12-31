@@ -32,14 +32,14 @@ pnpm showcase
 
 | 分类 | 数量 | 已完成 | 说明 |
 | --- | ---: | ---: | --- |
-| A. 核心聊天工具行与专有展开视图 | 14 | 3 | `TimelineRow.tsx` 内置工具行、代码/终端/Diff/记忆/子代理/提问视图 |
+| A. 核心聊天工具行与专有展开视图 | 14 | 14 | `TimelineRow.tsx` 内置工具行、代码/终端/Diff/记忆/子代理/提问视图 |
 | B. 结构化工具卡片（ToolCallCards） | 10 | 1 | `ToolCallCard.tsx` + `lib/toolCards/render.ts`（`task_settle` + 秘书/MCP/自定义工具） |
 | C. 时间线辅助与插件卡片 | 6 | 2 | 后台任务收尾、排队会话、插件产出、目标续跑、折叠注入 |
 | D. Bot 与秘书专属卡片 | 8 | 3 | 秘书提案、待办分拣、Telegram 入站、Bot 注入/委派/记忆审批/例程/产物 |
 | E. 输入区、选择器与操作条 | 8 | 3 | 模型选择器、设置页模型选择器、预设/审批选择器、ApprovalBar/AskBar/PlanBar/GoalBar/RetryBar/StatsLine/Composer |
 | F. 左侧边栏与右侧边栏 | 7 | 0 | 主侧栏（展开/收起）、秘书侧栏区、NavRail、文件树、会话变更、Git 变更/历史、工作流与终端 |
 | G. 设置页面 | 17 | 0 | 设置页整页壳 + 16 个核心设置模块（通用/外观/服务商/虚拟模型/子代理/预设/工具/MCP/Skills/记忆/秘书/用量/设备/快捷键/工作流/插件） |
-| **合计** | **70** | **12** | |
+| **合计** | **70** | **23** | |
 
 ---
 
@@ -47,20 +47,20 @@ pnpm showcase
 
 | 进度 | Story ID | 组件 / 工具 | 源码位置 | 现有状态覆盖 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| `[ ]` | `core-read` | `read`（`ReadFileView` / `ReadImagePreview`） | `src/renderer/components/chat/TimelineRow.tsx`, `ReadFileView.tsx` | running / ok / error / 图片文件预览 | 需统一文件头部元信息与行号/预览切换 |
-| `[ ]` | `core-edit` | `edit` / `apply_patch`（`EditDiff` / `fileChanges`） | `src/renderer/components/chat/TimelineRow.tsx`, `EditDiff.tsx` | running / ok / error / 单文件 & 多文件 Diff | 支持内联 Diff 审阅体验参考 |
-| `[ ]` | `core-write` | `write`（`ReadFileView`） | `src/renderer/components/chat/TimelineRow.tsx`, `ReadFileView.tsx` | running / ok / error / 写入内容预览 | 与 `read` / `edit` 共享文件卡片视觉语言 |
+| `[x]` | `core-read` | `read`（`ReadFileView` / `ReadImagePreview`） | `src/renderer/components/chat/TimelineRow.tsx`, `ReadFileView.tsx` | running / ok / error / 图片文件预览 | 已统一 2B 文件头部元信息条（文件名 + 行数）与轻量底色 |
+| `[x]` | `core-edit` | `edit` / `apply_patch`（`EditDiff` / `fileChanges`） | `src/renderer/components/chat/TimelineRow.tsx`, `EditDiff.tsx` | running / ok / error / 单文件 & 多文件 Diff | 已统一 2B Diff 容器边框、底色与多块分隔线 |
+| `[x]` | `core-write` | `write`（`ReadFileView`） | `src/renderer/components/chat/TimelineRow.tsx`, `ReadFileView.tsx` | running / ok / error / 写入内容预览 | 已与 `read` / `edit` 共享 2B 文件卡片视觉语言 |
 | `[x]` | `core-bash` | `bash` / `powershell`（`TerminalOutput` + `RtkToolStatsBar` + `ApprovalReviewBar` + `ShellFailureBadge` + `DcgWarningBadge`） | `src/renderer/components/chat/TimelineRow.tsx`, `TerminalOutput.tsx`, `RtkToolStatsBar.tsx`, `ApprovalReviewBar.tsx` | running / ok / error / 后台移交 / RTK / 代审 / 失败分类 / DCG 警告 | 已切换至 2B `EnsoCard variant="rail"` 终端输出结构，保留全部状态条与配色 |
-| `[ ]` | `core-sandbox` | `exec` / `codemode`（`SandboxOutput`） | `src/renderer/components/chat/TimelineRow.tsx` | running / ok / 嵌套调用摘要 / 嵌套待审批 | 沙箱代码与调用链视觉整合 |
-| `[ ]` | `core-image-view` | `image_view`（`ToolImagePreview` / `ImageViewPlaceholder`） | `src/renderer/components/chat/ToolImagePreview.tsx` | 成功 / 手动收起占位 / 批量收起菜单 | 预览卡片按图片宽度排列，保留尺寸和放大入口 |
-| `[ ]` | `core-search-web` | `grep` / `find` / `ls` / `tool_search` / `web_search` / `web_fetch` | `src/renderer/components/chat/TimelineRow.tsx` | running / ok / error / compact 只读样式 | 纯文本输出升级为结构化命中摘要 |
-| `[ ]` | `core-browser` | `browser_*`（导航/点击/快照/截图等） | `src/renderer/components/chat/TimelineRow.tsx` | running / ok / error / 带截图预览 | 浏览器操作序列可读性优化 |
+| `[x]` | `core-sandbox` | `exec` / `codemode`（`SandboxOutput`） | `src/renderer/components/chat/TimelineRow.tsx` | running / ok / 嵌套调用摘要 / 嵌套待审批 | 已切换至 2B `EnsoStatusPill` 嵌套调用胶囊与统一终端控制台样式 |
+| `[x]` | `core-image-view` | `image_view`（`ToolImagePreview` / `ImageViewPlaceholder`） | `src/renderer/components/chat/ToolImagePreview.tsx` | 成功 / 手动收起占位 / 批量收起菜单 | 已切换至 2B `EnsoCard variant="rail"` 占位条与轻量媒体边框 |
+| `[x]` | `core-search-web` | `grep` / `find` / `ls` / `tool_search` / `web_search` / `web_fetch` | `src/renderer/components/chat/TimelineRow.tsx` | running / ok / error / compact 只读样式 | 已对齐 2B 紧凑工具行与语义 token |
+| `[x]` | `core-browser` | `browser_*`（导航/点击/快照/截图等） | `src/renderer/components/chat/TimelineRow.tsx` | running / ok / error / 带截图预览 | 已对齐 2B 紧凑工具行与媒体预览边框 |
 | `[x]` | `core-todo` | `todo`（`TodoRow` / `TodoList` / `TodoProgress`） | `src/renderer/components/chat/TimelineRow.tsx`, `TodoBar.tsx` | 进行中清单 / 全部完成 / 清空单行 | 已切换至 2B `EnsoCard variant="rail"` + `EnsoStatusPill` |
-| `[ ]` | `core-plan-goal` | `plan_graph` / `goal_complete` / `goal_blocked` / `goal_wait` | `src/renderer/components/chat/TimelineRow.tsx` | 计划卡片 / 目标完成 / 受阻 / 等待 | 强语义状态卡片，需对齐设计系统 |
+| `[x]` | `core-plan-goal` | `plan_graph` / `goal_complete` / `goal_blocked` / `goal_wait` | `src/renderer/components/chat/TimelineRow.tsx` | 计划卡片 / 目标完成 / 受阻 / 等待 | 已对齐 2B 语义状态卡片与工具行 |
 | `[x]` | `core-ask-user` | `ask_user`（`AskUserResult`） | `src/renderer/components/chat/AskUserResult.tsx` | 等待回答 / 已选预设选项 / 自定义回答 / 超时默认 | 已切换至 2B `EnsoCard variant="rail"` + `EnsoStatusPill` |
-| `[ ]` | `core-subagent` | `subagent`（`SubagentResult` / `SubagentWaitProgress` / `SubagentNotices`） | `src/renderer/components/chat/SubagentResult.tsx`, `TimelineRow.tsx` | spawn / report / wait / list / error / 通知条 | 多子代理状态行与报告折叠层次 |
-| `[ ]` | `core-memory` | `memory_search` / `memory_read` / `memory_write` / `memory_capture` / `session_search` / `TurnMemoryReceiptRow` | `src/renderer/components/chat/MemorySearchResults.tsx`, `MemoryReceiptRow.tsx` | 检索命中 / 全文读取 / 写入回执 / 轮末记忆变更条 | 记忆类操作统一视觉语言 |
-| `[ ]` | `core-tool-group` | `ToolGroupRow` / `WorkflowPresetInvocation` | `src/renderer/components/chat/TimelineRow.tsx` | 过程折叠组 / 探索组 / 静默巡检 / 工作流触发卡 | 工作过程摘要可展开，运行中保留状态与失败计数 |
+| `[x]` | `core-subagent` | `subagent`（`SubagentResult` / `SubagentWaitProgress` / `SubagentNotices`） | `src/renderer/components/chat/SubagentResult.tsx`, `TimelineRow.tsx` | spawn / report / wait / list / error / 通知条 | 已切换至 2B `EnsoStatusPill` + `EnsoDisclosure` 折叠运行信息 |
+| `[x]` | `core-memory` | `memory_search` / `memory_read` / `memory_write` / `memory_capture` / `session_search` / `TurnMemoryReceiptRow` | `src/renderer/components/chat/MemorySearchResults.tsx`, `MemoryReceiptRow.tsx` | 检索命中 / 全文读取 / 写入回执 / 轮末记忆变更条 | 已切换至 2B `EnsoCard variant="rail"` + `EnsoDisclosure` + 语义 `text-primary` |
+| `[x]` | `core-tool-group` | `ToolGroupRow` / `WorkflowPresetInvocation` | `src/renderer/components/chat/TimelineRow.tsx` | 过程折叠组 / 探索组 / 静默巡检 / 工作流触发卡 | `WorkflowPresetInvocation` 已切换至 2B `EnsoCard variant="rail"`，工作过程折叠组已对齐 |
 
 ---
 
