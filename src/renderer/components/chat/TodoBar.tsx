@@ -1,6 +1,7 @@
 import type { TodoItem } from '@shared/types/agent';
 import { Check, ChevronDown, ChevronRight, Circle, CircleDot, ListTodo, X } from 'lucide-react';
 import { type CSSProperties, useMemo, useState } from 'react';
+import { EnsoCard, EnsoStatusPill } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { latestUnfinishedTodos } from '@/lib/pinnedTodos';
 import { cn } from '@/lib/utils';
@@ -155,12 +156,15 @@ export function TodoBar({ conversationId }: { conversationId: string }) {
   const current =
     list.todos.find((todo) => todo.status === 'in_progress') ??
     list.todos.find((todo) => todo.status === 'pending');
+  const hasInProgress = list.todos.some((todo) => todo.status === 'in_progress');
   return (
-    <div
+    <EnsoCard
+      variant="rail"
+      accent={hasInProgress ? 'running' : 'neutral'}
       data-enso="todo"
       data-ui-slot="task-bar"
       data-expanded={expanded ? 'true' : 'false'}
-      className="mb-1.5 rounded-xl border bg-card px-3 py-1.5 text-xs shadow-xs select-text"
+      className="mb-1.5 py-1.5 pr-3 pl-4 text-xs shadow-xs select-text"
     >
       <div className="flex items-center gap-2">
         <button
@@ -171,9 +175,12 @@ export function TodoBar({ conversationId }: { conversationId: string }) {
         >
           <ListTodo className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="shrink-0 font-medium">{t('Todos')}</span>
-          <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
-            {done}/{list.todos.length}
-          </span>
+          <EnsoStatusPill
+            tone={hasInProgress ? 'running' : 'neutral'}
+            dot={hasInProgress}
+            label={`${done}/${list.todos.length}`}
+            className="px-1.5 py-px text-[10.5px]"
+          />
           {!expanded && current && (
             <span className="min-w-0 flex-1 truncate text-muted-foreground" title={current.content}>
               {current.content}
@@ -203,6 +210,6 @@ export function TodoBar({ conversationId }: { conversationId: string }) {
           <TodoList todos={list.todos} />
         </div>
       )}
-    </div>
+    </EnsoCard>
   );
 }

@@ -1,4 +1,5 @@
 import { Circle, CircleCheck } from 'lucide-react';
+import { EnsoCard, EnsoStatusPill, type EnsoStatusTone } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import type { AskUserView } from '@/stores/sessions/timeline';
@@ -7,13 +8,19 @@ import type { AskUserView } from '@/stores/sessions/timeline';
 export function AskUserResult({ ask, waiting }: { ask: AskUserView; waiting: boolean }) {
   const { t } = useI18n();
   const custom = ask.answer !== null && !ask.options.includes(ask.answer) ? ask.answer : null;
+  const accent: EnsoStatusTone =
+    waiting && ask.answer === null ? 'pending' : ask.autoSelected ? 'warning' : 'ok';
   return (
-    <div className="space-y-1.5 px-3 py-2 text-xs select-text">
-      <p className="whitespace-pre-wrap break-words leading-relaxed text-foreground">
+    <EnsoCard
+      variant="rail"
+      accent={accent}
+      className="space-y-2 py-2.5 pr-3 pl-4 text-xs select-text"
+    >
+      <p className="whitespace-pre-wrap break-words text-[13px] font-medium leading-relaxed text-foreground">
         {ask.question}
       </p>
       {(ask.options.length > 0 || custom !== null) && (
-        <ul className="space-y-0.5">
+        <ul className="space-y-1">
           {ask.options.map((option) => (
             <Choice key={option} selected={option === ask.answer} text={option} />
           ))}
@@ -27,12 +34,12 @@ export function AskUserResult({ ask, waiting }: { ask: AskUserView; waiting: boo
         </ul>
       )}
       {ask.autoSelected && (
-        <p className="text-muted-foreground">{t('No answer in time; the default was selected')}</p>
+        <EnsoStatusPill tone="warning" label={t('No answer in time; the default was selected')} />
       )}
       {waiting && ask.answer === null && (
-        <p className="text-muted-foreground">{t('Waiting for your answer')}</p>
+        <EnsoStatusPill tone="pending" dot label={t('Waiting for your answer')} />
       )}
-    </div>
+    </EnsoCard>
   );
 }
 
@@ -43,7 +50,7 @@ function Choice({ selected, text, label }: { selected: boolean; text: string; la
     <li
       data-selected={selected || undefined}
       className={cn(
-        'flex items-start gap-1.5 rounded-md px-2 py-1 leading-relaxed',
+        'flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 leading-relaxed transition-colors',
         selected ? 'bg-primary/10 text-foreground' : 'text-muted-foreground'
       )}
     >
