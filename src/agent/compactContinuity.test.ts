@@ -414,4 +414,13 @@ describe('compactContinuity (standard + smart 共用连续性)', () => {
     const once = appendArchivePointer('## Goal\nA', uri);
     expect(appendArchivePointer(once, uri)).toBe(once);
   });
+
+  it('压缩续作提示跳过 working state 占位句，旧摘要里的 Next Steps 仍可读取', () => {
+    const placeholder = buildPostCompactionResumeHint({
+      summary: '## Next Steps\n- (maintained in working state)',
+    });
+    expect(placeholder).not.toContain('maintained in working state');
+    const legacy = buildPostCompactionResumeHint({ summary: '## Next Steps\n1. Run tests' });
+    expect(legacy).toContain('Run tests');
+  });
 });

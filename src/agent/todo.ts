@@ -10,8 +10,7 @@ const PARAMETERS = {
   properties: {
     todos: {
       type: 'array',
-      description:
-        'The full updated todo list (replaces the previous list entirely). Omit to keep the current list when only updating goal or note.',
+      description: 'Full updated todo list (replaces previous). Omit to keep the current list.',
       items: {
         type: 'object',
         properties: {
@@ -23,11 +22,11 @@ const PARAMETERS = {
     },
     goal: {
       type: 'string',
-      description: 'Working state objective (replaces previous; empty clears).',
+      description: 'Working state goal (replaces; empty clears).',
     },
     note: {
       type: 'string',
-      description: 'Short durable fact, blocker, or verification status (empty clears).',
+      description: 'Durable fact, blocker, or verification status (empty clears).',
     },
   },
 } as unknown as ToolDefinition['parameters'];
@@ -95,13 +94,10 @@ export function createTodoTool(
     name: 'todo',
     label: 'Todo',
     description:
-      'Update the task list for the current session. Pass the FULL list every time (it replaces the previous one). ' +
-      'Use for multi-step tasks: mark the current step in_progress (only one at a time), completed steps completed. ' +
-      'Call it again as soon as each step finishes (mark it completed and the next one in_progress); ' +
-      'never batch several steps into one update or leave the list stale while working. ' +
-      'Revise the list right away when the plan changes. ' +
-      'Skip it for trivial single-step requests. ' +
-      'Pass goal/note to keep the pinned working state sidecar current across compaction; todos sync automatically.',
+      'Update the task list and working state. todos replaces the whole list; omit it to keep the list when setting goal/note. ' +
+      'Use for multi-step tasks: mark the current step in_progress (one at a time) and finished steps completed when done; ' +
+      'never leave the list stale; revise when the plan changes; skip trivial single-step requests. ' +
+      'Set goal/note to keep working state current across compaction.',
     promptSnippet:
       'todo: track multi-step work and pinned working state (goal/note); update as steps finish',
     promptGuidelines: [
@@ -118,7 +114,7 @@ export function createTodoTool(
       const raw = record.todos;
       const providedTodos = Array.isArray(raw) ? raw.filter(isTodo) : undefined;
       const todos =
-        providedTodos ?? (raw !== undefined ? [] : (workingState?.getState().todos ?? []));
+        providedTodos ?? (raw !== undefined ? [] : (workingState?.currentTodos() ?? []));
       const goal = typeof record.goal === 'string' ? record.goal : undefined;
       const note = typeof record.note === 'string' ? record.note : undefined;
       onUpdate?.(todos);

@@ -292,7 +292,7 @@ ${chunkSummaries.join('\n\n')}
 </summaries>`;
 }
 
-/** 不调模型的确定性拼装：按高优先级在前的顺序输出 Goal / Active Work / Next Steps / Constraints / Critical Context / Progress 等。 */
+/** 不调模型的确定性拼装：按高优先级在前的顺序输出 Goal / Active Work / Constraints / Critical Context / Progress 等。 */
 export function assembleFallback(
   facts: CompactFacts,
   chunkSummaries: string[],

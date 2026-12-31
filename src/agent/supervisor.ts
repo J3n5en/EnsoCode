@@ -5109,6 +5109,7 @@ export class SessionSupervisor {
     }
     if (forkFrom && !resumeFile) {
       this.injectForkTranscript(identity, forkFrom, forkFromSessionFile);
+      workingState.hydrate(session.sessionManager.getBranch());
     } else if (resumeFile) {
       const restoredBtw = restoredSideQuestionForkPrefix(session);
       if (restoredBtw) {

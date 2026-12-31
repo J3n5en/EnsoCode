@@ -159,14 +159,14 @@ describe('createTodoTool', () => {
 
     const result = await tool.execute(
       'call-2',
-      { note: 'still same list' },
+      { note: 'm'.repeat(300) },
       undefined,
       undefined,
       undefined as never
     );
     expect(result.details).toEqual({ todos: longTodos });
     expect(updates.at(-1)).toEqual(longTodos);
-    expect(store.getState()).toMatchObject({ note: 'still same list' });
+    expect(store.getState().note.startsWith('mmm')).toBe(true);
     expect(store.getState().todos.length).toBe(4);
   });
 });

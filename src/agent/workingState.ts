@@ -59,10 +59,20 @@ function cleanText(value: string): string {
     .trim();
 }
 
+function prefixWithinUnits(value: string, limit: number): string {
+  if (value.length <= limit) return value;
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > limit) break;
+    out += ch;
+  }
+  return out;
+}
+
 function clipText(value: string, max: number): string {
   if (value.length <= max) return value;
-  if (max <= 1) return value.slice(0, Math.max(0, max));
-  return `${value.slice(0, max - 1).trimEnd()}…`;
+  if (max <= 1) return prefixWithinUnits(value, Math.max(0, max));
+  return `${prefixWithinUnits(value, max - 1).trimEnd()}…`;
 }
 
 function normalizeTodos(value: unknown): TodoItem[] {
@@ -159,6 +169,34 @@ function legacyTodoResult(entry: Record<string, unknown>): unknown[] | undefined
   return message.details.todos;
 }
 
+function validTodos(value: unknown): TodoItem[] {
+  if (!Array.isArray(value)) return [];
+  const todos: TodoItem[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    if (typeof item.content !== 'string' || typeof item.status !== 'string') continue;
+    if (!TODO_STATUSES.has(item.status)) continue;
+    todos.push({ content: item.content, status: item.status as WorkingStateTodoStatus });
+  }
+  return todos;
+}
+
+/** 分支里最后一份完整清单（toolResult 原样优先，其次是 sidecar 镜像），不受预算裁剪 */
+function hydrateCurrentTodos(entries: readonly unknown[]): TodoItem[] | undefined {
+  let current: TodoItem[] | undefined;
+  for (const raw of entries) {
+    if (!isRecord(raw)) continue;
+    if (raw.type === 'custom' && raw.customType === WORKING_STATE_ENTRY) {
+      const parsed = parseWorkingState(raw.data);
+      if (parsed) current = parsed.todos;
+      continue;
+    }
+    const legacy = legacyTodoResult(raw);
+    if (legacy) current = validTodos(legacy);
+  }
+  return current;
+}
+
 /**
  * 从分支条目恢复 working state：
  * 1. 以最后一条合法 working state custom entry 为准；
@@ -184,10 +222,16 @@ export function hydrateWorkingState(entries: readonly unknown[]): WorkingState {
 
 export class WorkingStateStore {
   private state: WorkingState = emptyWorkingState();
+  private todos: TodoItem[] = [];
   private persist?: (state: WorkingState) => void;
 
   getState(): WorkingState {
     return this.state;
+  }
+
+  /** 完整当前清单（不受 sidecar 预算裁剪）：省略 todos 时供 todo 工具保留原清单 */
+  currentTodos(): TodoItem[] {
+    return this.todos;
   }
 
   setPersistHandler(handler: ((state: WorkingState) => void) | undefined): void {
@@ -197,14 +241,17 @@ export class WorkingStateStore {
   /** 打开会话、恢复分支或树导航时从会话条目重建；不写回 */
   hydrate(entries: readonly unknown[]): void {
     this.state = hydrateWorkingState(entries);
+    this.todos = hydrateCurrentTodos(entries) ?? this.state.todos;
   }
 
   update(partial: WorkingStateUpdate): WorkingState {
+    const sourceTodos = partial.todos !== undefined ? partial.todos : this.todos;
     const next = normalizeWorkingState({
       goal: partial.goal !== undefined ? partial.goal : this.state.goal,
       note: partial.note !== undefined ? partial.note : this.state.note,
-      todos: partial.todos !== undefined ? partial.todos : this.state.todos,
+      todos: sourceTodos,
     });
+    this.todos = sourceTodos;
     if (sameWorkingState(next, this.state)) return this.state;
     this.state = next;
     try {
