@@ -53,7 +53,7 @@ export function NavRail({ items, activeKey, onJump }: NavRailProps) {
     // 阈值 = 列宽 42rem + 两侧留白，由父级 @container 提供查询上下文
     <div
       className={cn(
-        'group/rail absolute top-0 z-10 hidden h-full w-14 @min-[52rem]:block',
+        'group/rail absolute top-0 z-30 hidden h-full w-14 @min-[52rem]:block',
         right ? 'right-0' : 'left-0'
       )}
     >
@@ -94,24 +94,24 @@ export function NavRail({ items, activeKey, onJump }: NavRailProps) {
               </button>
             );
           })}
-
-          {hoverIndex !== null && visible[hoverIndex] && (
-            <div
-              className={cn(
-                'pointer-events-none absolute w-72 -translate-y-1/2 rounded-xl border bg-popover p-3 shadow-lg',
-                right ? 'right-10' : 'left-10'
-              )}
-              style={{ top: `${((hoverIndex + 0.5) / visible.length) * 100}%` }}
-            >
-              <p className="line-clamp-2 text-xs font-semibold">{visible[hoverIndex].question}</p>
-              {visible[hoverIndex].answer && (
-                <p className="mt-1 line-clamp-3 text-xs text-muted-foreground">
-                  {visible[hoverIndex].answer}
-                </p>
-              )}
-            </div>
-          )}
         </div>
+
+        {hoverIndex !== null && visible[hoverIndex] && (
+          <div
+            className={cn(
+              'pointer-events-none absolute z-30 w-72 -translate-y-1/2 rounded-xl border border-border/70 bg-popover p-3 shadow-lg',
+              right ? 'right-10' : 'left-10'
+            )}
+            style={{ top: `${((hoverIndex + 0.5) / visible.length) * 100}%` }}
+          >
+            <p className="line-clamp-2 text-xs font-semibold">{visible[hoverIndex].question}</p>
+            {visible[hoverIndex].answer && (
+              <p className="mt-1 line-clamp-3 text-xs text-muted-foreground">
+                {visible[hoverIndex].answer}
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
