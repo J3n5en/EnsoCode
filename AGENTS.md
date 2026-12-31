@@ -5,6 +5,7 @@
 - Keep changes minimal and scoped to the request.
 - Place unit tests next to the module they test (`*.test.ts` / `*.test.tsx` in `src/` and `packages/`, `*.test.mjs` in `scripts/`).
 - Check `docs/postmortem/` before changing critical paths (turn/session protocols, updater/release packaging, computer-use, pairing crypto, IPC/layer boundaries). Record non-obvious production or CI traps using [docs/postmortem/README.md](docs/postmortem/README.md).
+- Follow [docs/design-system.md](docs/design-system.md) (Compact Rail Craft 2B, shared `src/renderer/components/ui/enso-card.tsx` primitives, semantic theme tokens only, **100% feature parity — never drop existing controls/states/shortcuts**) when designing or refactoring UI. Track component progress in [docs/tool-cards-redesign.md](docs/tool-cards-redesign.md) and verify Light/Dark + viewports in `pnpm showcase`.
 - Run `pnpm typecheck && pnpm lint && pnpm test:changed` before finishing. Run `pnpm test:formal` when changing agent, session, or turn protocols.
 
 ## Core Invariants & Test Fences
