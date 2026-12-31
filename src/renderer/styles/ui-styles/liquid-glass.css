@@ -1965,7 +1965,7 @@
 
 :root[data-ui-style="liquid-glass"] [data-ui-slot="diff-panel"] {
   border-top-color: var(--border);
-  background: var(--sunken);
+  background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
   border-radius: 0 0 var(--lg-r-card) var(--lg-r-card);
   overflow: hidden;
 }
@@ -1981,7 +1981,7 @@
   --diffs-bg-addition-override: var(--lg-diff-add);
   --diffs-bg-addition-number-override: var(--lg-diff-add);
   --diffs-bg-addition-emphasis-override: var(--lg-diff-add-word);
-  background-color: var(--sunken);
+  background-color: transparent;
 }
 
 /* ==========================================================================
