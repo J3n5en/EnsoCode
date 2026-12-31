@@ -11,6 +11,7 @@ import {
 } from '@shared/types/dcg';
 import { FileEdit, FilePlus, Plug, ShieldAlert, TerminalSquare } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { EnsoCard, EnsoStatusPill } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { protectedActionLabel } from '@/lib/protectedAction';
 import { toolLabel } from '@/lib/toolLabels';
@@ -313,12 +314,14 @@ export function ApprovalBar({
   };
 
   return (
-    <div
+    <EnsoCard
+      variant="rail"
+      accent={reviewing ? 'running' : active.protected ? 'error' : 'warning'}
       data-enso="approval"
-      className="mb-1 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 select-text"
+      className="mb-1.5 py-2.5 pr-3 pl-4 select-text"
     >
       <div className="flex items-center gap-2 text-xs">
-        <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+        <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warning" />
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           {reviewing ? t('Assistant reviewing…') : t('Approval required')}
         </span>
@@ -331,9 +334,11 @@ export function ApprovalBar({
           </span>
         </span>
         {active.protected && (
-          <span className="shrink-0 rounded bg-destructive/15 px-1.5 text-[10px] text-destructive">
-            {protectedActionLabel(active.protected, t)}
-          </span>
+          <EnsoStatusPill
+            tone="error"
+            label={protectedActionLabel(active.protected, t)}
+            className="px-1.5 py-px text-[10px]"
+          />
         )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           <RequestCountdown remainingMs={remainingMs} expiredLabel="Timed out · denied" />
@@ -345,7 +350,7 @@ export function ApprovalBar({
         </span>
       </div>
       {active.reviewFallback && (
-        <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+        <p className="mt-1 text-[11px] text-warning">
           {t(REVIEW_FALLBACK_LABELS[active.reviewFallback])}
         </p>
       )}
@@ -413,6 +418,6 @@ export function ApprovalBar({
           </button>
         </div>
       )}
-    </div>
+    </EnsoCard>
   );
 }

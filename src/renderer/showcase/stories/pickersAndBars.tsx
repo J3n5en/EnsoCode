@@ -141,7 +141,7 @@ export const PICKERS_AND_BARS_STORIES: readonly StoryEntry[] = [
     id: 'bar-approval',
     title: 'ApprovalBar（工具执行审批条）',
     category: 'pickers-bars',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/chat/ApprovalBar.tsx',
     description: 'Composer 上方的待审批命令条，含倒计时、一次允许/本会话允许/拒绝按钮。',
     variants: [
@@ -169,7 +169,7 @@ export const PICKERS_AND_BARS_STORIES: readonly StoryEntry[] = [
     id: 'bar-ask',
     title: 'AskBar（交互提问回复条）',
     category: 'pickers-bars',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/chat/AskBar.tsx',
     description: '模型调用 ask_user 后在输入框上方出现的快捷选项与自定义回复条。',
     variants: [

@@ -36,10 +36,10 @@ pnpm showcase
 | B. 结构化工具卡片（ToolCallCards） | 10 | 1 | `ToolCallCard.tsx` + `lib/toolCards/render.ts`（`task_settle` + 秘书/MCP/自定义工具） |
 | C. 时间线辅助与插件卡片 | 6 | 2 | 后台任务收尾、排队会话、插件产出、目标续跑、折叠注入 |
 | D. Bot 与秘书专属卡片 | 8 | 3 | 秘书提案、待办分拣、Telegram 入站、Bot 注入/委派/记忆审批/例程/产物 |
-| E. 输入区、选择器与操作条 | 8 | 1 | 模型选择器、设置页模型选择器、预设/审批选择器、ApprovalBar/AskBar/PlanBar/GoalBar/RetryBar/StatsLine/Composer |
+| E. 输入区、选择器与操作条 | 8 | 3 | 模型选择器、设置页模型选择器、预设/审批选择器、ApprovalBar/AskBar/PlanBar/GoalBar/RetryBar/StatsLine/Composer |
 | F. 左侧边栏与右侧边栏 | 7 | 0 | 主侧栏（展开/收起）、秘书侧栏区、NavRail、文件树、会话变更、Git 变更/历史、工作流与终端 |
 | G. 设置页面 | 17 | 0 | 设置页整页壳 + 16 个核心设置模块（通用/外观/服务商/虚拟模型/子代理/预设/工具/MCP/Skills/记忆/秘书/用量/设备/快捷键/工作流/插件） |
-| **合计** | **70** | **10** | |
+| **合计** | **70** | **12** | |
 
 ---
 
@@ -116,8 +116,8 @@ pnpm showcase
 | `[x]` | `picker-model` | `ModelPicker` | `src/renderer/components/chat/ModelPicker.tsx` | 标准模式 / 紧凑模式 / 搜索 / 置顶 / 虚拟模型 / 思考力度 | 聊天栏触发器已切换至 2B 紧凑样式，完整保留搜索/置顶/分组/思考强度与表单触发器 |
 | `[ ]` | `picker-settings-models` | `DefaultModelPicker` / `TitleSummaryPicker` / `SmartCompactPicker` / `ClassifierModelPicker` / `ApprovalReviewerPicker` / `ImageGenerationPicker` | `src/renderer/components/settings/DefaultModelPicker.tsx` 等 | 默认模型 / 功能模型二级选择器 | 统一模型选择器视觉语言 |
 | `[ ]` | `picker-preset-approval` | `PresetPicker` / `ApprovalModePicker` | `src/renderer/components/chat/PresetPicker.tsx`, `ApprovalModePicker.tsx` | 预设下拉 / 审批模式盾牌下拉 | Composer 工具栏核心 pill |
-| `[ ]` | `bar-approval` | `ApprovalBar` | `src/renderer/components/chat/ApprovalBar.tsx` | 单条/多条待审批 / 倒计时 / 允许与拒绝 | Composer 上方高优先级条 |
-| `[ ]` | `bar-ask` | `AskBar` | `src/renderer/components/chat/AskBar.tsx` | 快捷选项 / 默认项 / 自定义输入 | 与 `AskUserResult` 保持视觉一致 |
+| `[x]` | `bar-approval` | `ApprovalBar` | `src/renderer/components/chat/ApprovalBar.tsx` | 单条/多条待审批 / 倒计时 / 允许与拒绝 | 已切换至 2B `EnsoCard variant="rail"` + `EnsoStatusPill`，移除硬编码色值 |
+| `[x]` | `bar-ask` | `AskBar` | `src/renderer/components/chat/AskBar.tsx` | 快捷选项 / 默认项 / 自定义输入 | 已切换至 2B `EnsoCard variant="rail"`，与 `AskUserResult` 保持视觉一致 |
 | `[ ]` | `bar-plan-goal-retry` | `PlanBar` / `GoalBar` / `RetryBar` / `StatsLine` | `src/renderer/components/chat/PlanBar.tsx`, `GoalBar.tsx`, `RetryBar.tsx`, `StatsLine.tsx` | 计划审阅 / 目标进度 / 重试退避 / 底部状态栏 | 会话级状态条集合 |
 | `[ ]` | `—` | `Composer`（输入框与附件/指令补全） | `src/renderer/components/chat/Composer.tsx` | 多行输入 / `@` 引用 / `/` 指令 / 图片附件 / 排队发送 | 依赖完整会话上下文，后续拆出展示壳 |
 | `[ ]` | `—` | `ContextInspector` / `TaskBar` / `ReminderBar` | `src/renderer/components/chat/ContextInspector.tsx`, `TaskBar.tsx`, `ReminderBar.tsx` | 上下文用量浮层 / 后台任务条 / 定时提醒条 | 底部状态栏与会话辅助条 |
