@@ -89,7 +89,7 @@ export function EnsoCard({
       data-enso-card={variant}
       data-enso-accent={accent}
       className={cn(
-        'relative flex w-full min-w-0 overflow-hidden',
+        'relative flex w-full min-w-0 overflow-hidden transition-[background-color,border-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
         CARD_VARIANT_CLASSES[variant],
         className
       )}
@@ -281,10 +281,14 @@ export function EnsoDisclosure({
   open,
   children,
   className,
-}: {
+  immediateUnmount = false,
+  ...props
+}: HTMLAttributes<HTMLDivElement> & {
   open: boolean;
   children: ReactNode;
   className?: string;
+  /** 收起时立即卸载子节点（如 image_view 懒加载图片卡片） */
+  immediateUnmount?: boolean;
 }) {
   const [mounted, setMounted] = useState(open);
   const [visible, setVisible] = useState(open);
@@ -306,9 +310,13 @@ export function EnsoDisclosure({
       return undefined;
     }
     setVisible(false);
-    const timer = globalThis.setTimeout(() => setMounted(false), 180);
+    if (immediateUnmount) {
+      setMounted(false);
+      return undefined;
+    }
+    const timer = globalThis.setTimeout(() => setMounted(false), 215);
     return () => globalThis.clearTimeout(timer);
-  }, [open]);
+  }, [open, immediateUnmount]);
 
   if (!mounted) return null;
 
@@ -318,15 +326,18 @@ export function EnsoDisclosure({
       className={cn(
         'grid min-h-0 transition-[grid-template-rows,opacity] motion-reduce:transition-none',
         visible
-          ? 'grid-rows-[1fr] opacity-100 duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]'
-          : 'grid-rows-[0fr] opacity-0 duration-150 ease-out',
+          ? 'grid-rows-[1fr] opacity-100 duration-[260ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
+          : 'grid-rows-[0fr] opacity-0 duration-[200ms] ease-[cubic-bezier(0.4,0,0.2,1)]',
         className
       )}
+      {...props}
     >
       <div
         className={cn(
-          'min-h-0 overflow-hidden transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none',
-          visible ? 'translate-y-0' : '-translate-y-1'
+          'min-h-0 overflow-hidden origin-top transition-transform motion-reduce:transition-none',
+          visible
+            ? 'translate-y-0 scale-100 duration-[260ms] ease-[cubic-bezier(0.16,1,0.3,1)]'
+            : '-translate-y-1.5 scale-[0.992] duration-[200ms] ease-[cubic-bezier(0.4,0,0.2,1)]'
         )}
       >
         {children}

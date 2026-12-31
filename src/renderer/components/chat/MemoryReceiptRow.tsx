@@ -312,41 +312,36 @@ export function MemoryReceiptBar({
         )}
       </div>
 
-      <EnsoDisclosure open={expanded}>
-        {expanded && (
-          <div
-            data-enso="memory-receipt-details"
-            className="mt-2 space-y-1.5 border-t border-border/50 pt-2"
-          >
-            {items.map((item) => {
-              const key = itemKey(item.diffId, item.opIndex);
-              const conflict = conflictsByKey[key];
-              const isUndoing = undoingAll || undoingKey === key;
-              return (
-                <MemoryReceiptItem
-                  key={key}
-                  item={item}
-                  conflict={conflict}
-                  isUndoing={isUndoing}
-                  onUndoItem={onUndoItem}
-                  onOpenMemory={onOpenMemory}
-                />
-              );
-            })}
+      <EnsoDisclosure open={expanded} data-enso="memory-receipt-details">
+        <div className="mt-2 space-y-1.5 border-t border-border/50 pt-2">
+          {items.map((item) => {
+            const key = itemKey(item.diffId, item.opIndex);
+            const conflict = conflictsByKey[key];
+            const isUndoing = undoingAll || undoingKey === key;
+            return (
+              <MemoryReceiptItem
+                key={key}
+                item={item}
+                conflict={conflict}
+                isUndoing={isUndoing}
+                onUndoItem={onUndoItem}
+                onOpenMemory={onOpenMemory}
+              />
+            );
+          })}
 
-            <div className="flex justify-end pt-0.5">
-              <button
-                type="button"
-                data-enso="memory-receipt-open-memory"
-                onClick={onOpenMemory}
-                className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-primary hover:underline"
-              >
-                <span>{t('Open Memory')}</span>
-                <ExternalLink className="h-3 w-3" />
-              </button>
-            </div>
+          <div className="flex justify-end pt-0.5">
+            <button
+              type="button"
+              data-enso="memory-receipt-open-memory"
+              onClick={onOpenMemory}
+              className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+            >
+              <span>{t('Open Memory')}</span>
+              <ExternalLink className="h-3 w-3" />
+            </button>
           </div>
-        )}
+        </div>
       </EnsoDisclosure>
     </EnsoCard>
   );

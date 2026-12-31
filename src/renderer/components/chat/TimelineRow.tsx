@@ -125,7 +125,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { EnsoCard, EnsoStatusPill } from '@/components/ui/enso-card';
+import { EnsoCard, EnsoDisclosure, EnsoStatusPill } from '@/components/ui/enso-card';
 import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
 import { addToast } from '@/components/ui/toast';
 import { useOauthAccountEmails } from '@/hooks/useOauthAccountEmails';
@@ -3471,15 +3471,16 @@ function ToolGroupRow({
       />
     </button>
   );
-  if (!explore || !item.expanded) return head;
+  if (!explore) return head;
   // 探索组首层展开只给目标与结果，过程另开一层才平铺原始行
   return (
     <>
       {head}
-      <div
+      <EnsoDisclosure
+        open={Boolean(item.expanded)}
         data-slot="tool-details"
         data-ui-slot="tool-body"
-        className="t-acc-reveal mt-1 mb-1.5 ml-5 overflow-hidden rounded-lg border border-border/70 bg-card text-sm shadow-xs"
+        className="mt-1 mb-1.5 ml-5 overflow-hidden rounded-lg border border-border/70 bg-card text-sm shadow-xs"
       >
         {explore.goal && (
           <div className="border-b border-border/60 px-3 py-2">
@@ -3504,7 +3505,7 @@ function ToolGroupRow({
           <span>{explore.steps ? t('Hide process') : t('Show process')}</span>
           <span>· {t('{{count}} tool calls', { count: item.count })}</span>
         </button>
-      </div>
+      </EnsoDisclosure>
     </>
   );
 }
@@ -4091,155 +4092,155 @@ function ToolRow({
           />
         </div>
       )}
-      {expanded && expandable && (
-        // 展开内容收进与工具名对齐的卡片
-        <div
-          data-slot="tool-details"
-          data-ui-slot="tool-body"
-          className="t-acc-reveal mt-1 mb-1.5 ml-5 overflow-hidden rounded-lg border border-border/70 bg-card shadow-xs"
-        >
-          {mcp && (
-            <div className="truncate border-b border-border/60 px-3 py-1 font-mono text-[10px] text-muted-foreground">
-              {mcp.server}.{mcp.tool}
-            </div>
-          )}
-          {waitProgress && (
-            <SubagentWaitProgress
-              agentIds={item.subagentTitles ? Object.keys(item.subagentTitles) : undefined}
-            />
-          )}
-          {hasDiff && item.edits && (
-            <ToolContentScroller follow={item.state === 'running'}>
-              <Suspense fallback={null}>
-                <EditDiff path={item.summary} blocks={item.edits} />
-              </Suspense>
-            </ToolContentScroller>
-          )}
-          {hasFileChanges && item.fileChanges && (
-            <ToolContentScroller follow={item.state === 'running'}>
-              {item.fileChanges.map((change, index) => (
+      {/* 展开内容收进与工具名对齐的卡片 */}
+      <EnsoDisclosure
+        open={expanded && expandable}
+        immediateUnmount={isImageView}
+        data-slot="tool-details"
+        data-ui-slot="tool-body"
+        className="mt-1 mb-1.5 ml-5 overflow-hidden rounded-lg border border-border/70 bg-card shadow-xs"
+      >
+        {mcp && (
+          <div className="truncate border-b border-border/60 px-3 py-1 font-mono text-[10px] text-muted-foreground">
+            {mcp.server}.{mcp.tool}
+          </div>
+        )}
+        {waitProgress && (
+          <SubagentWaitProgress
+            agentIds={item.subagentTitles ? Object.keys(item.subagentTitles) : undefined}
+          />
+        )}
+        {hasDiff && item.edits && (
+          <ToolContentScroller follow={item.state === 'running'}>
+            <Suspense fallback={null}>
+              <EditDiff path={item.summary} blocks={item.edits} />
+            </Suspense>
+          </ToolContentScroller>
+        )}
+        {hasFileChanges && item.fileChanges && (
+          <ToolContentScroller follow={item.state === 'running'}>
+            {item.fileChanges.map((change, index) => (
+              <div
+                key={`${change.type}:${diffCacheKey(change.path, change.oldText, change.newText)}`}
+              >
                 <div
-                  key={`${change.type}:${diffCacheKey(change.path, change.oldText, change.newText)}`}
+                  className={cn(
+                    'flex items-center gap-2 border-border/60 px-3 py-1 font-mono text-[10px] text-muted-foreground',
+                    (index > 0 || hasDiff) && 'border-t'
+                  )}
                 >
-                  <div
-                    className={cn(
-                      'flex items-center gap-2 border-border/60 px-3 py-1 font-mono text-[10px] text-muted-foreground',
-                      (index > 0 || hasDiff) && 'border-t'
-                    )}
-                  >
-                    <span className="uppercase">{change.type}</span>
-                    <span className="min-w-0 flex-1 truncate" title={change.path}>
-                      {change.path}
-                    </span>
-                    {change.truncated && <span>{t('Truncated preview')}</span>}
-                  </div>
-                  <Suspense fallback={null}>
-                    <EditDiff path={change.path} blocks={[change]} snapshot={change} />
-                  </Suspense>
+                  <span className="uppercase">{change.type}</span>
+                  <span className="min-w-0 flex-1 truncate" title={change.path}>
+                    {change.path}
+                  </span>
+                  {change.truncated && <span>{t('Truncated preview')}</span>}
                 </div>
-              ))}
-            </ToolContentScroller>
-          )}
-          {shouldShowToolOutputAfterFileChanges(item) && (
-            <ToolContentScroller follow={false} className="border-t border-border/60">
-              <pre className="px-3 py-2 font-mono text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap">
-                {stripAnsi(item.output ?? '')}
-              </pre>
-            </ToolContentScroller>
-          )}
-          {hasWrite && item.writeContent && (
-            <ToolContentScroller
-              follow={item.state === 'running'}
-              className={cn((hasDiff || hasFileChanges) && 'border-t border-border/60')}
-            >
-              <Suspense fallback={null}>
-                <ReadFileView path={item.summary} contents={item.writeContent} />
-              </Suspense>
-            </ToolContentScroller>
-          )}
-          {!hasDiff && !hasWrite && !hasFileChanges && (hasBody || showsImage) && (
-            <ToolContentScroller follow={item.state === 'running'}>
-              {showsViewedImage && item.name !== 'image_view' && (
-                <div data-ui-slot="tool-media-frame" className="px-3 py-2">
-                  <ToolImagePreview image={item.image} alt={item.summary} />
-                </div>
-              )}
-              {isSandboxTool(item.name) ? (
-                <SandboxOutput source={item.source} output={item.output} view={sandbox} />
-              ) : item.name === 'bash' || item.name === 'powershell' ? (
-                <TerminalOutput
-                  command={item.summary}
-                  output={item.output ?? ''}
-                  failure={item.shellFailure}
-                />
-              ) : item.name === 'read' && hasImage && item.imagePath ? (
-                <ReadImagePreview
-                  key={item.imagePath}
-                  path={item.imagePath}
-                  fallback={
-                    <Suspense fallback={null}>
-                      <ReadFileView path={item.summary} contents={item.output ?? ''} />
-                    </Suspense>
-                  }
-                />
-              ) : item.name === 'image_view' && item.state === 'ok' ? (
-                <ImageViewResult
-                  image={item.image}
-                  output={item.output}
-                  fallbackPath={item.summary}
-                />
-              ) : item.name === 'read' ? (
                 <Suspense fallback={null}>
-                  <ReadFileView path={item.summary} contents={item.output ?? ''} />
+                  <EditDiff path={change.path} blocks={[change]} snapshot={change} />
                 </Suspense>
-              ) : item.name === 'subagent' &&
-                item.state !== 'error' &&
-                !sentMessage &&
-                !subagentReceipt ? (
-                <div className="px-3 py-2 text-sm">
-                  <Markdown text={item.output ?? ''} />
-                </div>
-              ) : memoryHits ? (
-                <MemorySearchResults hits={memoryHits} />
-              ) : memoryRead ? (
-                <MemoryReadResult view={memoryRead} />
-              ) : memoryWrite ? (
-                <MemoryWriteResult view={memoryWrite} />
-              ) : sessionHits ? (
-                <SessionSearchResults hits={sessionHits} />
-              ) : memoryCapture ? (
-                <MemoryCaptureResult view={memoryCapture} />
-              ) : (
-                <>
-                  {item.ask && <AskUserResult ask={item.ask} waiting={item.state === 'running'} />}
-                  {sentMessage && (
-                    <div className="px-3 py-2 text-sm">
-                      <Markdown text={sentMessage} />
-                    </div>
-                  )}
-                  {subagentReceipt ? (
-                    <SubagentResult view={subagentReceipt} titles={item.subagentTitles} />
-                  ) : item.output && searchWebKind ? (
-                    <SearchWebOutput
-                      kind={searchWebKind}
-                      output={item.output}
-                      summary={item.summary}
-                    />
-                  ) : (
-                    item.output && (
-                      <pre className="px-3 py-2 font-mono text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap">
-                        {stripAnsi(item.output)}
-                      </pre>
-                    )
-                  )}
-                </>
-              )}
-              <RtkToolStatsBar value={item.rtk} />
-              <ApprovalReviewBar value={item.approvalReview} />
-            </ToolContentScroller>
-          )}
-        </div>
-      )}
+              </div>
+            ))}
+          </ToolContentScroller>
+        )}
+        {shouldShowToolOutputAfterFileChanges(item) && (
+          <ToolContentScroller follow={false} className="border-t border-border/60">
+            <pre className="px-3 py-2 font-mono text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap">
+              {stripAnsi(item.output ?? '')}
+            </pre>
+          </ToolContentScroller>
+        )}
+        {hasWrite && item.writeContent && (
+          <ToolContentScroller
+            follow={item.state === 'running'}
+            className={cn((hasDiff || hasFileChanges) && 'border-t border-border/60')}
+          >
+            <Suspense fallback={null}>
+              <ReadFileView path={item.summary} contents={item.writeContent} />
+            </Suspense>
+          </ToolContentScroller>
+        )}
+        {!hasDiff && !hasWrite && !hasFileChanges && (hasBody || showsImage) && (
+          <ToolContentScroller follow={item.state === 'running'}>
+            {showsViewedImage && item.name !== 'image_view' && (
+              <div data-ui-slot="tool-media-frame" className="px-3 py-2">
+                <ToolImagePreview image={item.image} alt={item.summary} />
+              </div>
+            )}
+            {isSandboxTool(item.name) ? (
+              <SandboxOutput source={item.source} output={item.output} view={sandbox} />
+            ) : item.name === 'bash' || item.name === 'powershell' ? (
+              <TerminalOutput
+                command={item.summary}
+                output={item.output ?? ''}
+                failure={item.shellFailure}
+              />
+            ) : item.name === 'read' && hasImage && item.imagePath ? (
+              <ReadImagePreview
+                key={item.imagePath}
+                path={item.imagePath}
+                fallback={
+                  <Suspense fallback={null}>
+                    <ReadFileView path={item.summary} contents={item.output ?? ''} />
+                  </Suspense>
+                }
+              />
+            ) : item.name === 'image_view' && item.state === 'ok' ? (
+              <ImageViewResult
+                image={item.image}
+                output={item.output}
+                fallbackPath={item.summary}
+              />
+            ) : item.name === 'read' ? (
+              <Suspense fallback={null}>
+                <ReadFileView path={item.summary} contents={item.output ?? ''} />
+              </Suspense>
+            ) : item.name === 'subagent' &&
+              item.state !== 'error' &&
+              !sentMessage &&
+              !subagentReceipt ? (
+              <div className="px-3 py-2 text-sm">
+                <Markdown text={item.output ?? ''} />
+              </div>
+            ) : memoryHits ? (
+              <MemorySearchResults hits={memoryHits} />
+            ) : memoryRead ? (
+              <MemoryReadResult view={memoryRead} />
+            ) : memoryWrite ? (
+              <MemoryWriteResult view={memoryWrite} />
+            ) : sessionHits ? (
+              <SessionSearchResults hits={sessionHits} />
+            ) : memoryCapture ? (
+              <MemoryCaptureResult view={memoryCapture} />
+            ) : (
+              <>
+                {item.ask && <AskUserResult ask={item.ask} waiting={item.state === 'running'} />}
+                {sentMessage && (
+                  <div className="px-3 py-2 text-sm">
+                    <Markdown text={sentMessage} />
+                  </div>
+                )}
+                {subagentReceipt ? (
+                  <SubagentResult view={subagentReceipt} titles={item.subagentTitles} />
+                ) : item.output && searchWebKind ? (
+                  <SearchWebOutput
+                    kind={searchWebKind}
+                    output={item.output}
+                    summary={item.summary}
+                  />
+                ) : (
+                  item.output && (
+                    <pre className="px-3 py-2 font-mono text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap">
+                      {stripAnsi(item.output)}
+                    </pre>
+                  )
+                )}
+              </>
+            )}
+            <RtkToolStatsBar value={item.rtk} />
+            <ApprovalReviewBar value={item.approvalReview} />
+          </ToolContentScroller>
+        )}
+      </EnsoDisclosure>
     </div>
   );
 }

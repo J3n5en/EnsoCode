@@ -217,29 +217,28 @@ export function ToolCallCards({
           <ImageViewPlaceholder {...imageViewCardPlaceholderInfo(single)} onExpand={toggleOpen} />
         </div>
       ) : null}
-      <EnsoDisclosure open={open}>
-        {open &&
-          (present.grouped ? (
-            present.cards.map((card, index) => (
-              <NestedCard
-                // biome-ignore lint/suspicious/noArrayIndexKey: 卡片顺序随这一次调用快照整体替换
-                key={`${card.title}-${index}`}
-                card={card}
-                known={knownSessions}
-                onOpen={openSessionFromSecretary}
-                framed={framed}
-                conversationId={conversationId}
-                rowId={`${rowId}#${index}`}
-              />
-            ))
-          ) : single ? (
-            <CardDetails
-              card={single}
+      <EnsoDisclosure open={open} immediateUnmount={Boolean(single && isViewedImage(single))}>
+        {present.grouped ? (
+          present.cards.map((card, index) => (
+            <NestedCard
+              // biome-ignore lint/suspicious/noArrayIndexKey: 卡片顺序随这一次调用快照整体替换
+              key={`${card.title}-${index}`}
+              card={card}
               known={knownSessions}
               onOpen={openSessionFromSecretary}
               framed={framed}
+              conversationId={conversationId}
+              rowId={`${rowId}#${index}`}
             />
-          ) : null)}
+          ))
+        ) : single ? (
+          <CardDetails
+            card={single}
+            known={knownSessions}
+            onOpen={openSessionFromSecretary}
+            framed={framed}
+          />
+        ) : null}
       </EnsoDisclosure>
     </div>
   );
@@ -303,10 +302,8 @@ function NestedCard({
           />
         </button>
       </ImageViewBulkMenu>
-      <EnsoDisclosure open={open}>
-        {open ? (
-          <CardDetails card={card} known={known} onOpen={onOpen} framed={framed} nested />
-        ) : null}
+      <EnsoDisclosure open={open} immediateUnmount={isViewedImage(card)}>
+        <CardDetails card={card} known={known} onOpen={onOpen} framed={framed} nested />
       </EnsoDisclosure>
       {!open && isViewedImage(card) ? (
         <div className="mt-1 mb-1.5">
