@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { InlineExtension } from '@earendil-works/pi-coding-agent';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
+import type { TodoItem } from '@shared/types/agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTodoTool } from './todo';
 import {
@@ -99,6 +100,33 @@ describe('working state normalization & rendering', () => {
     const rendered = renderWorkingState(state);
     expect(rendered.length).toBeLessThan(1200);
     expect(rendered).not.toContain('\u0007');
+  });
+
+  it('truncates on code point boundaries without breaking surrogate pairs', () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const state = normalizeWorkingState({
+      goal: `${'a'.repeat(158)}😀tail`,
+      note: `${'b'.repeat(238)}😀tail`,
+      todos: [
+        { content: `${'c'.repeat(98)}😀tail`, status: 'pending' },
+        { content: `${'d'.repeat(97)}😀tail`, status: 'pending' },
+      ],
+    });
+    expect(state.goal).toBe(`${'a'.repeat(158)}…`);
+    expect(state.note).toBe(`${'b'.repeat(238)}…`);
+    expect(state.todos[0]?.content).toBe(`${'c'.repeat(98)}…`);
+    expect(state.todos[1]?.content).toBe(`${'d'.repeat(97)}😀…`);
+
+    const exact = normalizeWorkingState({ goal: `${'e'.repeat(157)}😀tail` });
+    expect(exact.goal).toBe(`${'e'.repeat(157)}😀…`);
+    for (const text of [
+      state.goal,
+      state.note,
+      ...state.todos.map((todo) => todo.content),
+      exact.goal,
+    ]) {
+      expect(text).not.toMatch(loneSurrogate);
+    }
   });
 
   it('renders empty state as empty string and escapes tag-breaking model text', () => {
@@ -347,5 +375,52 @@ describe('working state session persistence, resume and fork', () => {
     const store = new WorkingStateStore();
     store.hydrate(manager.getBranch());
     expect(store.getState()).toMatchObject({ goal: '', note: '', todos: openTodos });
+  });
+
+  it('resume 恢复完整清单：sidecar 镜像超预算时仍保留最后一条 todo toolResult 的原清单', async () => {
+    const root = workspace();
+    const cwd = path.join(root, 'workspace');
+    const sessionDir = path.join(root, 'sessions');
+    const manager = SessionManager.create(cwd, sessionDir);
+    const store = new WorkingStateStore();
+    store.setPersistHandler((state) => manager.appendCustomEntry(WORKING_STATE_ENTRY, state));
+    const tool = createTodoTool(undefined, store);
+    const longTodos: TodoItem[] = Array.from({ length: 6 }, (_, i) => ({
+      content: `${i}-${'x'.repeat(98)}`,
+      status: i === 0 ? 'in_progress' : 'pending',
+    }));
+    await tool.execute(
+      'call-1',
+      { todos: longTodos, goal: 'g'.repeat(200), note: 'n'.repeat(300) },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(store.getState().todos.length).toBe(4);
+    manager.appendMessage({
+      role: 'toolResult',
+      toolName: 'todo',
+      toolCallId: 'call-1',
+      content: [{ type: 'text', text: 'ok' }],
+      details: { todos: longTodos },
+      isError: false,
+      timestamp: Date.now(),
+    } as never);
+    manager.appendMessage({ role: 'user', content: 'anchor', timestamp: Date.now() } as never);
+    const file = manager.getSessionFile();
+    expect(file).toBeTruthy();
+    const resumed = SessionManager.open(file!, sessionDir, cwd);
+    const resumedStore = new WorkingStateStore();
+    resumedStore.hydrate(resumed.getBranch());
+    expect(resumedStore.getState().todos.length).toBe(4);
+    const resumedTool = createTodoTool(undefined, resumedStore);
+    const result = await resumedTool.execute(
+      'call-2',
+      { note: 'after resume' },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(result.details).toEqual({ todos: longTodos });
   });
 });

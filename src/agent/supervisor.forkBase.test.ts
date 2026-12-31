@@ -292,6 +292,87 @@ describe('SessionSupervisor forkBase 虚拟模型', () => {
     await supervisor.shutdown();
   });
 
+  it('forkFrom 注入父会话 transcript 后重新 hydrate working state，只更新 note 不清空继承的清单', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = await spawnParentWithVirtualModel(events);
+    const parentSession = mocks.sessions[0] as unknown as ReturnType<typeof fakeSession>;
+    const todos = [
+      { content: 'keep step', status: 'in_progress' },
+      { content: 'later step', status: 'pending' },
+    ];
+    const wrapped = parentSession.agent.streamFunction as unknown as (
+      model: unknown,
+      context: { messages: unknown[] },
+      options?: { sessionId?: string }
+    ) => Promise<unknown>;
+    await wrapped(
+      parentSession.physicalModel,
+      {
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'do it' }] },
+          {
+            role: 'toolResult',
+            toolName: 'todo',
+            toolCallId: 't1',
+            content: [{ type: 'text', text: 'Todos (0/2 done)' }],
+            details: { todos },
+            isError: false,
+          },
+        ],
+      },
+      { sessionId: parentSession.sessionId }
+    ).catch(() => undefined);
+    await settle();
+    parentSession.emit({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'done' }],
+        stopReason: 'stop',
+        provider: 'settings-provider',
+        model: 'physical-model',
+      },
+    });
+    await settle();
+
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: btw,
+      cwd: '/workspace',
+      model: physicalSpawn,
+      rolePrompt: 'learn',
+      forkFrom: parent.sessionId,
+    } as never);
+    for (
+      let i = 0;
+      i < 40 && events.filter((event) => event.type === 'parent-ready').length < 2;
+      i++
+    ) {
+      await settle();
+    }
+    await settle();
+
+    const btwCall = mocks.createAgentSession.mock.calls.at(-1)?.[0] as
+      | {
+          customTools?: Array<{
+            name: string;
+            execute: (...args: unknown[]) => Promise<{ details?: unknown }>;
+          }>;
+        }
+      | undefined;
+    const todoTool = btwCall?.customTools?.find((tool) => tool.name === 'todo');
+    expect(todoTool).toBeTruthy();
+    const result = await todoTool!.execute(
+      'c1',
+      { note: 'btw note' },
+      undefined,
+      undefined,
+      undefined
+    );
+    expect(result.details).toEqual({ todos });
+    await supervisor.shutdown();
+  });
+
   it('父会话换成另一个模型后，forkFrom 仍然静默降级', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = await spawnParentWithVirtualModel(events);

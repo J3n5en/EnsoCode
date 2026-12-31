@@ -139,4 +139,34 @@ describe('createTodoTool', () => {
     });
     expect(store.getState()).toMatchObject({ goal: 'keep me', note: 'keep note', todos: open });
   });
+
+  it('清单超出 sidecar 预算时，只更新 goal/note 仍保留完整清单供 UI 与提醒使用', async () => {
+    const store = new WorkingStateStore();
+    const updates: TodoItem[][] = [];
+    const tool = createTodoTool((todos) => updates.push(todos), store);
+    const longTodos: TodoItem[] = Array.from({ length: 6 }, (_, i) => ({
+      content: `${i}-${'x'.repeat(98)}`,
+      status: i === 0 ? 'in_progress' : 'pending',
+    }));
+    await tool.execute(
+      'call-1',
+      { todos: longTodos, goal: 'g'.repeat(200), note: 'n'.repeat(300) },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(store.getState().todos.length).toBe(4);
+
+    const result = await tool.execute(
+      'call-2',
+      { note: 'still same list' },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(result.details).toEqual({ todos: longTodos });
+    expect(updates.at(-1)).toEqual(longTodos);
+    expect(store.getState()).toMatchObject({ note: 'still same list' });
+    expect(store.getState().todos.length).toBe(4);
+  });
 });
