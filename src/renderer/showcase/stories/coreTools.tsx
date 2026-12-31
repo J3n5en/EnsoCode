@@ -630,8 +630,15 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
               key: 'memory-write',
               name: 'memory_write',
               summary: 'preferences/ui-detail-conventions.md',
-              memoryContent: '深浅色主题均使用语义变量，工具卡片统一圆角与边框层级。',
-              output: 'Saved preferences/ui-detail-conventions.md',
+              memoryContent:
+                '## 视觉约定\n- 深浅色主题均使用语义变量，不硬编码颜色。\n- 工具卡片统一使用 2B `EnsoCard` 轨道原语与折叠动画。',
+              output: JSON.stringify({
+                status: 'updated',
+                id: 'mem-ui-detail-conventions',
+                path: 'preferences/ui-detail-conventions.md',
+                title: 'UI 细节约定',
+                spaceId: 'project',
+              }),
               durationMs: 55,
             })}
           />
