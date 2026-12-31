@@ -30,7 +30,6 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { AppTransientDialogs } from '@/components/app/appTransientDialogs';
-import { BackgroundLayer } from '@/components/app/BackgroundLayer';
 import { ChatAreaFrame } from '@/components/app/ChatAreaFrame';
 import { HeaderSessionTabs } from '@/components/app/HeaderSessionTabs';
 import { MemoryMigrationBanner } from '@/components/app/MemoryMigrationBanner';
@@ -72,6 +71,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { addToast, ToastProvider } from '@/components/ui/toast';
+import { UiStyleHost } from '@/components/ui-styles/UiStyleHost';
 import { useYearInReviewBootstrap } from '@/components/yearInReview/SidebarYearInReviewNudge';
 import { useAutoArchiveScan } from '@/hooks/useAutoArchiveScan';
 import { useBackgroundImage } from '@/hooks/useBackgroundImage';
@@ -243,6 +243,7 @@ export default function App() {
   );
   const { t } = useI18n();
   const chatWide = useSettingsStore((s) => s.chatWide);
+  const glass = useSettingsStore((s) => s.uiStyle === 'liquid-glass');
   const activeConversationId = useSessionsStore((s) => s.activeId);
   const sideOpen = useSidePanelShown(activeConversationId);
   const rightProgress = useMotionValue(sideOpen ? 1 : 0);
@@ -698,6 +699,7 @@ export default function App() {
   const settingsCoversTitleBar = isMobile && !nativeWindow;
   // Bot 视图仍走整行 TitleBar；Code 视图在桌面端把 chrome 并进卡片顶栏
   const desktopShell = !isMobile && !botModeActive;
+  const glassPanes = desktopShell && glass;
   const handleSideResize = useCallback(
     (deltaX: number) => {
       const workspace = workspaceRef.current;
@@ -733,7 +735,9 @@ export default function App() {
   // 桌面外壳：右侧面板顶到窗口顶部，tab 条与顶栏同一行；Windows 原生按钮由面板 tab 条右端让位，
   // Linux 自绘按钮在顶栏里会被面板盖住，保持独立卡片；网页版没有窗口按钮，同 mac
   const titleRowPanel =
-    desktopShell && (chromeKind === 'mac' || chromeKind === 'windows' || chromeKind === 'web');
+    desktopShell &&
+    !glassPanes &&
+    (chromeKind === 'mac' || chromeKind === 'windows' || chromeKind === 'web');
   const sideInTitleRow = titleRowPanel && sideOpen && !isMobile && !botModeActive;
   const sideCoversMain = sidePanelCoversMain({
     open: sideOpen,
@@ -764,6 +768,7 @@ export default function App() {
   const sideToggle = (
     <button
       type="button"
+      data-ui-slot="side-panel-toggle"
       className={cn(
         'flex items-center justify-center rounded-md transition-[background-color,color,scale,transform] duration-150 hover:bg-accent/50 active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100',
         isMobile ? 'h-9 w-9' : desktopShell ? TOOLBAR_BUTTON : 'h-7 w-7',
@@ -779,6 +784,7 @@ export default function App() {
   const chatWideToggle = (
     <button
       type="button"
+      data-ui-slot="chat-wide-toggle"
       className={cn(
         'flex h-7 w-7 items-center justify-center rounded-md transition-[background-color,color,scale,transform] duration-150 hover:bg-accent/50 active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100',
         chatWide ? 'text-foreground' : 'text-muted-foreground',
@@ -846,7 +852,7 @@ export default function App() {
       {/* 全局 toast 出口（addToast 依赖；不挂则静默失效） */}
       <ToastProvider />
       <PluginNotices />
-      <BackgroundLayer />
+      <UiStyleHost />
       <ProjectDropOverlay />
       <OauthCredentialBootstrap />
       {!isMobile ? (
@@ -882,6 +888,7 @@ export default function App() {
                     className={TOOLBAR_BUTTON}
                     onClick={() => setSearchOpen(true)}
                     title={t('Search anything')}
+                    aria-label={t('Search anything')}
                   >
                     <Search className="h-4 w-4" />
                   </button>
@@ -959,6 +966,7 @@ export default function App() {
         <div
           ref={workbenchRef}
           data-enso="workbench"
+          data-glass-panes={glassPanes || undefined}
           inert={workbenchHidden || screenCovers}
           className={cn(
             'flex min-h-0 min-w-0 flex-1',
@@ -1013,7 +1021,14 @@ export default function App() {
                   </motion.div>
                 </>
               ) : (
-                <div ref={workbenchSidebarRef} className="flex min-h-0 shrink-0">
+                <div
+                  ref={workbenchSidebarRef}
+                  className={cn(
+                    'flex min-h-0 shrink-0',
+                    glassPanes && 'pl-[8px] pb-[8px]',
+                    glassPanes && collapsed && 'pr-[8px]'
+                  )}
+                >
                   <Sidebar
                     width={collapsed ? undefined : width}
                     resizing={sidebarResizing}
@@ -1024,7 +1039,8 @@ export default function App() {
                   />
                   {!collapsed && (
                     <ResizeHandle
-                      edge={desktopShell}
+                      edge={desktopShell && !glassPanes}
+                      gap={glassPanes}
                       onResize={handleResize}
                       onResizingChange={setSidebarResizing}
                       onReset={resetSidebarWidth}
@@ -1039,7 +1055,10 @@ export default function App() {
                   // mac 右侧面板要向上伸进顶栏行：只裁横向
                   titleRowPanel ? 'overflow-x-clip' : 'overflow-hidden',
                   // 卡片 1px 描边画在盒外，左/上各让出 1px 才不被裁掉；overflow-clip-margin 对单轴 clip 和 hidden 都不生效
-                  desktopShell && '-mt-px -ml-px pt-px pr-[8px] pb-[8px] pl-px'
+                  desktopShell &&
+                    (glassPanes
+                      ? 'pr-[8px] pb-[8px]'
+                      : '-mt-px -ml-px pt-px pr-[8px] pb-[8px] pl-px')
                 )}
               >
                 <div

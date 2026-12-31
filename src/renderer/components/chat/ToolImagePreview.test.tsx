@@ -9,7 +9,7 @@ import { TimelineRow } from './TimelineRow';
 import { ImageViewResult, ToolImagePreview } from './ToolImagePreview';
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: 'en' }) }));
-const settings = vi.hoisted(() => ({ autoExpandImageViews: true }));
+const settings = vi.hoisted(() => ({ autoExpandImageViews: true, uiStyle: 'default' }));
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: (select: (state: object) => unknown) =>
     select({
@@ -17,6 +17,7 @@ vi.mock('@/stores/settings', () => ({
       compactReadOnlyTools: false,
       expandLiveEdits: true,
       autoExpandImageViews: settings.autoExpandImageViews,
+      uiStyle: settings.uiStyle,
     }),
 }));
 vi.mock('@/stores/sessions', () => ({
@@ -40,9 +41,37 @@ const output = JSON.stringify({
 
 afterEach(() => {
   settings.autoExpandImageViews = true;
+  settings.uiStyle = 'default';
 });
 
 describe('image_view 详情', () => {
+  it('液态玻璃将尺寸、大小、放大入口放在同一张可点击缩略图内', () => {
+    settings.uiStyle = 'liquid-glass';
+    const html = renderToStaticMarkup(createElement(ImageViewResult, { image, output }));
+    const { document } = parseHTML(html);
+    const caption = document.querySelector('[data-ui-slot="tool-media-zoom"]');
+    expect(caption?.textContent).toContain('1280 × 720 · 2 KB');
+    expect(caption?.textContent).toContain('Zoom in');
+    expect(caption?.closest('button')?.querySelector('img')?.getAttribute('alt')).toBe(
+      '/tmp/shot.png'
+    );
+    expect(html).not.toContain('local-image:');
+  });
+
+  it('玻璃预览保留导入图片的备用文件名，不伪造缺失的尺寸或文件大小', () => {
+    settings.uiStyle = 'liquid-glass';
+    const html = renderToStaticMarkup(
+      createElement(ImageViewResult, {
+        image,
+        output: null,
+        fallbackPath: 'docs/readme/chat.png',
+      })
+    );
+    expect(html).toContain('alt="docs/readme/chat.png"');
+    expect(html).toContain('Zoom in');
+    expect(html).not.toContain(' × ');
+  });
+
   it('用结果里的图片字节出缩略图，下方列路径、像素尺寸和大小', () => {
     const html = renderToStaticMarkup(createElement(ImageViewResult, { image, output }));
     expect(html).toContain(`src="data:image/png;base64,${image.data}"`);

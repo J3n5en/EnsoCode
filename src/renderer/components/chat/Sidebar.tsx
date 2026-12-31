@@ -2703,6 +2703,7 @@ export function Sidebar({
         <SidebarYearInReviewCard />
 
         <div
+          data-ui-slot="sidebar-footer"
           className={cn(
             'flex shrink-0 items-center gap-0.5 p-1.5',
             // 多一颗按钮后最窄侧栏放不下：电脑名先截断、再收成图标；字号大时仍不够，整排按钮才收窄

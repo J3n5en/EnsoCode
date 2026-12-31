@@ -57,6 +57,7 @@ export function CoworkerTabs({
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
         <RenameableTab
           id={parentId}
+          active={displayedId === parentId}
           label={parentTitle || t('New conversation')}
           className={tabClass(displayedId === parentId)}
           leading={<MessageCircle className="h-3 w-3 shrink-0" />}
@@ -75,6 +76,7 @@ export function CoworkerTabs({
             <div key={coworker.id} className="group/tab relative shrink-0">
               <RenameableTab
                 id={coworker.id}
+                active={displayedId === coworker.id}
                 label={
                   coworker.title ||
                   coworker.child?.agentInstanceName ||
@@ -135,6 +137,7 @@ export function CoworkerTabs({
 
 function RenameableTab({
   id,
+  active,
   label,
   className,
   leading,
@@ -144,6 +147,7 @@ function RenameableTab({
   onSelect,
 }: {
   id: string;
+  active: boolean;
   label: string;
   className: string;
   leading?: React.ReactNode;
@@ -158,6 +162,8 @@ function RenameableTab({
   const tab = (
     <button
       type="button"
+      data-ui-slot="coworker-tab"
+      aria-pressed={active}
       className={className}
       onClick={() => {
         if (!renaming) onSelect();

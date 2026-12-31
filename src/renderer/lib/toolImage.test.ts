@@ -1,9 +1,30 @@
 import { REMOTE_LOCAL_IMAGE_PREFIX_KEY } from '@shared/localImage';
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseImageViewFacts, projectedImageSrc, toolImageOf, toolImageSrc } from './toolImage';
+import {
+  imageGenerationDiagnostic,
+  parseImageViewFacts,
+  projectedImageSrc,
+  toolImageOf,
+  toolImageSrc,
+} from './toolImage';
 
 const facts = { path: '/tmp/shot.png', size: 2048, width: 1280, height: 720 };
 const output = `${JSON.stringify({ ...facts, mimeType: 'image/png' })}\n<source_reference type="file" path="/tmp/shot.png" />`;
+
+describe('ImageGen 标题诊断', () => {
+  it('从结构化错误中提取第一条可读的诊断', () => {
+    expect(
+      imageGenerationDiagnostic('{"items":[],"diagnostics":[null,"  ","  No model ","retry"]}')
+    ).toBe('No model');
+  });
+
+  it.each([null, '', 'not JSON', '{"diagnostics":["', '{}', '{"diagnostics":"bad"}'])(
+    '无可用诊断时保留原来的输出摘要 %s',
+    (value) => {
+      expect(imageGenerationDiagnostic(value)).toBeNull();
+    }
+  );
+});
 
 describe('image_view 结果里的图片', () => {
   it('取第一个可显示的图片块，并保留原对象引用', () => {

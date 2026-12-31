@@ -1,8 +1,14 @@
-import { ChevronRight, Image as ImageIcon } from 'lucide-react';
+import { ChevronRight, Image as ImageIcon, ZoomIn } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { formatBytes } from '@/lib/toolCards/render';
-import { parseImageViewFacts, type ToolImage, toolImageSrc } from '@/lib/toolImage';
+import {
+  type ImageViewFacts,
+  parseImageViewFacts,
+  type ToolImage,
+  toolImageSrc,
+} from '@/lib/toolImage';
+import { useSettingsStore } from '@/stores/settings';
 import { ImageViewBulkMenu } from './ImageViewBulkMenu';
 import { ZoomableImage } from './ZoomableImage';
 
@@ -65,15 +71,58 @@ export function ImageViewPlaceholder({
 }
 
 /** 工具结果的缩略图：只在挂载（展开）时拼 data URL；没有图或加载失败显示文字，不出破图 */
-export function ToolImagePreview({ image, alt }: { image?: ToolImage; alt?: string }) {
+export function ToolImagePreview({
+  image,
+  alt,
+  glassFacts,
+}: {
+  image?: ToolImage;
+  alt?: string;
+  /** 历史 image_view 有时仅返回图片。null 时从已加载的图片读取尺寸。 */
+  glassFacts?: ImageViewFacts | null;
+}) {
   const { t } = useI18n();
   const src = useMemo(() => toolImageSrc(image), [image]);
   const [failed, setFailed] = useState(false);
+  const [dimensions, setDimensions] = useState('');
   if (!src || failed) {
     return (
       <p data-slot="tool-image-missing" className="text-xs text-muted-foreground">
         {t('Image unavailable')}
       </p>
+    );
+  }
+  if (glassFacts !== undefined) {
+    const reported =
+      glassFacts?.width && glassFacts.height ? `${glassFacts.width} × ${glassFacts.height}` : '';
+    const size = glassFacts?.size != null ? formatBytes(glassFacts.size) : '';
+    return (
+      <ZoomableImage src={src} title={t('Zoom in')} frameClassName="block w-full max-w-full">
+        <img
+          src={src}
+          alt={alt ?? ''}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailed(true)}
+          onLoad={
+            !reported
+              ? (event) => {
+                  const { naturalWidth, naturalHeight } = event.currentTarget;
+                  setDimensions(`${naturalWidth} × ${naturalHeight}`);
+                }
+              : undefined
+          }
+        />
+        <span data-ui-slot="tool-media-zoom">
+          <span title={glassFacts?.path ?? undefined}>
+            {[reported || dimensions, size].filter(Boolean).join(' · ')}
+          </span>
+          <span className="ml-auto inline-flex items-center gap-1">
+            {t('Zoom in')}
+            <ZoomIn aria-hidden="true" className="size-3.5" />
+          </span>
+        </span>
+      </ZoomableImage>
     );
   }
   return (
@@ -89,8 +138,17 @@ export function ToolImagePreview({ image, alt }: { image?: ToolImage; alt?: stri
 }
 
 /** 普通会话 image_view 展开后的详情：缩略图 + 路径、像素尺寸、大小 */
-export function ImageViewResult({ image, output }: { image?: ToolImage; output: string | null }) {
+export function ImageViewResult({
+  image,
+  output,
+  fallbackPath,
+}: {
+  image?: ToolImage;
+  output: string | null;
+  fallbackPath?: string;
+}) {
   const { t } = useI18n();
+  const glass = useSettingsStore((s) => s.uiStyle === 'liquid-glass');
   const facts = useMemo(() => parseImageViewFacts(output), [output]);
   const rows: [string, string][] = [];
   if (facts?.path) rows.push([t('Path'), facts.path]);
@@ -99,10 +157,14 @@ export function ImageViewResult({ image, output }: { image?: ToolImage; output: 
   if (facts?.size !== null && facts?.size !== undefined)
     rows.push([t('File size'), formatBytes(facts.size)]);
   return (
-    <div data-slot="image-view" className="space-y-2 px-3 py-2">
-      <ToolImagePreview image={image} alt={facts?.path ?? ''} />
+    <div data-slot="image-view" data-ui-slot="tool-media-frame" className="space-y-2 px-3 py-2">
+      <ToolImagePreview
+        image={image}
+        alt={facts?.path ?? fallbackPath ?? ''}
+        glassFacts={glass ? facts : undefined}
+      />
       {rows.length > 0 ? (
-        <dl className="space-y-0.5 text-xs">
+        <dl data-ui-slot="tool-media-meta" className="space-y-0.5 text-xs">
           {rows.map(([label, value]) => (
             <div key={label} className="flex min-w-0 gap-2">
               <dt className="shrink-0 text-muted-foreground">{label}</dt>

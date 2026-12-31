@@ -1,0 +1,2459 @@
+/*
+ * EnsoCode UI Style: Liquid Glass
+ *
+ * Strictly scoped under `:root[data-ui-style="liquid-glass"]` (plus `.dark` /
+ * `:not(.dark)` mode overrides) so Classic and Ensō Sumi Ink remain untouched.
+ *
+ * Material hierarchy & performance budget:
+ * - Depth 0: Ambient dusk / clear-glass wallpaper + anti-banding fractal grain.
+ * - Depth 1: Three glass panes share a backdrop. User media is never blurred twice.
+ * - Depth 2: Nested cards & pills (tasks, approval, tool rows, user bubble,
+ *            settings groups, welcome suggestions) — translucent tint only, NO blur.
+ * - Depth 3: Floating overlays (dialogs, command palette, menus, popovers, select,
+ *            tooltips, toasts) — `backdrop-filter: blur(40px) saturate(190%)`.
+ *
+ * Accent contrast contract:
+ * - `#0A84FF` (`--brand`) is strictly non-text accent (toggles, progress bars,
+ *   focus rings, send icon button, active tab underline, status dots).
+ * - `#0A72E6` (`--primary`) is used behind white text labels (4.6:1 WCAG AA).
+ *
+ */
+
+/* ==========================================================================
+   1. Color, Typography, Radius & Material Tokens
+   ========================================================================== */
+
+/* Light · "Clear glass" */
+:root[data-ui-style="liquid-glass"] {
+  --background: rgba(255, 255, 255, 0.58);
+  --card: rgba(255, 255, 255, 0.55);
+  --popover: rgba(250, 250, 252, 0.8);
+  --sunken: rgba(120, 120, 140, 0.1);
+
+  --foreground: #1d1d1f;
+  --card-foreground: #1d1d1f;
+  --popover-foreground: #1d1d1f;
+  --muted-foreground: #48484a;
+  --subtle-foreground: #636366;
+
+  --border: rgba(0, 0, 0, 0.08);
+  --input: rgba(0, 0, 0, 0.14);
+  --secondary: rgba(255, 255, 255, 0.7);
+  --secondary-foreground: #1d1d1f;
+  --muted: rgba(0, 0, 0, 0.05);
+  --accent: rgba(0, 0, 0, 0.06);
+  --accent-foreground: #1d1d1f;
+
+  --brand: #0a84ff;
+  --brand-foreground: #ffffff;
+  --primary: #0a72e6;
+  --primary-foreground: #ffffff;
+  --ring: rgba(10, 132, 255, 0.7);
+
+  --destructive: #d70015;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #c4281c;
+  --success: #34c759;
+  --success-foreground: #1a7f37;
+  --warning: #ff9500;
+  --warning-foreground: #9a5b00;
+  --info: #0a84ff;
+  --info-foreground: #ffffff;
+
+  --ui-border-opacity: 1;
+  --radius: 0.875rem;
+  --settings-group-radius: 14px;
+  --settings-divider-inset: 1rem;
+
+  --font-family-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
+    "Segoe UI", "Inter", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui,
+    sans-serif;
+  --lg-font-display: "SF Pro Display", -apple-system, BlinkMacSystemFont,
+    "Segoe UI Variable Display", "Segoe UI", "Inter", "PingFang SC", "Microsoft YaHei UI",
+    system-ui, sans-serif;
+  --font-family-mono: "SF Mono", ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas,
+    "Microsoft YaHei UI", monospace;
+
+  /* Liquid Glass internal tokens (Light · Clear glass) */
+  --lg-link: #0066cc;
+  --lg-danger-tint: rgba(255, 59, 48, 0.12);
+  --lg-danger-tint-hover: rgba(255, 59, 48, 0.2);
+  --lg-danger-border: rgba(255, 59, 48, 0.28);
+  --lg-success-text: #1a7f37;
+  --lg-warning-text: #9a5b00;
+  --lg-status-fail-dot: #ff3b30;
+
+  --lg-r-float: 22px;
+  --lg-r-card: 14px;
+  --lg-r-row: 10px;
+  --lg-r-pill: 999px;
+
+  --lg-rim-hot: rgba(255, 255, 255, 0.95);
+  --lg-rim-mid: rgba(255, 255, 255, 0.28);
+  --lg-rim-warm: rgba(255, 170, 130, 0.3);
+
+  --lg-slab1-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.55) 0%,
+    rgba(255, 255, 255, 0.1) 40%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  --lg-slab1-filter: blur(30px) saturate(180%);
+  --lg-slab1-border: rgba(255, 255, 255, 0.7);
+  --lg-slab1-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 1px 2px rgba(30, 20, 60, 0.06),
+    0 18px 50px -14px rgba(60, 40, 90, 0.22);
+
+  --lg-slab2-border: rgba(255, 255, 255, 0.65);
+  --lg-slab2-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(30, 20, 60, 0.06);
+
+  --lg-slab3-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.58) 0%,
+    rgba(255, 255, 255, 0) 45%
+  );
+  --lg-slab3-filter: blur(40px) saturate(190%);
+  --lg-tooltip-filter: blur(24px) saturate(180%);
+  --lg-overlay-filter: blur(6px);
+  --lg-slab3-border: rgba(255, 255, 255, 0.8);
+  --lg-slab3-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 0 0 0.5px rgba(0, 0, 0, 0.1),
+    0 24px 64px -16px rgba(60, 40, 90, 0.28),
+    0 8px 20px -8px rgba(60, 40, 90, 0.14);
+
+  --lg-base: #ffffff;
+  --lg-composer-bg: rgba(255, 255, 255, 0.58);
+  --lg-composer-filter: blur(20px) saturate(160%);
+  --lg-sidebar-bg: rgba(255, 255, 255, 0.44);
+  --lg-pane-bg: rgb(249 250 255 / 39%);
+  --lg-pane-edge: rgb(255 255 255 / 70%);
+  --lg-pane-sheen: linear-gradient(166deg, #ffffff5e, #ffffff14 55%, transparent);
+  --lg-pane-shadow: inset 0 0 0 1px var(--lg-pane-edge), inset 0 1px 0 var(--lg-rim-hot), inset 0 -1px 0 #44336314;
+  --lg-titlebar-bg: transparent;
+  --lg-titlebar-sheen: linear-gradient(180deg, #ffffff85, #ffffff45);
+  --lg-titlebar-rim: rgba(255, 255, 255, 0.92);
+  --lg-overlay-bg: rgba(240, 236, 248, 0.4);
+  --lg-user-bubble-bg: rgba(10, 132, 255, 0.1);
+  --lg-user-bubble-border: rgba(10, 132, 255, 0.18);
+  --lg-row-active-bg: rgba(255, 255, 255, 0.72);
+  --lg-row-active-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 1px 2px rgba(30, 20, 60, 0.08);
+  --lg-selection-bg: rgba(10, 132, 255, 0.12);
+  --lg-selection-border: rgba(10, 132, 255, 0.24);
+  --lg-tab-active-bg: rgba(255, 255, 255, 0.75);
+  --lg-tab-idle-bg: rgba(255, 255, 255, 0.28);
+
+  /* Timeline, tool cards & dock tokens (Light) */
+  --lg-trace-hover-bg: rgba(0, 0, 0, 0.04);
+  --lg-trace-hover-shadow: inset 0 1px 0 #ffffff;
+  --lg-dot-halo: rgba(0, 0, 0, 0.05);
+  --lg-thinking-rail: rgba(0, 0, 0, 0.1);
+  --lg-card-divider: rgba(0, 0, 0, 0.06);
+  --lg-tool-card-bg: rgba(255, 255, 255, 0.55);
+  --lg-tool-card-border: rgba(255, 255, 255, 0.7);
+  --lg-tool-card-shadow:
+    inset 0 1px 0 #ffffff,
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 10px 28px -16px rgba(60, 40, 90, 0.22);
+  --lg-cmd-plate: rgba(120, 120, 140, 0.08);
+  --lg-media-img-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --lg-tray-bg: rgba(255, 255, 255, 0.5);
+  --lg-tray-border: rgba(255, 255, 255, 0.7);
+  --lg-tray-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --lg-trace-shadow: none;
+
+  --lg-diff-del: rgba(255, 59, 48, 0.14);
+  --lg-diff-del-word: rgba(255, 59, 48, 0.28);
+  --lg-diff-add: rgba(52, 199, 89, 0.16);
+  --lg-diff-add-word: rgba(52, 199, 89, 0.3);
+
+  --lg-toggle-off: rgba(120, 120, 128, 0.2);
+  --lg-seg-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+  --lg-seg-pill-bg: #ffffff;
+  --lg-seg-pill-shadow:
+    inset 0 1px 0 #ffffff,
+    0 1px 3px rgba(30, 20, 60, 0.1),
+    0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --lg-scrollbar-thumb: rgba(0, 0, 0, 0.18);
+  --lg-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);
+  --lg-win-frame: rgba(0, 0, 0, 0.1);
+  --lg-grain-opacity: 0.03;
+
+  --lg-wallpaper:
+    radial-gradient(110% 75% at 88% 108%, rgba(255, 178, 140, 0.6) 0%, rgba(255, 178, 140, 0) 58%),
+    radial-gradient(80% 60% at 10% -5%, rgba(150, 160, 240, 0.45) 0%, rgba(150, 160, 240, 0) 62%),
+    linear-gradient(180deg, #e6e4f4 0%, #e3daee 46%, #f1dcd2 100%);
+  --lg-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E");
+
+  --elevation-surface: var(--lg-slab1-shadow);
+  --elevation-float: var(--lg-slab3-shadow);
+}
+
+/* Dark · "Dusk" */
+:root.dark[data-ui-style="liquid-glass"] {
+  --background: rgba(18, 18, 28, 0.68);
+  --card: rgba(255, 255, 255, 0.07);
+  --popover: rgba(28, 28, 40, 0.78);
+  --sunken: rgba(6, 6, 14, 0.32);
+
+  --foreground: #f5f5f7;
+  --card-foreground: #f5f5f7;
+  --popover-foreground: #f5f5f7;
+  --muted-foreground: #e0e0ec;
+  --subtle-foreground: #c7c8da;
+
+  --border: rgba(255, 255, 255, 0.12);
+  --input: rgba(255, 255, 255, 0.16);
+  --secondary: rgba(255, 255, 255, 0.12);
+  --secondary-foreground: #f5f5f7;
+  --muted: rgba(255, 255, 255, 0.08);
+  --accent: rgba(255, 255, 255, 0.12);
+  --accent-foreground: #ffffff;
+
+  --brand: #0a84ff;
+  --brand-foreground: #ffffff;
+  --primary: #0a72e6;
+  --primary-foreground: #ffffff;
+  --ring: rgba(10, 132, 255, 0.85);
+
+  --destructive: #d92d20;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #ff8a80;
+  --success: #30d158;
+  --success-foreground: #5be07f;
+  --warning: #ff9f0a;
+  --warning-foreground: #ffb340;
+  --info: #64d2ff;
+  --info-foreground: #ffffff;
+
+  /* Liquid Glass internal tokens (Dark · Dusk) */
+  --lg-link: #5aabff;
+  --lg-danger-tint: rgba(255, 69, 58, 0.22);
+  --lg-danger-tint-hover: rgba(255, 69, 58, 0.32);
+  --lg-danger-border: rgba(255, 69, 58, 0.3);
+  --lg-success-text: #5be07f;
+  --lg-warning-text: #ffb340;
+  --lg-status-fail-dot: #ff453a;
+
+  --lg-rim-hot: rgba(255, 255, 255, 0.6);
+  --lg-rim-mid: rgba(255, 255, 255, 0.1);
+  --lg-rim-warm: rgba(255, 190, 150, 0.22);
+
+  --lg-slab1-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.02) 38%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  --lg-slab1-filter: blur(30px) saturate(180%) brightness(0.9);
+  --lg-slab1-border: rgba(255, 255, 255, 0.1);
+  --lg-slab1-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    0 1px 1px rgba(0, 0, 0, 0.2),
+    0 18px 50px -12px rgba(8, 6, 24, 0.6);
+
+  --lg-slab2-border: rgba(255, 255, 255, 0.1);
+  --lg-slab2-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 1px 2px rgba(0, 0, 0, 0.18);
+
+  --lg-slab3-sheen: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0) 45%
+  );
+  --lg-slab3-filter: blur(40px) saturate(190%);
+  --lg-slab3-border: rgba(255, 255, 255, 0.16);
+  --lg-slab3-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 0 0 0.5px rgba(0, 0, 0, 0.35),
+    0 24px 64px -16px rgba(6, 4, 20, 0.7),
+    0 8px 20px -8px rgba(6, 4, 20, 0.4);
+
+  --lg-base: #12121c;
+  --lg-composer-bg: rgba(255, 255, 255, 0.09);
+  --lg-sidebar-bg: rgba(221, 228, 255, 0.12);
+  --lg-pane-bg: rgb(14 17 36 / 26%);
+  --lg-pane-edge: rgb(255 255 255 / 15%);
+  --lg-pane-sheen: linear-gradient(180deg, #e1e6ff14, #e6eaff04 40%, #06061720 100%);
+  --lg-titlebar-sheen: linear-gradient(180deg, #ffffff06, transparent);
+  --lg-titlebar-rim: rgba(255, 255, 255, 0.24);
+  --lg-overlay-bg: rgba(10, 10, 22, 0.38);
+  --lg-user-bubble-bg: rgba(255, 255, 255, 0.12);
+  --lg-user-bubble-border: rgba(255, 255, 255, 0.14);
+  --lg-row-active-bg: rgba(255, 255, 255, 0.14);
+  --lg-row-active-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --lg-selection-bg: rgba(10, 132, 255, 0.22);
+  --lg-selection-border: rgba(10, 132, 255, 0.3);
+  --lg-tab-active-bg: rgba(255, 255, 255, 0.14);
+  --lg-tab-idle-bg: rgba(255, 255, 255, 0.05);
+
+  /* Timeline, tool cards & dock tokens (Dark) */
+  --lg-trace-hover-bg: rgba(255, 255, 255, 0.08);
+  --lg-trace-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --lg-dot-halo: rgba(255, 255, 255, 0.06);
+  --lg-thinking-rail: rgba(255, 255, 255, 0.14);
+  --lg-card-divider: rgba(255, 255, 255, 0.08);
+  --lg-tool-card-bg: rgba(44, 42, 66, 0.36);
+  --lg-tool-card-border: rgba(255, 255, 255, 0.17);
+  --lg-tool-card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 1px 2px rgba(0, 0, 0, 0.25),
+    0 10px 28px -14px rgba(0, 0, 0, 0.6);
+  --lg-cmd-plate: rgba(8, 8, 16, 0.55);
+  --lg-media-img-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 6px 18px -8px rgba(0, 0, 0, 0.6);
+  --lg-tray-bg: rgba(72, 68, 97, 0.5);
+  --lg-tray-border: rgba(255, 255, 255, 0.12);
+  --lg-tray-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --lg-trace-shadow: none;
+
+  --lg-diff-del: rgba(255, 69, 58, 0.3);
+  --lg-diff-del-word: rgba(255, 69, 58, 0.48);
+  --lg-diff-add: rgba(48, 209, 88, 0.26);
+  --lg-diff-add-word: rgba(48, 209, 88, 0.44);
+
+  --lg-toggle-off: rgba(120, 120, 128, 0.32);
+  --lg-seg-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  --lg-seg-pill-bg: rgba(255, 255, 255, 0.16);
+  --lg-seg-pill-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 1px 3px rgba(0, 0, 0, 0.3);
+  --lg-scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --lg-scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
+  --lg-win-frame: rgba(255, 255, 255, 0.18);
+  --lg-grain-opacity: 0.04;
+
+  /* 玻璃之间的留缝与顶栏共用一片低亮度的暮色背景。 */
+  --lg-wallpaper:
+    radial-gradient(ellipse 57% 68% at 8% 0%, #192859 0%, transparent 90%),
+    radial-gradient(ellipse 48% 62% at 86% 71%, #4b2c33 0%, transparent 86%),
+    radial-gradient(ellipse 50% 80% at 20% 74%, #182f41 0%, transparent 90%),
+    linear-gradient(180deg, #241c50, #281c38 40%, #161725 100%);
+}
+
+/* 有壁纸时沿用主题的画布色，避免低可见度的壁纸被暮色底色染色。 */
+:root[data-ui-style="liquid-glass"]:not(.bg-image-enabled) {
+  --canvas: #e6e4f4;
+}
+
+:root.dark[data-ui-style="liquid-glass"]:not(.bg-image-enabled) {
+  --canvas: #171a30;
+  --lg-composer-bg: rgb(16 20 38 / 65%);
+  --lg-composer-filter: blur(20px) saturate(125%);
+}
+
+/* Custom background image fidelity: user sliders are the sole source of blur & alpha */
+:root[data-ui-style="liquid-glass"].bg-image-enabled {
+  --lg-rim-warm: var(--lg-rim-mid);
+  --lg-pane-bg: rgb(255 255 255 / 18%);
+  --lg-pane-sheen: linear-gradient(158deg, #ffffff24, #ffffff07 56%, transparent);
+  --lg-slab1-filter: none;
+  --lg-composer-filter: none;
+  --lg-slab3-filter: none;
+  --lg-tooltip-filter: none;
+  --lg-overlay-filter: none;
+  --lg-card-veil: oklch(from #ffffff l c h / calc(var(--bg-code-alpha, 0.65) * 0.6));
+  --lg-code-veil: oklch(from #ffffff l c h / var(--bg-code-alpha, 0.65));
+  --lg-dock-veil: oklch(from #ffffff l c h / var(--bg-composer-alpha, 0.6));
+  --lg-tool-card-bg: var(--lg-card-veil);
+  --lg-tray-bg: var(--lg-dock-veil);
+  --lg-cmd-plate: var(--lg-code-veil);
+  --lg-trace-shadow:
+    0 0 1px rgba(255, 255, 255, 0.7),
+    0 1px 2px rgba(255, 255, 255, 0.55);
+}
+
+:root.dark[data-ui-style="liquid-glass"].bg-image-enabled {
+  --lg-pane-bg: rgb(255 255 255 / 4%);
+  --lg-pane-sheen: linear-gradient(162deg, #ffffff10, #ffffff03 45%, #0000000d);
+  --lg-sidebar-bg: rgba(255, 255, 255, 0.12);
+  --lg-titlebar-sheen: linear-gradient(180deg, #ffffff08, transparent);
+  --lg-card-veil: oklch(from #303030 l c h / var(--bg-code-alpha, 0.65));
+  --lg-code-veil: oklch(from var(--canvas) l c h / var(--bg-code-alpha, 0.65));
+  --lg-dock-veil: oklch(from #808080 l c h / var(--bg-composer-alpha, 0.6));
+  --lg-trace-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+/* Settings and workbench share the same single wallpaper layer. */
+:root[data-ui-style="liquid-glass"].bg-image-enabled [data-enso="settings-view"] {
+  background: var(--color-background);
+}
+
+/* Localized surfaces take alpha strictly from the user's composer / code / popover sliders */
+:root[data-ui-style="liquid-glass"].bg-image-enabled :is(
+  [data-slot="composer"][data-enso="composer"],
+  [data-slot="user-bubble"],
+  [data-enso="todo"][data-ui-slot="task-card"],
+  [data-enso="todo"][data-ui-slot="task-bar"],
+  [data-enso="approval"],
+  [data-slot="settings-group"],
+  [data-slot="settings-preview"],
+  [data-enso="sidebar"] [data-enso="year-in-review-card"]
+) {
+  background-image: none;
+  background-color: var(--lg-dock-veil);
+}
+
+:root[data-ui-style="liquid-glass"].bg-image-enabled :is(
+  [data-enso="code-block"],
+  diffs-container,
+  [data-ui-slot="diff-panel"]
+) {
+  background-color: var(--lg-code-veil);
+}
+
+:root[data-ui-style="liquid-glass"].bg-image-enabled :is(
+  [data-slot="dialog-popup"],
+  [data-slot="alert-dialog-popup"],
+  [data-slot="command-dialog-popup"],
+  [data-slot="menu-popup"],
+  [data-slot="menu-sub-content"],
+  [data-slot="context-menu-popup"],
+  [data-slot="context-menu-sub-popup"],
+  [data-slot="popover-popup"],
+  [data-slot="select-popup"] > span,
+  [data-slot="tooltip-popup"],
+  [data-slot="toast-popup"],
+  [data-slot="toast-viewport"] > [data-position],
+  [data-ui-slot="scroll-to-bottom"]
+) {
+  background-image: none;
+  background-color: var(--color-popover);
+}
+
+/* Legibility on raw wallpaper via subtle text-shadow; never inside cards, code, composer, or overlays */
+:root[data-ui-style="liquid-glass"].bg-image-enabled :is(
+  [data-enso="message-assistant"],
+  [data-enso="thinking"],
+  [data-enso="tool-row"],
+  [data-enso="sidebar"],
+  [data-enso="title-bar"]
+) {
+  text-shadow: var(--lg-trace-shadow);
+}
+
+:root[data-ui-style="liquid-glass"].bg-image-enabled :is(
+  [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"]),
+  [data-slot="user-bubble"],
+  [data-enso="code-block"],
+  [data-enso="todo"],
+  [data-enso="approval"],
+  [data-slot="composer"],
+  [data-slot="welcome-suggestion"],
+  [data-slot="settings-group"],
+  [data-slot="settings-preview"],
+  [data-slot="dialog-popup"],
+  [data-slot="alert-dialog-popup"],
+  [data-slot="command-dialog-popup"],
+  [data-slot="menu-popup"],
+  [data-slot="context-menu-popup"],
+  [data-slot="popover-popup"],
+  [data-slot="select-popup"],
+  [data-slot="tooltip-popup"],
+  [data-slot="toast-viewport"],
+  [data-ui-slot="scroll-to-bottom"],
+  [data-enso="image-view-placeholder"],
+  [data-enso="year-in-review-card"]
+) {
+  text-shadow: none;
+}
+
+/* Fallback when backdrop-filter is unsupported or user requests reduced transparency */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-ui-style="liquid-glass"] {
+    --background: rgba(250, 250, 253, 0.94);
+    --popover: rgba(252, 252, 254, 0.97);
+    --lg-composer-bg: rgba(250, 250, 253, 0.96);
+    --lg-titlebar-bg: rgba(250, 250, 253, 0.94);
+  }
+
+  :root.dark[data-ui-style="liquid-glass"] {
+    --background: rgba(24, 24, 36, 0.92);
+    --popover: rgba(32, 32, 46, 0.96);
+    --lg-composer-bg: rgba(28, 28, 42, 0.95);
+    --lg-titlebar-bg: rgba(24, 24, 36, 0.92);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-ui-style="liquid-glass"] {
+    --background: rgba(250, 250, 253, 0.94);
+    --popover: rgba(252, 252, 254, 0.97);
+    --lg-composer-bg: rgba(250, 250, 253, 0.96);
+    --lg-titlebar-bg: rgba(250, 250, 253, 0.94);
+    --lg-slab1-filter: none;
+    --lg-composer-filter: none;
+    --lg-slab3-filter: none;
+    --lg-tooltip-filter: none;
+    --lg-overlay-filter: none;
+  }
+
+  :root.dark[data-ui-style="liquid-glass"] {
+    --background: rgba(24, 24, 36, 0.92);
+    --popover: rgba(32, 32, 46, 0.96);
+    --lg-composer-bg: rgba(28, 28, 42, 0.95);
+    --lg-titlebar-bg: rgba(24, 24, 36, 0.92);
+    --lg-slab1-filter: none;
+    --lg-composer-filter: none;
+    --lg-slab3-filter: none;
+    --lg-tooltip-filter: none;
+    --lg-overlay-filter: none;
+  }
+}
+
+/* ==========================================================================
+   2. Ambient Backdrop, Shell & Global Primitives
+   ========================================================================== */
+
+:root[data-ui-style="liquid-glass"] body {
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="liquid-glass-backdrop"] {
+  background: var(--lg-wallpaper);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="liquid-glass-backdrop"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--lg-grain);
+  background-repeat: repeat;
+  opacity: var(--lg-grain-opacity);
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+
+/* 真实外形由 DWM 或主进程裁切，这里仅沿可见边缘画反光。 */
+:root[data-ui-style="liquid-glass"][data-glass-frame].enso-main-shell.enso-win:not(.enso-win-pending):not(.enso-win-flush) #root::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  border-radius: var(--lg-r-window);
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--lg-win-frame), inset 0 1px 0 var(--lg-titlebar-rim);
+}
+
+/* Glass scrollbars */
+:root[data-ui-style="liquid-glass"] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+:root[data-ui-style="liquid-glass"] ::-webkit-scrollbar-track,
+:root[data-ui-style="liquid-glass"] ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+:root[data-ui-style="liquid-glass"] [data-scrolling]::-webkit-scrollbar-thumb {
+  background-color: var(--lg-scrollbar-thumb);
+}
+
+:root[data-ui-style="liquid-glass"] ::-webkit-scrollbar-thumb:hover,
+:root[data-ui-style="liquid-glass"] ::-webkit-scrollbar-thumb:active {
+  background-color: var(--lg-scrollbar-thumb-hover);
+}
+
+/* Accessible keyboard focus rings on glass */
+:root[data-ui-style="liquid-glass"] :is(
+  button,
+  a[href],
+  [role="button"],
+  [role="tab"],
+  [role="switch"],
+  [role="radio"],
+  [role="checkbox"],
+  [data-enso="session-row"],
+  [data-slot="select-trigger"]
+):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+   3. Specular Rim (Signature 1px Rim on Inset Cards & Floating Overlays)
+   ========================================================================== */
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="composer"][data-enso="composer"],
+  [data-enso="settings-nav"],
+  [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"]),
+  [data-enso="todo"][data-ui-slot="task-card"],
+  [data-enso="todo"][data-ui-slot="task-bar"]:not(:last-child),
+  [data-enso="approval"],
+  [data-slot="settings-group"],
+  [data-slot="settings-preview"],
+  [data-slot="dialog-popup"],
+  [data-slot="alert-dialog-popup"],
+  [data-slot="command-dialog-popup"],
+  [data-slot="menu-popup"],
+  [data-slot="menu-sub-content"],
+  [data-slot="context-menu-popup"],
+  [data-slot="context-menu-sub-popup"],
+  [data-slot="popover-popup"],
+  [data-slot="select-popup"] > span,
+  [data-slot="tooltip-popup"],
+  [data-slot="toast-popup"],
+  [data-slot="toast-viewport"] > [data-position]
+)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    162deg,
+    var(--lg-rim-hot) 0%,
+    var(--lg-rim-mid) 26%,
+    rgba(255, 255, 255, 0) 52%,
+    var(--lg-rim-warm) 100%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  box-shadow: none;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* ==========================================================================
+   4. Title Bar & Header Session Tabs
+   ========================================================================== */
+
+:root[data-ui-style="liquid-glass"] [data-enso="canvas"] > [data-enso="title-bar"] {
+  color: var(--foreground);
+  background-color: var(--lg-titlebar-bg);
+  background-image: var(--lg-titlebar-sheen);
+  border-radius: 0;
+  border-bottom: 0;
+  box-shadow: inset 0 1px 0 var(--lg-titlebar-rim);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="title-bar"] :is(
+  [data-enso="sidebar-toggle"],
+  [data-enso="search-button"],
+  [data-enso="new-session"],
+  [data-ui-slot="side-panel-toggle"],
+  [data-ui-slot="chat-wide-toggle"]
+) {
+  border-radius: var(--lg-r-pill);
+  color: var(--muted-foreground);
+  transition:
+    background-color 150ms var(--ease-smooth-out),
+    box-shadow 150ms var(--ease-smooth-out),
+    color 150ms var(--ease-smooth-out),
+    transform 80ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="title-bar"] :is(
+  [data-enso="sidebar-toggle"],
+  [data-enso="search-button"],
+  [data-enso="new-session"],
+  [data-ui-slot="side-panel-toggle"],
+  [data-ui-slot="chat-wide-toggle"]
+):hover {
+  background: var(--accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: var(--foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="main"] [data-enso="title-bar"] button {
+  border-radius: var(--lg-r-pill);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="header-session-tabs"] > div:first-child:not(.drag-region) {
+  height: 100%;
+  padding-top: 5px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-session-tab] {
+  position: relative;
+  height: 38px;
+  border-radius: 9px 9px 0 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  transition:
+    background-color 150ms var(--ease-smooth-out),
+    border-color 150ms var(--ease-smooth-out),
+    color 150ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="coworker-tab"] {
+  border-radius: var(--lg-r-pill);
+  padding-inline: 10px;
+  max-width: 100%;
+}
+
+/* 窄聊天栏给新建协作者入口留位，长标题在胶囊内截断。 */
+:root[data-ui-style="liquid-glass"] [data-enso="session-tabs"] > div:first-child > [data-ui-slot="coworker-tab"] {
+  max-width: calc(100% - 2rem);
+}
+
+:root[data-ui-style="liquid-glass"] :is([data-session-tab], [data-ui-slot="coworker-tab"]):hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="coworker-tab"][aria-pressed="true"] {
+  background: var(--lg-tab-active-bg);
+  color: var(--foreground);
+  box-shadow: inset 0 1px 0 var(--lg-pane-edge);
+}
+
+:root[data-ui-style="liquid-glass"] [data-session-tab][data-active] {
+  background: var(--lg-slab1-sheen), var(--lg-tab-active-bg);
+  border-color: var(--lg-slab2-border);
+  border-bottom-color: transparent;
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 2px 8px -2px rgba(8, 6, 24, 0.25);
+}
+
+:root[data-ui-style="liquid-glass"] [data-session-tab][data-active] > button > span:first-child > svg {
+  color: var(--brand);
+}
+
+:root[data-ui-style="liquid-glass"] [data-session-tab][data-active]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: #359fff;
+  box-shadow: 0 0 6px rgba(10, 132, 255, 0.7);
+  pointer-events: none;
+}
+
+/* Remove solid opaque gradient fade behind active/hover tab close button */
+:root[data-ui-style="liquid-glass"] [data-enso="header-session-tabs"] [data-session-tab] > div {
+  background: transparent;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="header-session-tabs"] > button {
+  border-radius: var(--lg-r-pill);
+}
+
+/* ==========================================================================
+   5. Independent desktop panes
+   ========================================================================== */
+
+/* The backdrop is already composited inside the clipped BackgroundShell. */
+:root[data-ui-style="liquid-glass"] [data-enso="workbench"] {
+  background: transparent;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="settings-view"] {
+  background-color: var(--background);
+  -webkit-backdrop-filter: var(--lg-slab1-filter);
+  backdrop-filter: var(--lg-slab1-filter);
+}
+
+:root[data-ui-style="liquid-glass"] [data-glass-panes] > div > :is(
+  [data-enso="sidebar"], [data-enso="main"], [data-enso="side-panel"]
+) {
+  border-radius: 18px;
+  overflow: hidden;
+  border: 0;
+  background: var(--lg-pane-sheen), var(--lg-pane-bg);
+  box-shadow: var(--lg-pane-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-glass-panes] > div > [data-enso="sidebar"] {
+  position: relative;
+  isolation: isolate;
+}
+
+/* 右栏背景和原生浏览器使用同一个挖孔路径，宽度为零时不留边线。 */
+:root[data-ui-style="liquid-glass"] [data-glass-panes] > div > [data-enso="side-panel"] {
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-glass-panes] > div > [data-enso="side-panel"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--lg-pane-sheen), var(--lg-pane-bg);
+  box-shadow: var(--lg-pane-shadow);
+  pointer-events: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-glass-panes] [data-enso="session-tabs"] {
+  border-bottom-color: var(--border);
+  padding-inline-start: 10px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-glass-panes] [data-enso="session-tabs"],
+:root[data-ui-style="liquid-glass"] [data-glass-panes] .enso-side-dock .dv-tabs-and-actions-container,
+:root[data-ui-style="liquid-glass"] [data-glass-panes] .enso-side-dock-header {
+  height: 36px;
+  min-height: 36px;
+  padding-block: 0;
+  background-color: transparent;
+}
+
+/* Mobile drawer glass */
+:root[data-ui-style="liquid-glass"] [data-enso="mobile-drawer"] {
+  background: var(--lg-slab3-sheen), var(--popover);
+  -webkit-backdrop-filter: var(--lg-slab3-filter);
+  backdrop-filter: var(--lg-slab3-filter);
+  border-right-color: var(--lg-slab3-border);
+}
+
+/* Sidebar typography, rows, status dots & footer */
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="section-header"] {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="group-chip"][data-active] {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="project-row"] {
+  height: 30px;
+  border-radius: 8px;
+  padding-inline: 10px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="project-row"]:hover {
+  background: var(--accent);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="session-row"] {
+  min-height: 30px;
+  border-radius: 8px;
+  padding-inline: 10px;
+  transition:
+    background-color 140ms var(--ease-smooth-out),
+    box-shadow 140ms var(--ease-smooth-out),
+    color 140ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="session-row"]:hover {
+  background: var(--muted);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="session-row"][data-active] {
+  background: var(--lg-row-active-bg);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: var(--lg-row-active-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="session-row"][data-status="running"] [data-enso="session-status"] {
+  color: var(--brand);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="session-row"][data-status="waiting"] [data-enso="session-status"] {
+  color: var(--warning);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="session-row"][data-status="error"] [data-enso="session-status"] {
+  color: var(--lg-status-fail-dot);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="secretary-row"] {
+  border-radius: var(--lg-r-row);
+  transition: background-color 140ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="secretary-row"]:hover {
+  background: var(--accent);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="year-in-review-card"] {
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="year-in-review-card"] button {
+  border-radius: var(--lg-r-pill);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="sidebar-footer"] {
+  border-top: 1px solid var(--border);
+  padding: 6px 8px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="sidebar-footer"] button {
+  border-radius: var(--lg-r-pill);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="workbench"]:not([data-glass-panes]) [data-enso="main"] {
+  background: transparent;
+}
+
+/* Match the generous working column of the reference at typical laptop widths.
+   Keep the explicit edge-to-edge conversation preference in globals.css. */
+@media (min-width: 940px) {
+  :root[data-ui-style="liquid-glass"]:not(.enso-chat-wide) [data-glass-panes] [data-enso="main"] .enso-chat-col {
+    max-width: min(100%, max(56rem, 65%));
+  }
+}
+
+/* The glass pane already provides a clipped background. */
+:root[data-ui-style="liquid-glass"] [data-enso="side-panel"] > div[aria-hidden].bg-background {
+  background: transparent;
+}
+
+/* Keep inner SidePanel wrappers transparent so only one unified glass layer renders */
+:root[data-ui-style="liquid-glass"] [data-enso="side-panel"] > div:not([aria-hidden]) .bg-background:not([data-slot="button"]):not([data-slot="input-control"]):not([data-slot="input-group"]):not([data-slot="select-trigger"]):not([data-side-tab]),
+:root[data-ui-style="liquid-glass"] [data-enso="side-panel"] .enso-side-dock .dv-tabs-and-actions-container,
+:root[data-ui-style="liquid-glass"] [data-enso="side-panel"] .enso-side-dock-header {
+  background-color: transparent;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="side-panel"] .enso-side-dock [data-side-tab][data-active] {
+  background: var(--lg-tab-active-bg);
+  border-radius: var(--lg-r-row);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* 原生浏览器会按侧栏底部圆角同步裁切，避免额外的 Windows 内边距阻断圆角判定。 */
+:root[data-ui-style="liquid-glass"].enso-win [data-glass-panes] [data-slot="browser-native-stack"] {
+  padding-right: 0;
+  padding-bottom: 0;
+}
+
+:root[data-ui-style="liquid-glass"] [data-glass-panes] [data-slot="terminal-pane"],
+:root[data-ui-style="liquid-glass"] [data-glass-panes] [data-slot="terminal-pane"] :is(.xterm, .xterm-screen, .xterm-viewport) {
+  background-color: transparent !important;
+}
+
+/* ==========================================================================
+   6. Chat Timeline, Messages, Thinking, Tool Pills, Tasks & Approval
+   ========================================================================== */
+
+/* User glass bubble (Depth 2, no blur) */
+:root[data-ui-style="liquid-glass"] [data-slot="user-bubble"] {
+  position: relative;
+  border-radius: 18px 18px 6px 18px;
+  padding: 10px 14px;
+  background: var(--lg-user-bubble-bg);
+  border: 1px solid var(--lg-user-bubble-border);
+  box-shadow: var(--lg-slab2-shadow);
+  color: var(--foreground);
+}
+
+/* Assistant reply & inline code / links */
+:root[data-ui-style="liquid-glass"] [data-enso="message-assistant"] {
+  line-height: 1.55;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="message-assistant"] a {
+  color: var(--lg-link);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="message-assistant"] :not(pre) > code {
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 5px;
+  font-size: 0.88em;
+}
+
+/* Code blocks on glass (sunken well, no opaque box) */
+:root[data-ui-style="liquid-glass"] [data-enso="code-block"] {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--sunken);
+  overflow: hidden;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="code-block"] .shiki,
+:root[data-ui-style="liquid-glass"] [data-enso="code-block"] pre {
+  background-color: transparent !important;
+}
+
+/* Thinking row (L2 trace line) & live shimmer */
+:root[data-ui-style="liquid-glass"] [data-enso="thinking"] > button {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 10px;
+  gap: 8px;
+  border-radius: var(--lg-r-row);
+  color: var(--subtle-foreground);
+  font-size: 12.5px;
+  transition:
+    background-color 140ms var(--ease-smooth-out),
+    box-shadow 140ms var(--ease-smooth-out),
+    color 140ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="thinking"] > button:hover {
+  background: var(--lg-trace-hover-bg);
+  box-shadow: var(--lg-trace-hover-shadow);
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="thinking"] > div:not(:has([data-enso="thinking-collapse"])) {
+  margin-left: 22px;
+  padding-left: 12px;
+  border-left: 1px solid var(--lg-thinking-rail);
+  font-size: 12.5px;
+  line-height: 20px;
+  color: var(--muted-foreground);
+}
+
+@keyframes lg-thinking-shimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="thinking"][data-live] > button > span:nth-of-type(2) {
+  background: linear-gradient(
+    90deg,
+    var(--subtle-foreground) 0%,
+    var(--foreground) 48%,
+    var(--subtle-foreground) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: lg-thinking-shimmer 1.6s linear infinite;
+}
+
+/* 工作过程摘要只占内容所需的宽度，和下一行回复对齐。 */
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="work-summary"] {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 29px;
+  margin-block: 4px 7px;
+  padding: 4px 9px 4px 11px;
+  gap: 7px;
+  border: 1px solid var(--lg-pane-edge);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--lg-slab2-shadow);
+  transition: background-color 140ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="work-summary"]:is(:hover, [aria-expanded="true"]) {
+  background-color: var(--lg-tab-active-bg);
+}
+
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="work-summary"] [data-enso-status-pill="error"] {
+  padding-inline: 5px;
+  color: var(--destructive-text);
+  background-color: var(--lg-danger-tint);
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+:root.dark[data-ui-style="liquid-glass"] button[data-ui-slot="work-summary"] [data-enso-status-pill="error"] {
+  color: color-mix(in oklab, var(--destructive-text) 42%, var(--foreground));
+  background-color: color-mix(in oklab, var(--destructive) 32%, transparent);
+}
+
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="work-summary"] [data-ui-slot="tool-label"] {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="work-summary"] [data-ui-slot="tool-summary"] {
+  flex: 0 1 auto;
+  font-size: clamp(12px, 0.8125rem, 14px);
+  font-family: var(--font-family-sans);
+  color: var(--foreground);
+}
+
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="work-summary"] [data-ui-slot="tool-chevron"] {
+  order: 3;
+  width: 12px;
+  height: 12px;
+  color: var(--subtle-foreground);
+  opacity: 0.75;
+}
+
+/* The 18 board uses compact glass pills. Long arguments give way to timing and actions. */
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"]:not(button):not(:has(> [data-ui-slot="tool-body"])) {
+  padding-block: 2px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"]:not(:has(> [data-ui-slot="tool-body"])) [data-ui-slot="tool-header-button"],
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="tool-group"] {
+  display: flex;
+  flex: 0 1 auto;
+  width: fit-content;
+  max-width: min(100%, 40rem);
+  min-height: 29px;
+  padding: 3px 10px;
+  gap: 7px;
+  border-radius: 11px;
+  background: var(--card);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+  transition:
+    background-color 140ms var(--ease-smooth-out),
+    box-shadow 140ms var(--ease-smooth-out),
+    color 140ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"]:not(:has(> [data-ui-slot="tool-body"])) [data-ui-slot="tool-header-button"]:hover,
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="tool-group"]:hover {
+  background: var(--lg-trace-hover-bg);
+  box-shadow: var(--lg-trace-hover-shadow);
+}
+
+/* Tool row status dot, typography, timing & chevron */
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] [data-ui-slot="tool-header-button"] > span:first-child > span,
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="tool-group"] > span:first-child > span {
+  width: 6px;
+  height: 6px;
+  opacity: 1;
+  background: color-mix(in oklab, var(--foreground) 55%, transparent);
+  box-shadow: 0 0 0 3px var(--lg-dot-halo);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-state="running"] [data-ui-slot="tool-header-button"] > span:first-child > span {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+  border-color: rgba(10, 132, 255, 0.28);
+  border-top-color: var(--brand);
+  box-shadow: 0 0 8px rgba(10, 132, 255, 0.8);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-state="error"] [data-ui-slot="tool-header-button"] > span:first-child > span {
+  background: var(--lg-status-fail-dot);
+  box-shadow: 0 0 0 3px var(--lg-danger-tint);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] [data-ui-slot="tool-label"],
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="tool-group"] [data-ui-slot="tool-label"] {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] [data-ui-slot="tool-summary"],
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="tool-group"] [data-ui-slot="tool-summary"] {
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-kind="media"] [data-ui-slot="tool-summary"] {
+  font-size: 12.5px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] [data-ui-slot="tool-meta"] {
+  margin-left: auto;
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] [data-ui-slot="tool-chevron"],
+:root[data-ui-style="liquid-glass"] button[data-ui-slot="tool-group"] [data-ui-slot="tool-chevron"] {
+  width: 12px;
+  height: 12px;
+  color: var(--subtle-foreground);
+  opacity: 0.6;
+  transition:
+    opacity 140ms var(--ease-smooth-out),
+    transform 140ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-header-button"]:not(:has([data-ui-slot="tool-meta"])) [data-ui-slot="tool-chevron"] {
+  margin-left: auto;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] [data-ui-slot="tool-header-button"]:hover [data-ui-slot="tool-chevron"],
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-expanded="true"] [data-ui-slot="tool-chevron"] {
+  opacity: 1;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-icon"] {
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] [data-ui-slot="tool-label"] {
+  max-width: min(45%, 16rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] [data-ui-slot="tool-meta"] {
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="work-summary"] > svg:first-child {
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="turn-error"] {
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 9px;
+  background: var(--lg-danger-tint);
+  color: var(--destructive-text);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-state="error"] [data-ui-slot="tool-header-button"] {
+  background: var(--lg-danger-tint);
+  border-color: var(--lg-danger-border);
+}
+
+:root.dark[data-ui-style="liquid-glass"] :is([data-ui-slot="turn-error"], [data-enso="tool-row"][data-tool-state="error"] [data-ui-slot="tool-header-button"]) {
+  background: rgba(61, 22, 36, 0.52);
+  color: #ffceca;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-state="error"] [data-ui-slot="tool-label"] {
+  color: var(--destructive-text);
+}
+
+:root.dark[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-state="error"] [data-ui-slot="tool-label"] {
+  color: #ffb5ae;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-state="error"] [data-ui-slot="tool-summary"] {
+  color: var(--foreground);
+  font-family: var(--font-family-sans);
+}
+
+:root[data-ui-style="liquid-glass"] :is([data-ui-slot="turn-error"] p, [data-ui-slot="tool-body"] pre.whitespace-pre-wrap) {
+  overflow-wrap: anywhere;
+}
+
+/* L3: Expanded Tool = One Unified Card (header + divider + flush body) */
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"]) {
+  position: relative;
+  overflow: hidden;
+  margin: 6px 0 8px;
+  border-radius: var(--lg-r-card);
+  background: var(--lg-tool-card-bg);
+  border: 1px solid var(--lg-tool-card-border);
+  box-shadow: var(--lg-tool-card-shadow);
+  text-shadow: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"]) > [data-ui-slot="tool-header"] {
+  min-height: 36px;
+  padding: 0 6px 0 2px;
+  border-bottom: 1px solid var(--lg-card-divider);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"]) [data-ui-slot="tool-header-button"] {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  gap: 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"]) > [data-ui-slot="tool-header"] > button:not([data-ui-slot="tool-header-button"]) {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] > [data-ui-slot="tool-body"] {
+  margin: 0 !important;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+/* Command / terminal body plate inside expanded tool card */
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-kind="command"] > [data-ui-slot="tool-body"] [data-slot="terminal-output"],
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-kind="command"] > [data-ui-slot="tool-body"] pre {
+  border-radius: 0;
+  border: 0;
+  background: var(--lg-cmd-plate);
+  font-size: 11.5px;
+  line-height: 18px;
+}
+
+/* Diff body flush inside expanded tool card */
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-kind="diff"] > [data-ui-slot="tool-body"] [data-ui-slot="diff-panel"] {
+  border: 0;
+  border-radius: 0;
+}
+
+/* Standalone tool-details (e.g. expanded explore group) */
+:root[data-ui-style="liquid-glass"] button[data-enso="tool-row"] + [data-slot="tool-details"] {
+  margin: 4px 0 8px;
+  border-radius: var(--lg-r-card);
+  background: var(--lg-tool-card-bg);
+  border: 1px solid var(--lg-tool-card-border);
+  box-shadow: var(--lg-tool-card-shadow);
+  text-shadow: none;
+}
+
+/* Media Cards (image_view, read image, generated images) — hug media, zero dead space */
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-kind="media"]:has(> [data-ui-slot="tool-body"]),
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"] [data-slot="read-image"]) {
+  width: fit-content;
+  max-width: 100%;
+  min-width: min(100%, 232px);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"][data-tool-kind="media"]:has([data-ui-slot="tool-body"] img) > [data-ui-slot="tool-header"] {
+  contain: inline-size;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-media-frame"],
+:root[data-ui-style="liquid-glass"] [data-slot="read-image"] {
+  width: auto;
+  padding: 8px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-media-frame"] > * {
+  margin: 0;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-media-frame"] img,
+:root[data-ui-style="liquid-glass"] [data-slot="read-image"] img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(30vh, 280px);
+  margin: 0 auto;
+  object-fit: contain;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  box-shadow: var(--lg-media-img-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-media-zoom"],
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-media-meta"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 4px 0;
+  margin-top: 0;
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-media-zoom"] > span:last-child {
+  font-family: var(--font-family-sans);
+  font-weight: 500;
+}
+
+:root[data-ui-style="liquid-glass"] button:is(:hover, :focus-visible) [data-ui-slot="tool-media-zoom"] > span:last-child {
+  color: var(--foreground);
+}
+
+/* The thumbnail caption already includes these facts. Retain the complete path for
+   assistive technology and show the fallback details if the image failed to load. */
+:root[data-ui-style="liquid-glass"] [data-slot="image-view"]:has([data-ui-slot="tool-media-zoom"]) [data-ui-slot="tool-media-meta"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-media-meta"] > div {
+  margin: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-media-meta"] > div + div::before {
+  content: "·";
+  opacity: 0.65;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="tool-media-meta"] dt {
+  display: none;
+}
+
+/* Collapsed image_view: compact pill chip aligned under label */
+:root[data-ui-style="liquid-glass"] [data-enso="tool-row"] > div:has(> [data-enso="image-view-placeholder"]) {
+  margin-left: 22px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="image-view-placeholder"] {
+  width: fit-content;
+  max-width: 100%;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: var(--lg-r-pill);
+  background: var(--secondary);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="generated-images"] {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="generated-images"] [data-slot="read-image"] {
+  padding: 0;
+}
+
+/* Scroll-to-bottom capsule — bottom-right above dock so it never covers left-aligned media */
+:root[data-ui-style="liquid-glass"] [data-ui-slot="scroll-to-bottom"] {
+  left: auto;
+  right: 20px;
+  bottom: 12px;
+  translate: none;
+  transform: none;
+  height: 28px;
+  padding: 0 12px;
+  gap: 6px;
+  font-size: 12px;
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-slab3-sheen), var(--popover);
+  -webkit-backdrop-filter: var(--lg-slab3-filter);
+  backdrop-filter: var(--lg-slab3-filter);
+  border: 1px solid var(--lg-slab3-border);
+  color: var(--foreground);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 8px 20px -8px rgba(0, 0, 0, 0.6);
+  transition:
+    filter 140ms var(--ease-smooth-out),
+    transform 80ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="scroll-to-bottom"]:hover {
+  filter: brightness(1.08);
+}
+
+/* Tasks Card & Pinned TodoBar Drawer Tray */
+:root[data-ui-style="liquid-glass"] [data-enso="todo"][data-ui-slot="task-card"],
+:root[data-ui-style="liquid-glass"] [data-enso="todo"][data-ui-slot="task-bar"] {
+  position: relative;
+  border-radius: var(--lg-r-card);
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+}
+
+/* Docked TodoBar drawer tucked cleanly into the composer's top edge */
+:root[data-ui-style="liquid-glass"] [data-enso="composer-stack"]:has(> [data-ui-slot="task-bar"]:last-child) {
+  position: relative;
+  z-index: 0;
+  margin-bottom: -1px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="composer-stack"] > [data-ui-slot="task-bar"]:last-child {
+  position: relative;
+  z-index: 0;
+  margin: 0 14px 0;
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  padding: 6px 10px 6px 12px;
+  background: var(--lg-tray-bg);
+  border-color: var(--lg-tray-border);
+  box-shadow: var(--lg-tray-highlight);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="composer-stack"] > [data-ui-slot="task-bar"]:not(:last-child) {
+  margin-bottom: 8px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-dock"] [data-slot="composer"] {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="todo"][data-ui-slot="task-card"] {
+  padding: 14px 16px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-progress-bar"] {
+  height: 4px;
+  border-radius: var(--lg-r-pill);
+  background: var(--muted);
+  overflow: visible;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-progress-fill"] {
+  height: 100%;
+  border-radius: var(--lg-r-pill);
+  background: linear-gradient(90deg, #3d9bff 0%, #0a84ff 100%);
+}
+
+:root.dark[data-ui-style="liquid-glass"] [data-ui-slot="task-progress-fill"] {
+  box-shadow: 0 0 8px rgba(10, 132, 255, 0.55);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-progress-ring"] {
+  display: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-list"] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-item"] {
+  min-height: 22px;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Hero-matched neutral glass checkboxes on task items */
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-item"] > svg {
+  width: 15px;
+  height: 15px;
+  margin-top: 0;
+  padding: 2px;
+  border-radius: 4px;
+  box-sizing: border-box;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-item"][data-status="completed"] > svg {
+  background: var(--secondary);
+  border: 1px solid var(--lg-slab2-border);
+  color: var(--foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-item"][data-status="completed"] > span {
+  text-decoration: none;
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-item"][data-status="in_progress"] > svg {
+  background: var(--lg-selection-bg);
+  border: 1px solid var(--lg-selection-border);
+  color: var(--brand);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-item"][data-status="pending"] > svg {
+  background: var(--muted);
+  border: 1px solid var(--input);
+  color: transparent;
+}
+
+/* Approval Card (Depth 2, tinted red Deny + #0A72E6 Allow capsules) */
+:root[data-ui-style="liquid-glass"] [data-enso="approval"] {
+  position: relative;
+  border-radius: var(--lg-r-card);
+  overflow: hidden;
+  padding: 14px 16px;
+  background: var(--card);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="approval"] pre,
+:root[data-ui-style="liquid-glass"] [data-enso="approval"] .shiki {
+  border-radius: 8px;
+  background: var(--sunken) !important;
+  border: 1px solid var(--border);
+  padding: 8px 10px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] {
+  gap: 8px;
+  margin-top: 12px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] button {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: var(--lg-r-pill);
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    filter 140ms var(--ease-smooth-out),
+    background-color 140ms var(--ease-smooth-out),
+    transform 80ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] [data-ui-action="deny"] {
+  background: var(--lg-danger-tint);
+  color: var(--destructive-text);
+  border: 1px solid var(--lg-danger-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  font-weight: 600;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] [data-ui-action="deny"]:hover:not(:disabled) {
+  background: var(--lg-danger-tint-hover);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] [data-ui-action="allow"] {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 38%),
+    var(--primary);
+  color: var(--primary-foreground);
+  border: 1px solid transparent;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 1px 2px rgba(0, 0, 0, 0.25),
+    0 4px 12px -4px rgba(10, 114, 230, 0.55);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] [data-ui-action="allow"]:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] :is(
+  [data-ui-action="allow-session"],
+  [data-ui-action="revise"],
+  [data-ui-action="review"]
+) {
+  background: var(--secondary);
+  color: var(--foreground);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] :is(
+  [data-ui-action="allow-session"],
+  [data-ui-action="revise"],
+  [data-ui-action="review"]
+):hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+/* Welcome suggestion cards (Depth 2) */
+:root[data-ui-style="liquid-glass"] [data-slot="welcome-suggestion"] {
+  border-radius: var(--lg-r-card);
+  background: var(--card);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="welcome-suggestion"] > span:first-child {
+  background: var(--lg-selection-bg);
+  color: var(--lg-link);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="welcome-suggestion"]:hover {
+  background: var(--accent);
+  border-color: var(--lg-selection-border);
+}
+
+/* ==========================================================================
+   7. Floating Glass Composer (Frosted Inset Card inside Unified Window)
+   ========================================================================== */
+
+:root[data-ui-style="liquid-glass"] [data-slot="composer"][data-enso="composer"] {
+  position: relative;
+  isolation: isolate;
+  min-height: 92px;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--lg-slab1-sheen), var(--lg-composer-bg);
+  -webkit-backdrop-filter: var(--lg-composer-filter);
+  backdrop-filter: var(--lg-composer-filter);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 12px 32px -12px rgba(8, 6, 24, 0.35);
+  transition:
+    border-color 180ms var(--ease-smooth-out),
+    box-shadow 180ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="composer"][data-enso="composer"]:focus-within {
+  border-color: rgba(10, 132, 255, 0.45);
+  box-shadow:
+    inset 0 0 0 1px rgba(10, 132, 255, 0.55),
+    0 12px 32px -12px rgba(8, 6, 24, 0.35);
+}
+
+/* Size the toolbar by the usable composer width (the side panel can be open). */
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] {
+  container: glass-toolbar / inline-size;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] > div:first-child {
+  gap: 6px;
+  padding-block: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] button:where(:not([data-ui-slot="composer-send"], [data-ui-slot="composer-stop"])) {
+  height: 28px;
+  padding-inline: 9px;
+  gap: 4px;
+  font-size: 12px;
+  border-radius: var(--lg-r-pill);
+  border: 1px solid var(--lg-slab2-border);
+  background: var(--card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: var(--foreground);
+  flex-shrink: 0;
+  transition:
+    background-color 140ms var(--ease-smooth-out),
+    filter 140ms var(--ease-smooth-out),
+    transform 80ms var(--ease-smooth-out);
+}
+
+/* Compact circular icon-only buttons in composer toolbar (attach image, overflow menu) */
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] button:not([data-ui-slot="composer-send"]):not([data-ui-slot="composer-stop"]):not(:has(span)) {
+  width: 28px;
+  padding-inline: 0;
+  flex-shrink: 0;
+}
+
+/* Yield width from long branch/model names first so short preset/approval pills stay legible */
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] [data-composer-toolbar-item="worktree"] button {
+  flex-shrink: 3;
+  min-width: 82px;
+  max-width: 172px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] > div:not(:has([data-composer-toolbar-spacer])) [data-composer-toolbar-item="model"] > :first-child {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] [data-model-picker="trigger"] {
+  flex-shrink: 1;
+  min-width: 98px;
+  max-width: 196px;
+}
+
+@container glass-toolbar (max-width: 610px) {
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] > div:first-child {
+    gap: 4px;
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] [data-composer-toolbar-item] button {
+    gap: 3px;
+    padding-inline: 7px;
+  }
+}
+
+@container glass-toolbar (max-width: 520px) {
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] > div:first-child {
+    flex-wrap: wrap;
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] > div:not(:has([data-composer-toolbar-spacer])) [data-composer-toolbar-item="model"] > :first-child {
+    margin-left: 0;
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] [data-composer-toolbar-item="worktree"] button {
+    min-width: 32px;
+    width: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] [data-composer-toolbar-item="worktree"] button > :is(.truncate, .lucide-chevron-down) {
+    display: none;
+  }
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] [data-trigger-thinking] {
+  color: var(--lg-link);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] button:not([data-ui-slot="composer-send"]):not([data-ui-slot="composer-stop"]):hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+@container glass-toolbar (max-width: 450px) {
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] > div:first-child {
+    gap: 2px;
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] :is(
+    [data-composer-toolbar-item="preset"],
+    [data-composer-toolbar-item="worktree"],
+    [data-composer-toolbar-item="approval-mode"]
+  ) button {
+    min-width: 32px;
+    width: 32px;
+    height: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] :is(
+    [data-composer-toolbar-item="preset"],
+    [data-composer-toolbar-item="worktree"],
+    [data-composer-toolbar-item="approval-mode"]
+  ) button > :is(.truncate, .lucide-chevron-down) {
+    display: none;
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] [data-composer-toolbar-item="model"] > :first-child {
+    flex-shrink: 1;
+    min-width: 98px;
+    max-width: clamp(98px, calc(100cqi - 209px), 152px);
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] [data-model-picker="trigger"] {
+    width: 100%;
+  }
+}
+
+@container glass-toolbar (max-width: 315px) {
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="composer-toolbar"] :is(
+    [data-composer-toolbar-item="preset"],
+    [data-composer-toolbar-item="worktree"],
+    [data-composer-toolbar-item="approval-mode"]
+  ) button {
+    min-width: 28px;
+    width: 28px;
+    height: 28px;
+  }
+}
+
+/* Composer circular #0A84FF send button (icon-only accent) */
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-send"] {
+  border-radius: var(--lg-r-pill);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 45%),
+    var(--brand);
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow:
+    0 2px 8px rgba(10, 132, 255, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-send"]:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="composer-stop"] {
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-danger-tint);
+  color: var(--destructive-text);
+  border-color: var(--lg-danger-border);
+}
+
+/* ==========================================================================
+   8. Diff Panel & @pierre/diffs Translucent Lines
+   ========================================================================== */
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="diff-panel"] {
+  border-top-color: var(--border);
+  background: var(--sunken);
+  border-radius: 0 0 var(--lg-r-card) var(--lg-r-card);
+  overflow: hidden;
+}
+
+:root[data-ui-style="liquid-glass"] diffs-container {
+  --diffs-light-bg: transparent;
+  --diffs-dark-bg: transparent;
+  --diffs-bg: transparent;
+  --diffs-fg-number: var(--subtle-foreground);
+  --diffs-bg-deletion-override: var(--lg-diff-del);
+  --diffs-bg-deletion-number-override: var(--lg-diff-del);
+  --diffs-bg-deletion-emphasis-override: var(--lg-diff-del-word);
+  --diffs-bg-addition-override: var(--lg-diff-add);
+  --diffs-bg-addition-number-override: var(--lg-diff-add);
+  --diffs-bg-addition-emphasis-override: var(--lg-diff-add-word);
+  background-color: var(--sunken);
+}
+
+/* ==========================================================================
+   9. Settings Shell & Experimental UI Style Preview Swatches
+   ========================================================================== */
+
+:root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--lg-sidebar-bg);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+}
+
+@media (min-width: 768px) {
+  :root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] {
+    margin: 10px 0 10px 10px;
+    border-radius: var(--lg-r-card);
+  }
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] button {
+  border-radius: 9px;
+  transition:
+    background-color 140ms var(--ease-smooth-out),
+    color 140ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] button:hover {
+  background: var(--accent);
+}
+
+/* Active category item in Settings nav */
+:root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] button.bg-background {
+  background: var(--lg-selection-bg);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 0 1px var(--lg-selection-border);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] button.bg-background svg {
+  color: var(--lg-link);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="settings-content"] {
+  margin: 0;
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="settings-page"] h1 {
+  font-family: var(--lg-font-display);
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+@supports (font: -apple-system-body) {
+  :root[data-ui-style="liquid-glass"] [data-slot="settings-page"] h1 {
+    letter-spacing: -0.01em;
+  }
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="settings-group"],
+:root[data-ui-style="liquid-glass"] [data-slot="settings-preview"] {
+  position: relative;
+  border-radius: var(--settings-group-radius);
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="settings-sub-group"] {
+  background: var(--sunken);
+  border-top-color: var(--border);
+}
+
+:root[data-ui-style="liquid-glass"] [data-ui-slot="ui-style-swatch"] {
+  border-radius: var(--lg-r-row);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 2px 8px -2px rgba(8, 6, 24, 0.25);
+}
+
+/* ==========================================================================
+   10. Depth 3 Floating Overlays (Modals, Command Palette, Menus, Tooltips, Toasts)
+   ========================================================================== */
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="dialog-backdrop"],
+  [data-slot="alert-dialog-backdrop"],
+  [data-slot="command-dialog-backdrop"]
+) {
+  background: var(--lg-overlay-bg);
+  -webkit-backdrop-filter: var(--lg-overlay-filter);
+  backdrop-filter: var(--lg-overlay-filter);
+}
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="dialog-popup"],
+  [data-slot="alert-dialog-popup"],
+  [data-slot="command-dialog-popup"]
+) {
+  isolation: isolate;
+  border-radius: var(--lg-r-float);
+  overflow: hidden;
+  background: var(--lg-slab3-sheen), var(--popover);
+  -webkit-backdrop-filter: var(--lg-slab3-filter);
+  backdrop-filter: var(--lg-slab3-filter);
+  border: 1px solid var(--lg-slab3-border);
+  box-shadow: var(--lg-slab3-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="dialog-title"],
+  [data-slot="alert-dialog-title"]
+) {
+  font-family: var(--lg-font-display);
+  font-weight: 600;
+}
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="dialog-footer"],
+  [data-slot="alert-dialog-footer"]
+) {
+  border-top-color: var(--border);
+  background: transparent;
+}
+
+/* Command palette inner panel, borderless search header, items & keycaps */
+:root[data-ui-style="liquid-glass"] [data-slot="command-dialog-popup"] > div,
+:root[data-ui-style="liquid-glass"] [data-slot="command-dialog-popup"] .bg-popover {
+  background: transparent;
+  box-shadow: none;
+  border-inline-width: 0;
+  border-bottom-width: 0;
+  border-top-color: var(--border);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="command-dialog-popup"] .bg-popover::before {
+  display: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="command-dialog-popup"] [data-slot="input-control"],
+:root[data-ui-style="liquid-glass"] [data-slot="command-dialog-popup"] [data-slot="input-control"]:focus-within,
+:root[data-ui-style="liquid-glass"] [data-slot="dialog-popup"] .autocomplete-clear-dissolve [data-slot="input-control"],
+:root[data-ui-style="liquid-glass"] [data-slot="dialog-popup"] .autocomplete-clear-dissolve [data-slot="input-control"]:focus-within {
+  border-radius: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="command-dialog-popup"] :is([data-slot="input"], [data-slot="autocomplete-input"]) {
+  font-size: 15px;
+  outline: none;
+  box-shadow: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="command-dialog-popup"] [data-slot="command-list"] {
+  padding: 6px 8px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="command-group-label"] {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="command-item"] {
+  min-height: 36px;
+  border-radius: var(--lg-r-row);
+  padding-inline: 12px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="command-item"][data-highlighted] {
+  background: var(--lg-selection-bg);
+  color: var(--foreground);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 0 0 1px var(--lg-selection-border);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="command-footer"] {
+  border-top: 1px solid var(--border);
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="kbd"] {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--lg-r-pill);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Menus, Context Menus, Popovers, Select Popups */
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="menu-popup"],
+  [data-slot="menu-sub-content"],
+  [data-slot="context-menu-popup"],
+  [data-slot="context-menu-sub-popup"],
+  [data-slot="popover-popup"],
+  [data-slot="select-popup"] > span
+) {
+  isolation: isolate;
+  border-radius: var(--lg-r-card);
+  overflow: hidden;
+  background: var(--lg-slab3-sheen), var(--popover);
+  -webkit-backdrop-filter: var(--lg-slab3-filter);
+  backdrop-filter: var(--lg-slab3-filter);
+  border: 1px solid var(--lg-slab3-border);
+  box-shadow: var(--lg-slab3-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="menu-item"],
+  [data-slot="menu-checkbox-item"],
+  [data-slot="menu-radio-item"],
+  [data-slot="menu-sub-trigger"],
+  [data-slot="context-menu-item"],
+  [data-slot="context-menu-sub-trigger"],
+  [data-slot="select-item"]
+) {
+  border-radius: 8px;
+}
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="menu-item"][data-variant="destructive"],
+  [data-slot="context-menu-item"][data-variant="destructive"]
+) {
+  color: var(--destructive-text);
+}
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="menu-item"][data-variant="destructive"][data-highlighted],
+  [data-slot="context-menu-item"][data-variant="destructive"][data-highlighted]
+) {
+  background: var(--lg-danger-tint);
+  color: var(--destructive-text);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="select-item"] svg,
+:root[data-ui-style="liquid-glass"] [data-slot="menu-checkbox-item"] svg,
+:root[data-ui-style="liquid-glass"] [data-slot="menu-radio-item"] svg {
+  color: var(--brand);
+}
+
+/* Tooltips (compact Depth 3, blur 24px / user blur in bg mode) */
+:root[data-ui-style="liquid-glass"] [data-slot="tooltip-popup"] {
+  isolation: isolate;
+  border-radius: var(--lg-r-row);
+  overflow: hidden;
+  background: var(--lg-slab3-sheen), var(--popover);
+  -webkit-backdrop-filter: var(--lg-tooltip-filter);
+  backdrop-filter: var(--lg-tooltip-filter);
+  border: 1px solid var(--lg-slab3-border);
+  box-shadow: var(--lg-slab3-shadow);
+}
+
+/* Toasts (Depth 3, radius 16px) */
+:root[data-ui-style="liquid-glass"] [data-slot="toast-viewport"] > [data-position],
+:root[data-ui-style="liquid-glass"] [data-slot="toast-popup"] {
+  isolation: isolate;
+  border-radius: 16px;
+  background: var(--lg-slab3-sheen), var(--popover);
+  -webkit-backdrop-filter: var(--lg-slab3-filter);
+  backdrop-filter: var(--lg-slab3-filter);
+  border: 1px solid var(--lg-slab3-border);
+  box-shadow: var(--lg-slab3-shadow);
+}
+
+/* ==========================================================================
+   11. Capsule Controls: Buttons, Inputs, Switches, Segmented, Tabs, Badges, Checkbox
+   ========================================================================== */
+
+/* Buttons */
+:root[data-ui-style="liquid-glass"] [data-slot="button"] {
+  border-radius: var(--lg-r-pill);
+  transition:
+    filter 140ms var(--ease-smooth-out),
+    background-color 140ms var(--ease-smooth-out),
+    border-color 140ms var(--ease-smooth-out),
+    box-shadow 140ms var(--ease-smooth-out),
+    transform 80ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"]::before {
+  border-radius: inherit;
+  box-shadow: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"][data-variant="default"] {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 38%),
+    var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 1px 2px rgba(0, 0, 0, 0.25),
+    0 4px 12px -4px rgba(10, 114, 230, 0.55);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"][data-variant="default"]:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"]:is([data-variant="secondary"], [data-variant="outline"]) {
+  background: var(--secondary);
+  color: var(--foreground);
+  border-color: var(--lg-slab2-border);
+  box-shadow: var(--lg-slab2-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"]:is([data-variant="secondary"], [data-variant="outline"]):hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"][data-variant="ghost"] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"][data-variant="ghost"]:hover:not(:disabled) {
+  background: var(--accent);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"]:is([data-variant="destructive"], [data-variant="destructive-outline"]) {
+  background: var(--lg-danger-tint);
+  color: var(--destructive-text);
+  border-color: var(--lg-danger-border);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"]:is([data-variant="destructive"], [data-variant="destructive-outline"]):hover:not(:disabled) {
+  background: var(--lg-danger-tint-hover);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"][data-variant="link"] {
+  color: var(--lg-link);
+}
+
+/* Text Inputs, Input Groups & Select Triggers */
+:root[data-ui-style="liquid-glass"] [data-slot="input-control"],
+:root[data-ui-style="liquid-glass"] [data-slot="input-group"],
+:root[data-ui-style="liquid-glass"] [data-slot="select-trigger"] {
+  border-radius: var(--lg-r-pill);
+  background: var(--secondary);
+  border-color: var(--input);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="input-group"]:has(textarea) {
+  border-radius: 12px;
+}
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="input-control"],
+  [data-slot="input-group"],
+  [data-slot="select-trigger"]
+)::before {
+  border-radius: inherit;
+  box-shadow: none;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="input-control"]:focus-within,
+:root[data-ui-style="liquid-glass"] [data-slot="input-group"]:focus-within,
+:root[data-ui-style="liquid-glass"] [data-slot="select-trigger"]:focus-visible {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.25);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="input"]::placeholder {
+  color: var(--subtle-foreground);
+}
+
+/* Toggle Switch (38x22 capsule, white 18px thumb, #0A84FF on track) */
+:root[data-ui-style="liquid-glass"] [data-slot="switch"] {
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-toggle-off);
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.2);
+  transition: background-color 200ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="switch"][data-checked] {
+  background: var(--brand);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 0 10px -2px rgba(10, 132, 255, 0.45);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="switch-thumb"] {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  transform: none;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.3),
+    0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  transition: translate 200ms var(--ease-smooth-out), width 200ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="switch-thumb"][data-unchecked] {
+  translate: 0 0;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="switch-thumb"][data-checked] {
+  translate: 16px 0;
+}
+
+/* Segmented Control (capsule track + floating glass pill) */
+:root[data-ui-style="liquid-glass"] [data-slot="segmented-control"] {
+  border-radius: var(--lg-r-pill);
+  background: var(--muted);
+  box-shadow: var(--lg-seg-shadow);
+  padding: 2px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="segmented-control"] [role="radio"] {
+  border-radius: var(--lg-r-pill);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="segmented-indicator"] {
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-seg-pill-bg);
+  box-shadow: var(--lg-seg-pill-shadow);
+}
+
+/* In-page Tabs */
+:root[data-ui-style="liquid-glass"] [data-slot="tabs-list"] {
+  border-radius: var(--lg-r-pill);
+  background: var(--muted);
+  box-shadow: var(--lg-seg-shadow);
+  padding: 2px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="tabs-trigger"] {
+  border-radius: var(--lg-r-pill);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="tab-indicator"] {
+  border-radius: var(--lg-r-pill);
+  background: var(--lg-seg-pill-bg);
+  box-shadow: var(--lg-seg-pill-shadow);
+}
+
+/* Status Badges (glass capsules with AA-safe text colors) */
+:root[data-ui-style="liquid-glass"] [data-slot="badge"] {
+  border-radius: var(--lg-r-pill);
+  padding-inline: 8px;
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="badge"]:is([data-variant="secondary"], [data-variant="outline"]) {
+  background: var(--secondary);
+  color: var(--foreground);
+  border-color: var(--lg-slab2-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="badge"][data-variant="info"] {
+  background: var(--lg-selection-bg);
+  color: var(--lg-link);
+  border-color: var(--lg-selection-border);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="badge"][data-variant="success"] {
+  background: var(--secondary);
+  color: var(--lg-success-text);
+  border-color: var(--lg-slab2-border);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="badge"][data-variant="warning"] {
+  background: var(--secondary);
+  color: var(--lg-warning-text);
+  border-color: var(--lg-slab2-border);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="badge"]:is([data-variant="error"], [data-variant="destructive"]) {
+  background: var(--lg-danger-tint);
+  color: var(--destructive-text);
+  border-color: var(--lg-danger-border);
+}
+
+/* Checkbox */
+:root[data-ui-style="liquid-glass"] [data-slot="checkbox"] {
+  border-radius: 4px;
+  border-color: var(--input);
+  background: var(--muted);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="checkbox"][data-checked] {
+  border-color: var(--brand);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="checkbox-indicator"][data-checked] {
+  background: var(--brand);
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   12. Reduced Motion
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-ui-style="liquid-glass"] [data-enso="thinking"][data-live] > button > span:nth-of-type(2) {
+    animation: none;
+    background: none;
+    color: var(--foreground);
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-slot="button"],
+  :root[data-ui-style="liquid-glass"] [data-slot="switch"],
+  :root[data-ui-style="liquid-glass"] [data-slot="switch-thumb"],
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] button {
+    transition: opacity 120ms linear;
+  }
+
+  :root[data-ui-style="liquid-glass"] [data-slot="button"]:active,
+  :root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] button:active {
+    transform: none;
+    scale: 1;
+  }
+}

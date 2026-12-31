@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planFeedbackText } from '@shared/planMode';
 import { buildWorkflowPresetMessage } from '@shared/workflowPresetMessage';
@@ -56,10 +57,16 @@ async function compileGlobals(candidates: string[]) {
   const source = readFileSync(GLOBALS, 'utf8').replace(/@import "\.\/shared\.css";/, '');
   const compiler = await compile(source, {
     base: GLOBALS,
-    loadStylesheet: async (id) => {
-      if (id !== 'tailwindcss') throw new Error(`unexpected import ${id}`);
-      const path = fileURLToPath(import.meta.resolve('tailwindcss/index.css'));
-      return { path, base: path, content: readFileSync(path, 'utf8') };
+    loadStylesheet: async (id, base) => {
+      if (id === 'tailwindcss') {
+        const path = fileURLToPath(import.meta.resolve('tailwindcss/index.css'));
+        return { path, base: path, content: readFileSync(path, 'utf8') };
+      }
+      if (id.startsWith('./ui-styles/')) {
+        const path = resolve(dirname(base), id);
+        return { path, base: path, content: readFileSync(path, 'utf8') };
+      }
+      throw new Error(`unexpected import ${id}`);
     },
   });
   return blocks(compiler.build(candidates));

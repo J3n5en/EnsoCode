@@ -1,0 +1,2348 @@
+/*
+ * EnsoCode Experimental UI Style: Ensō Sumi Ink (圆相·墨)
+ *
+ * Every rule is strictly scoped under `:root[data-ui-style="enso-sumi"]`
+ * (with `:not(.dark)` for Washi daylight mode and `.dark` for Sumi Night
+ * warm-charcoal dark mode) so Default and Liquid Glass remain untouched.
+ *
+ */
+
+@property --task-progress {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --sumi-enso-draw {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+@keyframes sumi-enso-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes sumi-enso-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes sumi-enso-draw-in {
+  from {
+    --sumi-enso-draw: 0;
+  }
+  to {
+    --sumi-enso-draw: 1;
+  }
+}
+
+@keyframes sumi-seal-land {
+  from {
+    opacity: 0;
+    transform: rotate(-6deg) scale(1.15);
+  }
+  to {
+    opacity: 0.92;
+    transform: rotate(-6deg) scale(1);
+  }
+}
+
+/* ============================================================================
+   1. DESIGN TOKENS — LIGHT "WASHI" & DARK "SUMI NIGHT"
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"] {
+  /* Palette: Light · Washi */
+  --canvas: #efeadf;
+  --background: #f7f4ec;
+  --card: #ffffff;
+  --card-foreground: #1b1b1b;
+  --popover: #ffffff;
+  --popover-foreground: #1b1b1b;
+  --sunken: #f4f0e6;
+  --foreground: #1b1b1b;
+  --muted-foreground: #57524a;
+  --subtle-foreground: #6a655b;
+  --sumi-greywash: #8e8a80;
+  --border: #ddd6c6;
+  --input: #cfc7b5;
+  --secondary: #ffffff;
+  --secondary-foreground: #1b1b1b;
+  --muted: #ede8dc;
+  --accent: #e8e2d4;
+  --accent-foreground: #1b1b1b;
+
+  /* Local surface tokens (opaque Washi by default; user-slider alpha in .bg-image-enabled) */
+  --sumi-card-surface: var(--card);
+  --sumi-dock-surface: var(--card);
+  --sumi-tray-surface: #efeadf;
+  --sumi-sunken-surface: var(--sunken);
+  --sumi-plate-border: #e6e0d2;
+  --sumi-trace-hover: var(--accent);
+  --sumi-trace-shadow: none;
+
+  /* Vermilion (shu) & semantic status */
+  --brand: #b23a2e;
+  --brand-foreground: #ffffff;
+  --primary: #b23a2e;
+  --primary-foreground: #ffffff;
+  --sumi-primary-hover: #9e2f24;
+  --sumi-accent-text: #b23a2e;
+  --sumi-seal: #b23a2e;
+  --ring: rgba(178, 58, 46, 0.4);
+  --destructive: #9e2f24;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #a33327;
+  --success: #5c7f4f;
+  --success-foreground: #ffffff;
+  --warning: #b7791f;
+  --warning-foreground: #ffffff;
+  --info: #2e4a6b;
+  --info-foreground: #ffffff;
+
+  /* Radii, spacing & paper elevation */
+  --radius: 0.375rem;
+  --settings-group-radius: 8px;
+  --settings-section-gap: 32px;
+  --settings-divider-inset: 16px;
+  --elevation-surface: 0 0 0 1px
+    color-mix(in oklab, var(--border) calc(100% * var(--ui-border-opacity, 1)), transparent);
+  --elevation-float:
+    0 1px 0 rgba(27, 27, 27, 0.04),
+    0 10px 28px -8px rgba(70, 52, 24, 0.2),
+    0 2px 6px -2px rgba(70, 52, 24, 0.1);
+  --sumi-card-shadow: 0 1px 0 rgba(27, 27, 27, 0.03);
+  --sumi-backdrop: rgba(27, 27, 27, 0.16);
+  --sumi-focus-border: rgba(27, 27, 27, 0.6);
+  --sumi-checkbox-checked: #4a4741;
+  --sumi-checkbox-check: #ffffff;
+  --sumi-scrollbar-thumb: rgba(27, 27, 27, 0.18);
+  --sumi-scrollbar-thumb-hover: rgba(27, 27, 27, 0.32);
+  --sumi-enso-opacity: 0.96;
+
+  /* Sumi-wash diff tones */
+  --sumi-diff-add-bg: #e1eddc;
+  --sumi-diff-add-num: #d8e6d2;
+  --sumi-diff-add-emph: rgba(63, 107, 58, 0.18);
+  --sumi-diff-add-fg: #3f6b3a;
+  --sumi-diff-del-bg: #f6deda;
+  --sumi-diff-del-num: #eed0cb;
+  --sumi-diff-del-emph: rgba(178, 58, 46, 0.18);
+  --sumi-diff-del-fg: #a33327;
+
+  /* Status badge pills */
+  --sumi-badge-running-bg: #e6e1d6;
+  --sumi-badge-running-fg: #1b1b1b;
+  --sumi-badge-done-bg: #e3ebd9;
+  --sumi-badge-done-fg: #3f6b3a;
+  --sumi-badge-failed-bg: #f3dcd8;
+  --sumi-badge-failed-fg: #9e2f24;
+  --sumi-badge-waiting-fg: #b23a2e;
+  --sumi-badge-waiting-border: #b23a2e;
+
+  /* Typography */
+  --sumi-font-serif:
+    "Noto Serif JP", "Noto Serif SC", "Source Han Serif SC", "Source Han Serif",
+    "Hiragino Mincho ProN", "Yu Mincho", "YuMincho", "Songti SC", Georgia, "Times New Roman", serif;
+  --font-family-sans:
+    "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-family-mono:
+    "JetBrains Mono", "Cascadia Code", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Paper grain & ambient desk wash */
+  --sumi-paper-opacity: 0.055;
+  --sumi-paper-blend: multiply;
+  --sumi-paper: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch' result='a'/%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.012 .18' numOctaves='2' seed='9' stitchTiles='stitch' result='b'/%3E%3CfeBlend in='a' in2='b' mode='multiply'/%3E%3CfeColorMatrix values='0 0 0 0 .40 0 0 0 0 .35 0 0 0 0 .27 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E");
+  --sumi-ambient-gradient: radial-gradient(
+    120% 90% at 50% 0%,
+    rgba(255, 252, 244, 0.22) 0%,
+    rgba(239, 234, 223, 0) 68%,
+    rgba(142, 138, 128, 0.06) 100%
+  );
+
+  /* Signature SVG masks & stamps */
+  --sumi-enso-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cfilter id='d'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' seed='3' result='n'/%3E%3CfeDisplacementMap in='SourceGraphic' in2='n' scale='2.2'/%3E%3C/filter%3E%3Cpath filter='url(%23d)' d='M70.0 17.9 L67.4 14.8 L64.3 11.9 L60.7 9.2 L56.7 7.8 L52.4 7.3 L48.1 7.2 L43.8 7.5 L39.6 8.3 L35.5 9.6 L31.5 11.2 L27.7 13.3 L24.2 15.8 L20.9 18.6 L18.0 21.7 L15.4 25.1 L13.2 28.7 L11.3 32.6 L9.9 36.6 L8.9 40.7 L8.3 44.9 L8.2 49.1 L8.5 53.3 L9.2 57.4 L10.3 61.4 L11.8 65.3 L13.6 68.9 L15.8 72.4 L18.3 75.6 L21.1 78.6 L24.2 81.3 L27.5 83.6 L31.0 85.6 L34.7 87.3 L38.6 88.6 L42.5 89.5 L46.5 90.0 L50.5 90.1 L54.5 89.8 L58.5 89.2 L62.4 88.1 L66.2 86.7 L69.8 85.0 L73.2 82.8 L76.4 80.4 L79.3 77.6 L82.0 74.5 L84.3 71.2 L86.3 67.7 L87.8 64.0 L89.0 60.1 L89.8 56.1 L90.2 52.1 L90.2 48.1 L89.7 44.1 L88.8 40.2 L87.5 36.4 L85.9 36.9 L86.7 40.7 L87.1 44.4 L87.2 48.2 L86.8 51.9 L86.1 55.6 L85.1 59.1 L83.8 62.5 L82.1 65.7 L80.2 68.7 L77.9 71.4 L75.5 74.0 L72.8 76.3 L70.0 78.3 L67.0 80.0 L63.8 81.4 L60.6 82.5 L57.2 83.3 L53.9 83.8 L50.4 83.9 L47.0 83.8 L43.7 83.3 L40.4 82.4 L37.2 81.3 L34.1 79.9 L31.2 78.1 L28.5 76.1 L25.9 73.9 L23.6 71.4 L21.6 68.6 L19.8 65.7 L18.4 62.6 L17.3 59.4 L16.5 56.1 L16.0 52.7 L15.9 49.3 L16.2 45.9 L16.8 42.5 L17.8 39.2 L19.1 36.1 L20.7 33.1 L22.6 30.2 L24.7 27.7 L27.2 25.3 L29.8 23.2 L32.7 21.4 L35.7 20.0 L38.8 18.8 L42.0 18.0 L45.3 17.5 L48.6 17.4 L51.8 17.5 L55.1 18.0 L58.3 18.4 L61.9 18.3 L65.5 18.6 L69.2 19.3Z'/%3E%3C/svg%3E");
+  --sumi-brush-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 8' preserveAspectRatio='none'%3E%3Cpath d='M1 4.4 C40 2.6 120 2.0 210 2.8 C290 3.4 350 3.4 399 4.0 C340 4.9 260 5.6 170 5.5 C90 5.4 30 5.4 1 4.4Z'/%3E%3C/svg%3E");
+  --sumi-enso-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cfilter id='d'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' seed='3' result='n'/%3E%3CfeDisplacementMap in='SourceGraphic' in2='n' scale='2.2'/%3E%3C/filter%3E%3Cpath filter='url(%23d)' fill='%231B1B1B' d='M70.0 17.9 L67.4 14.8 L64.3 11.9 L60.7 9.2 L56.7 7.8 L52.4 7.3 L48.1 7.2 L43.8 7.5 L39.6 8.3 L35.5 9.6 L31.5 11.2 L27.7 13.3 L24.2 15.8 L20.9 18.6 L18.0 21.7 L15.4 25.1 L13.2 28.7 L11.3 32.6 L9.9 36.6 L8.9 40.7 L8.3 44.9 L8.2 49.1 L8.5 53.3 L9.2 57.4 L10.3 61.4 L11.8 65.3 L13.6 68.9 L15.8 72.4 L18.3 75.6 L21.1 78.6 L24.2 81.3 L27.5 83.6 L31.0 85.6 L34.7 87.3 L38.6 88.6 L42.5 89.5 L46.5 90.0 L50.5 90.1 L54.5 89.8 L58.5 89.2 L62.4 88.1 L66.2 86.7 L69.8 85.0 L73.2 82.8 L76.4 80.4 L79.3 77.6 L82.0 74.5 L84.3 71.2 L86.3 67.7 L87.8 64.0 L89.0 60.1 L89.8 56.1 L90.2 52.1 L90.2 48.1 L89.7 44.1 L88.8 40.2 L87.5 36.4 L85.9 36.9 L86.7 40.7 L87.1 44.4 L87.2 48.2 L86.8 51.9 L86.1 55.6 L85.1 59.1 L83.8 62.5 L82.1 65.7 L80.2 68.7 L77.9 71.4 L75.5 74.0 L72.8 76.3 L70.0 78.3 L67.0 80.0 L63.8 81.4 L60.6 82.5 L57.2 83.3 L53.9 83.8 L50.4 83.9 L47.0 83.8 L43.7 83.3 L40.4 82.4 L37.2 81.3 L34.1 79.9 L31.2 78.1 L28.5 76.1 L25.9 73.9 L23.6 71.4 L21.6 68.6 L19.8 65.7 L18.4 62.6 L17.3 59.4 L16.5 56.1 L16.0 52.7 L15.9 49.3 L16.2 45.9 L16.8 42.5 L17.8 39.2 L19.1 36.1 L20.7 33.1 L22.6 30.2 L24.7 27.7 L27.2 25.3 L29.8 23.2 L32.7 21.4 L35.7 20.0 L38.8 18.8 L42.0 18.0 L45.3 17.5 L48.6 17.4 L51.8 17.5 L55.1 18.0 L58.3 18.4 L61.9 18.3 L65.5 18.6 L69.2 19.3Z'/%3E%3C/svg%3E");
+  --sumi-seal-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' seed='5' result='n'/%3E%3CfeDisplacementMap in='SourceGraphic' in2='n' scale='.9'/%3E%3C/filter%3E%3Cg filter='url(%23s)'%3E%3Crect x='1' y='1' width='22' height='22' rx='2.2' fill='%23B23A2E'/%3E%3Crect x='3' y='3' width='18' height='18' rx='1.2' fill='none' stroke='%23FBF4EA' stroke-width='.9'/%3E%3Cpath fill='%23FBF4EA' d='M15.4 6.5 L14.5 5.3 L13.2 4.5 L11.7 4.3 L10.1 4.5 L8.6 5.0 L7.3 5.7 L6.1 6.8 L5.2 8.1 L4.6 9.5 L4.3 11.1 L4.3 12.6 L4.6 14.1 L5.2 15.5 L6.1 16.8 L7.2 17.9 L8.4 18.7 L9.8 19.3 L11.3 19.6 L12.9 19.6 L14.4 19.3 L15.8 18.7 L17.1 17.9 L18.2 16.8 L19.1 15.5 L19.7 14.0 L20.0 12.4 L19.9 10.8 L19.5 9.3 L19.1 9.4 L19.3 10.9 L19.1 12.4 L18.7 13.7 L18.1 15.0 L17.3 16.0 L16.3 16.9 L15.1 17.5 L13.9 18.0 L12.7 18.1 L11.5 18.1 L10.3 17.8 L9.2 17.3 L8.2 16.6 L7.3 15.8 L6.7 14.8 L6.3 13.6 L6.1 12.5 L6.1 11.3 L6.4 10.1 L7.0 9.1 L7.7 8.2 L8.6 7.5 L9.6 7.0 L10.7 6.7 L11.8 6.6 L12.8 6.8 L13.9 6.8 L15.2 7.0Z'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+:root.dark[data-ui-style="enso-sumi"] {
+  /* Palette: Dark · Sumi Night */
+  --canvas: #161513;
+  --background: #1a1916;
+  --card: #211f1b;
+  --card-foreground: #ece6d8;
+  --popover: #26231f;
+  --popover-foreground: #ece6d8;
+  --sunken: #131210;
+  --foreground: #ece6d8;
+  --muted-foreground: #a8a294;
+  --subtle-foreground: #949084;
+  --sumi-greywash: #5e5a51;
+  --border: #36322b;
+  --input: #4a453c;
+  --secondary: #2a2722;
+  --secondary-foreground: #ece6d8;
+  --muted: #2a2722;
+  --accent: #312d27;
+  --accent-foreground: #ece6d8;
+
+  --sumi-tray-surface: #1a1916;
+  --sumi-plate-border: #2c2924;
+
+  /* Cinnabar & dark seal */
+  --brand: #e0614f;
+  --brand-foreground: #ffffff;
+  --primary: #c2412f;
+  --primary-foreground: #ffffff;
+  --sumi-primary-hover: #d04a37;
+  --sumi-accent-text: #e66a57;
+  --sumi-seal: #c2412f;
+  --ring: rgba(230, 106, 87, 0.5);
+  --destructive: #c2412f;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #ef8576;
+  --success: #8fb47f;
+  --success-foreground: #161513;
+  --warning: #d9a94e;
+  --warning-foreground: #161513;
+  --info: #8fa9c9;
+  --info-foreground: #161513;
+
+  /* Dark paper elevation */
+  --elevation-float:
+    0 1px 0 rgba(0, 0, 0, 0.4),
+    0 14px 32px -10px rgba(0, 0, 0, 0.65);
+  --sumi-card-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+  --sumi-backdrop: rgba(0, 0, 0, 0.5);
+  --sumi-focus-border: rgba(236, 230, 216, 0.6);
+  --sumi-checkbox-checked: #a8a294;
+  --sumi-checkbox-check: #161513;
+  --sumi-scrollbar-thumb: rgba(236, 230, 216, 0.16);
+  --sumi-scrollbar-thumb-hover: rgba(236, 230, 216, 0.28);
+  --sumi-enso-opacity: 0.92;
+
+  /* Dark sumi-wash diff tones */
+  --sumi-diff-add-bg: rgba(143, 180, 127, 0.16);
+  --sumi-diff-add-num: rgba(143, 180, 127, 0.22);
+  --sumi-diff-add-emph: rgba(143, 180, 127, 0.28);
+  --sumi-diff-add-fg: #a3c495;
+  --sumi-diff-del-bg: rgba(224, 97, 79, 0.16);
+  --sumi-diff-del-num: rgba(224, 97, 79, 0.22);
+  --sumi-diff-del-emph: rgba(224, 97, 79, 0.28);
+  --sumi-diff-del-fg: #ef8576;
+
+  /* Dark status badge pills */
+  --sumi-badge-running-bg: #2e2b25;
+  --sumi-badge-running-fg: #ece6d8;
+  --sumi-badge-done-bg: rgba(143, 180, 127, 0.16);
+  --sumi-badge-done-fg: #a3c495;
+  --sumi-badge-failed-bg: rgba(224, 97, 79, 0.16);
+  --sumi-badge-failed-fg: #ef8576;
+  --sumi-badge-waiting-fg: #e66a57;
+  --sumi-badge-waiting-border: #e0614f;
+
+  /* Dark paper grain (pale gofun fibers, screen blend) */
+  --sumi-paper-opacity: 0.04;
+  --sumi-paper-blend: screen;
+  --sumi-paper: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch' result='a'/%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.012 .18' numOctaves='2' seed='9' stitchTiles='stitch' result='b'/%3E%3CfeBlend in='a' in2='b' mode='multiply'/%3E%3CfeColorMatrix values='0 0 0 0 .92 0 0 0 0 .88 0 0 0 0 .80 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E");
+  --sumi-ambient-gradient: radial-gradient(
+    120% 90% at 50% 0%,
+    rgba(236, 230, 216, 0.03) 0%,
+    rgba(22, 21, 19, 0) 70%
+  );
+  --sumi-enso-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cfilter id='d'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' seed='3' result='n'/%3E%3CfeDisplacementMap in='SourceGraphic' in2='n' scale='2.2'/%3E%3C/filter%3E%3Cpath filter='url(%23d)' fill='%23ECE6D8' fill-opacity='.92' d='M70.0 17.9 L67.4 14.8 L64.3 11.9 L60.7 9.2 L56.7 7.8 L52.4 7.3 L48.1 7.2 L43.8 7.5 L39.6 8.3 L35.5 9.6 L31.5 11.2 L27.7 13.3 L24.2 15.8 L20.9 18.6 L18.0 21.7 L15.4 25.1 L13.2 28.7 L11.3 32.6 L9.9 36.6 L8.9 40.7 L8.3 44.9 L8.2 49.1 L8.5 53.3 L9.2 57.4 L10.3 61.4 L11.8 65.3 L13.6 68.9 L15.8 72.4 L18.3 75.6 L21.1 78.6 L24.2 81.3 L27.5 83.6 L31.0 85.6 L34.7 87.3 L38.6 88.6 L42.5 89.5 L46.5 90.0 L50.5 90.1 L54.5 89.8 L58.5 89.2 L62.4 88.1 L66.2 86.7 L69.8 85.0 L73.2 82.8 L76.4 80.4 L79.3 77.6 L82.0 74.5 L84.3 71.2 L86.3 67.7 L87.8 64.0 L89.0 60.1 L89.8 56.1 L90.2 52.1 L90.2 48.1 L89.7 44.1 L88.8 40.2 L87.5 36.4 L85.9 36.9 L86.7 40.7 L87.1 44.4 L87.2 48.2 L86.8 51.9 L86.1 55.6 L85.1 59.1 L83.8 62.5 L82.1 65.7 L80.2 68.7 L77.9 71.4 L75.5 74.0 L72.8 76.3 L70.0 78.3 L67.0 80.0 L63.8 81.4 L60.6 82.5 L57.2 83.3 L53.9 83.8 L50.4 83.9 L47.0 83.8 L43.7 83.3 L40.4 82.4 L37.2 81.3 L34.1 79.9 L31.2 78.1 L28.5 76.1 L25.9 73.9 L23.6 71.4 L21.6 68.6 L19.8 65.7 L18.4 62.6 L17.3 59.4 L16.5 56.1 L16.0 52.7 L15.9 49.3 L16.2 45.9 L16.8 42.5 L17.8 39.2 L19.1 36.1 L20.7 33.1 L22.6 30.2 L24.7 27.7 L27.2 25.3 L29.8 23.2 L32.7 21.4 L35.7 20.0 L38.8 18.8 L42.0 18.0 L45.3 17.5 L48.6 17.4 L51.8 17.5 L55.1 18.0 L58.3 18.4 L61.9 18.3 L65.5 18.6 L69.2 19.3Z'/%3E%3C/svg%3E");
+  --sumi-seal-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' seed='5' result='n'/%3E%3CfeDisplacementMap in='SourceGraphic' in2='n' scale='.9'/%3E%3C/filter%3E%3Cg filter='url(%23s)'%3E%3Crect x='1' y='1' width='22' height='22' rx='2.2' fill='%23C2412F'/%3E%3Crect x='3' y='3' width='18' height='18' rx='1.2' fill='none' stroke='%23FBF4EA' stroke-width='.9'/%3E%3Cpath fill='%23FBF4EA' d='M15.4 6.5 L14.5 5.3 L13.2 4.5 L11.7 4.3 L10.1 4.5 L8.6 5.0 L7.3 5.7 L6.1 6.8 L5.2 8.1 L4.6 9.5 L4.3 11.1 L4.3 12.6 L4.6 14.1 L5.2 15.5 L6.1 16.8 L7.2 17.9 L8.4 18.7 L9.8 19.3 L11.3 19.6 L12.9 19.6 L14.4 19.3 L15.8 18.7 L17.1 17.9 L18.2 16.8 L19.1 15.5 L19.7 14.0 L20.0 12.4 L19.9 10.8 L19.5 9.3 L19.1 9.4 L19.3 10.9 L19.1 12.4 L18.7 13.7 L18.1 15.0 L17.3 16.0 L16.3 16.9 L15.1 17.5 L13.9 18.0 L12.7 18.1 L11.5 18.1 L10.3 17.8 L9.2 17.3 L8.2 16.6 L7.3 15.8 L6.7 14.8 L6.3 13.6 L6.1 12.5 L6.1 11.3 L6.4 10.1 L7.0 9.1 L7.7 8.2 L8.6 7.5 L9.6 7.0 L10.7 6.7 L11.8 6.6 L12.8 6.8 L13.9 6.8 L15.2 7.0Z'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+/* ============================================================================
+   1B. CUSTOM BACKGROUND IMAGE FIDELITY (html.bg-image-enabled — Spec §1)
+   Window-level panes stay transparent (globals --bg-panel-alpha: 0) and unblurred
+   so the user's wallpaper opacity, blur, and mask sliders are the sole authority.
+   Local surfaces derive their alpha directly from --bg-code-alpha / --bg-composer-alpha.
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"].bg-image-enabled {
+  --sumi-card-surface: oklch(from var(--card) l c h / calc(var(--bg-code-alpha, 0.65) * 0.6));
+  --sumi-dock-surface: oklch(from var(--card) l c h / var(--bg-composer-alpha, 0.6));
+  --sumi-tray-surface: oklch(from var(--canvas) l c h / var(--bg-composer-alpha, 0.6));
+  --sumi-sunken-surface: oklch(from var(--sunken) l c h / var(--bg-code-alpha, 0.65));
+  --sumi-trace-hover: oklch(from var(--accent) l c h / 0.55);
+  --sumi-trace-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+:root.dark[data-ui-style="enso-sumi"].bg-image-enabled {
+  --sumi-trace-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+/* ============================================================================
+   2. AMBIENT RICE-PAPER GRAIN OVERLAY (EnsoSumiChrome)
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="enso-sumi-chrome"] {
+  z-index: 5;
+  pointer-events: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="enso-sumi-ambient"] {
+  background: var(--sumi-ambient-gradient);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="enso-sumi-grain"] {
+  background-image: var(--sumi-paper);
+  background-repeat: repeat;
+  background-size: 260px 260px;
+  opacity: var(--sumi-paper-opacity);
+  mix-blend-mode: var(--sumi-paper-blend);
+}
+
+/* Belt-and-suspenders guard: suppress paper grain in browser-hole or custom wallpaper mode */
+:root[data-ui-style="enso-sumi"].enso-browser-hole-active [data-ui-slot="enso-sumi-chrome"],
+:root[data-ui-style="enso-sumi"].bg-image-enabled [data-ui-slot="enso-sumi-chrome"] {
+  display: none;
+}
+
+/* ============================================================================
+   3. SHELL, PANES, WINDOWS TITLEBAR & SESSION TABS
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"] body {
+  font-family: var(--font-family-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Unified Windows/desktop TitleBar: Washi canvas normally; transparent in bg-image mode
+   so user wallpaper sliders govern uniformly while useNativeWindowControls syncs ink — □ × */
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled):not(.enso-browser-hole-active)
+  [data-enso="canvas"]
+  > [data-enso="title-bar"] {
+  background-color: var(--canvas);
+  color: var(--foreground);
+  border-bottom-color: var(--border);
+}
+
+:root[data-ui-style="enso-sumi"].bg-image-enabled
+  :is(
+    [data-enso="workbench"],
+    [data-enso="main"],
+    [data-enso="title-bar"],
+    [data-enso="sidebar"],
+    [data-enso="side-panel"],
+    [data-enso="settings-view"],
+    [data-enso="settings-nav"],
+    [data-enso="settings-content"]
+  ) {
+  background-color: var(--color-background);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-ui-style="enso-sumi"].bg-image-enabled [data-enso="title-bar"] {
+  color: var(--foreground);
+}
+
+/* Flush-pane layout (spec §0): eliminate outer 8px right/bottom gutters so panes
+   meet the window edges cleanly with crisp 1px top/left hairlines */
+:root[data-ui-style="enso-sumi"] [data-enso="workbench"] > div:has(> [data-enso="main"]) {
+  margin: 0;
+  padding: 0;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="main"],
+:root[data-ui-style="enso-sumi"] [data-enso="settings-content"] {
+  margin-right: 0;
+  margin-bottom: 0;
+  background-color: var(--color-background);
+  border-radius: 0;
+  box-shadow: none;
+  border-top: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="side-panel"] {
+  border-radius: 0;
+  box-shadow: var(--elevation-surface);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="title-bar"] {
+  color: var(--foreground);
+  border-bottom-color: var(--border);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="sidebar-toggle"],
+:root[data-ui-style="enso-sumi"] [data-enso="search-button"],
+:root[data-ui-style="enso-sumi"] [data-enso="new-session"],
+:root[data-ui-style="enso-sumi"] [data-ui-slot="side-panel-toggle"],
+:root[data-ui-style="enso-sumi"] [data-ui-slot="chat-wide-toggle"] {
+  border-radius: 6px;
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="sidebar-toggle"]:hover,
+:root[data-ui-style="enso-sumi"] [data-enso="search-button"]:hover,
+:root[data-ui-style="enso-sumi"] [data-enso="new-session"]:hover,
+:root[data-ui-style="enso-sumi"] [data-ui-slot="side-panel-toggle"]:hover,
+:root[data-ui-style="enso-sumi"] [data-ui-slot="chat-wide-toggle"]:hover {
+  background-color: var(--sumi-trace-hover);
+  color: var(--foreground);
+}
+
+/* Header session tabs: paper chips */
+:root[data-ui-style="enso-sumi"] [data-session-tab] {
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: var(--sumi-dock-surface);
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  box-shadow: var(--sumi-card-shadow);
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-session-tab]:hover {
+  background-color: color-mix(in oklab, var(--accent) 60%, var(--sumi-dock-surface));
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-session-tab][data-active] {
+  background-color: var(--accent);
+  border-color: var(--input);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-session-tab][data-active] > div:last-child {
+  --tw-gradient-from: var(--accent);
+}
+
+:root[data-ui-style="enso-sumi"] [data-session-tab]:not([data-active]) > div:last-child {
+  --tw-gradient-from: var(--sumi-dock-surface);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="header-session-tabs"] > button {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: var(--sumi-dock-surface);
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="header-session-tabs"] > button:hover {
+  background-color: var(--sumi-trace-hover);
+  color: var(--foreground);
+}
+
+/* Main card top tab strip (CoworkerTabs / ChromeRow) */
+:root[data-ui-style="enso-sumi"] [data-enso="session-tabs"] {
+  border-bottom-color: var(--border);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="session-tabs"] button.bg-muted {
+  background-color: var(--sumi-trace-hover);
+  color: var(--foreground);
+  border-radius: 4px;
+}
+
+/* ============================================================================
+   4. SIDEBAR, BRAND MARK, WIDGETS & HANKO SEAL FOOTER
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"] [data-enso="sidebar"] {
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+/* Expanded sidebar top brand header: hand-brushed ensō + EnsoCode wordmark */
+:root[data-ui-style="enso-sumi"]
+  [data-enso="sidebar"]
+  > div:has(> [data-enso="sidebar-scroll"])::before {
+  content: "EnsoCode";
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 36px;
+  padding: 2px 12px 6px 40px;
+  margin-bottom: 2px;
+  font-family: var(--font-family-sans);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--foreground);
+  background-image: var(--sumi-enso-svg);
+  background-repeat: no-repeat;
+  background-position: 11px 6px;
+  background-size: 21px 21px;
+  border-bottom: 1px solid var(--border);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="section-header"] {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--subtle-foreground);
+}
+
+/* Sidebar group tabs ("All / Recent" / "全部 / 最近"): crisp ink text tabs with hairline underline */
+:root[data-ui-style="enso-sumi"] [data-enso="group-chip"] {
+  border-radius: 0;
+  background-color: transparent;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="group-chip"]:hover {
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="group-chip"][data-active] {
+  background-color: transparent;
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+/* Secretary card in sidebar */
+:root[data-ui-style="enso-sumi"] [data-enso="secretary-row"] {
+  border-radius: 6px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="secretary-row"]:hover {
+  background-color: color-mix(in oklab, var(--sumi-trace-hover) 70%, transparent);
+}
+
+/* Year-in-Review nudge card in sidebar */
+:root[data-ui-style="enso-sumi"] [data-enso="year-in-review-card"] {
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: var(--sumi-dock-surface);
+  box-shadow: var(--sumi-card-shadow);
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="project-row"] {
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="project-row"]:hover {
+  background-color: color-mix(in oklab, var(--sumi-trace-hover) 65%, transparent);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="session-row"] {
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="session-row"]:hover {
+  background-color: color-mix(in oklab, var(--sumi-trace-hover) 65%, transparent);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="session-row"][data-active] {
+  background-color: var(--sumi-trace-hover);
+  color: var(--foreground);
+  font-weight: 500;
+  box-shadow: inset 2px 0 0 var(--foreground);
+}
+
+/* Session status dots: 7px vermilion for active/attention, grey wash for idle */
+:root[data-ui-style="enso-sumi"] [data-enso="session-status"][data-tone="running"],
+:root[data-ui-style="enso-sumi"] [data-enso="session-status"][data-tone="attention"] {
+  width: 7px;
+  height: 7px;
+  background-color: var(--brand);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="session-status"][data-tone="failed"] {
+  width: 7px;
+  height: 7px;
+  background-color: var(--destructive);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="session-status"][data-tone="idle"] {
+  width: 7px;
+  height: 7px;
+  border-color: var(--sumi-greywash);
+}
+
+/* Sidebar footer with vermilion hanko seal stamped on the right */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="sidebar-footer"] {
+  border-top: 1px solid var(--border);
+  padding: 6px 8px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="sidebar-footer"]::after {
+  content: "";
+  display: block;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  margin-left: 4px;
+  background-image: var(--sumi-seal-svg);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+/* ============================================================================
+   5. CHAT TIMELINE: PROSE (L0), LEDGER (L1), TRACE LINES (L2) & TOOL CARDS (L3)
+   ============================================================================ */
+
+/* User bubble: quiet aged paper fill (globals --bg-composer-alpha in bg-image mode) */
+:root[data-ui-style="enso-sumi"] [data-slot="user-bubble"] {
+  color: var(--foreground);
+  border-radius: 6px;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-slot="user-bubble"] {
+  background-color: var(--muted);
+}
+
+/* L0 — Assistant prose: ink typography, serif headings (>=14px), warm brush <hr> */
+:root[data-ui-style="enso-sumi"] [data-enso="message-assistant"] {
+  color: var(--foreground);
+  line-height: 1.6;
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+:root[data-ui-style="enso-sumi"] .chat-prose :is(h1, h2, h3) {
+  font-family: var(--sumi-font-serif);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] .chat-prose a {
+  color: var(--sumi-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+:root[data-ui-style="enso-sumi"] .chat-prose :not(pre) > code {
+  background-color: var(--sumi-sunken-surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--font-family-mono);
+  padding: 0.08em 0.35em;
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] .chat-prose hr {
+  height: 6px;
+  border: 0;
+  margin: 18px 0;
+  background-color: var(--sumi-greywash);
+  opacity: 0.55;
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="code-block"] {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-enso="code-block"] {
+  background-color: var(--sunken);
+}
+
+/* L1 — Work summary ledger line: serif label + meta + tapered brush rule + chevron */
+:root[data-ui-style="enso-sumi"] button[data-ui-slot="work-summary"] {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  margin-top: 12px;
+  margin-bottom: 4px;
+  padding: 0 2px;
+  background-color: transparent;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: none;
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+:root[data-ui-style="enso-sumi"] button[data-ui-slot="work-summary"] > span:first-child {
+  display: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  button[data-ui-slot="work-summary"]
+  [data-ui-slot="tool-label"] {
+  font-family: var(--sumi-font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"]
+  button[data-ui-slot="work-summary"]
+  [data-ui-slot="tool-summary"] {
+  flex: 0 1 auto;
+  font-family: var(--font-family-sans);
+  font-size: 12px;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="enso-sumi"] button[data-ui-slot="work-summary"]::after {
+  content: "";
+  order: 2;
+  flex: 1;
+  min-width: 24px;
+  height: 5px;
+  background-color: var(--sumi-greywash);
+  opacity: 0.5;
+  pointer-events: none;
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+:root[data-ui-style="enso-sumi"]
+  button[data-ui-slot="work-summary"]:has(.animate-pulse)::after {
+  background-color: var(--foreground);
+  opacity: 0.35;
+}
+
+:root[data-ui-style="enso-sumi"]
+  button[data-ui-slot="work-summary"]
+  [data-ui-slot="tool-chevron"] {
+  order: 3;
+  width: 12px;
+  height: 12px;
+  color: var(--sumi-greywash);
+  opacity: 0.85;
+}
+
+:root[data-ui-style="enso-sumi"]
+  button[data-ui-slot="work-summary"]:hover
+  [data-ui-slot="tool-chevron"] {
+  color: var(--foreground);
+  opacity: 1;
+}
+
+/* L2 — Thinking row: unboxed 28px trace line with hand-brushed ensō indicator */
+:root[data-ui-style="enso-sumi"] [data-enso="thinking"] {
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="thinking"] > button:first-child {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  gap: 8px;
+  border: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  color: var(--muted-foreground);
+  box-shadow: none;
+  font-size: 12.5px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="thinking"] > button:first-child:hover {
+  background-color: var(--sumi-trace-hover);
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="thinking"] > button:first-child > span:first-child {
+  position: relative;
+  width: 13px;
+  height: 13px;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="thinking"]
+  > button:first-child
+  > span:first-child
+  > svg {
+  display: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="thinking"]
+  > button:first-child
+  > span:first-child::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-color: var(--subtle-foreground);
+  -webkit-mask: var(--sumi-enso-mask) center / contain no-repeat;
+  mask: var(--sumi-enso-mask) center / contain no-repeat;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="thinking"][data-live]
+  > button:first-child
+  > span:first-child::before {
+  background-color: var(--brand);
+  animation:
+    sumi-enso-spin 2.4s linear infinite,
+    sumi-enso-breathe 1.8s ease-in-out infinite;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="thinking"] > button:first-child > svg:last-child {
+  margin-left: auto;
+  width: 12px;
+  height: 12px;
+  color: var(--sumi-greywash);
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="thinking"]
+  > :not(button):not(:has([data-enso="thinking-collapse"])) {
+  margin-left: 22px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 20px;
+  color: var(--muted-foreground);
+}
+
+/* L2 — Collapsed tool trace line & plain tool-group: full-width unboxed line with dotted leader */
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:not(:has(> [data-ui-slot="tool-body"])) {
+  margin: 1px 0;
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:not(:has(> [data-ui-slot="tool-body"]))
+  [data-ui-slot="tool-header-button"],
+:root[data-ui-style="enso-sumi"] button[data-ui-slot="tool-group"] {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  gap: 8px;
+  border: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  box-shadow: none;
+  transition: background-color var(--duration-quick) ease;
+}
+
+:root[data-ui-style="enso-sumi"] button[data-ui-slot="tool-group"] {
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:not(:has(> [data-ui-slot="tool-body"]))
+  [data-ui-slot="tool-header-button"]:hover,
+:root[data-ui-style="enso-sumi"] button[data-ui-slot="tool-group"]:hover {
+  background-color: var(--sumi-trace-hover);
+}
+
+/* StepDot tuning: 5px grey wash (ok), vermilion (running), dried shu (error) */
+:root[data-ui-style="enso-sumi"]
+  :is([data-ui-slot="tool-header-button"], button[data-ui-slot="tool-group"])
+  > span:first-child
+  > span {
+  width: 5px;
+  height: 5px;
+  background-color: var(--sumi-greywash);
+  opacity: 1;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"][data-tool-state="running"]
+  [data-ui-slot="tool-header-button"]
+  > span:first-child
+  > span {
+  width: 8px;
+  height: 8px;
+  background-color: transparent;
+  border-color: var(--border);
+  border-top-color: var(--brand);
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"][data-tool-state="error"]
+  [data-ui-slot="tool-header-button"]
+  > span:first-child
+  > span {
+  background-color: var(--destructive-text);
+}
+
+:root[data-ui-style="enso-sumi"]
+  :is([data-ui-slot="tool-header-button"], button[data-ui-slot="tool-group"])
+  [data-ui-slot="tool-label"] {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"]
+  :is([data-ui-slot="tool-header-button"], button[data-ui-slot="tool-group"])
+  [data-ui-slot="tool-summary"] {
+  flex: 0 1 auto;
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+/* Error trace lines read red through text color only (zero red boxes) */
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"][data-tool-state="error"]
+  [data-ui-slot="tool-label"],
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"][data-tool-state="error"]
+  [data-ui-slot="tool-summary"] {
+  color: var(--destructive-text);
+}
+
+/* Sumi signature: table-of-contents dotted leader connecting target to duration */
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:not(:has(> [data-ui-slot="tool-body"]))
+  [data-ui-slot="tool-meta"] {
+  flex: 1 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:not(:has(> [data-ui-slot="tool-body"]))
+  [data-ui-slot="tool-meta"]::before {
+  content: "";
+  flex: 1;
+  min-width: 16px;
+  border-bottom: 1.5px dotted var(--input);
+  transform: translateY(2px);
+}
+
+:root[data-ui-style="enso-sumi"]
+  :is([data-ui-slot="tool-header-button"], button[data-ui-slot="tool-group"])
+  [data-ui-slot="tool-chevron"] {
+  width: 12px;
+  height: 12px;
+  color: var(--sumi-greywash);
+  opacity: 0.7;
+}
+
+:root[data-ui-style="enso-sumi"]
+  :is([data-ui-slot="tool-header-button"], button[data-ui-slot="tool-group"]):hover
+  [data-ui-slot="tool-chevron"] {
+  opacity: 1;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-ui-slot="tool-header-button"]:not(:has([data-ui-slot="tool-meta"]))
+  [data-ui-slot="tool-chevron"],
+:root[data-ui-style="enso-sumi"] button[data-ui-slot="tool-group"] [data-ui-slot="tool-chevron"] {
+  margin-left: auto;
+}
+
+/* L3 — Expanded tool = ONE unified paper card (header + brush divider + body) */
+:root[data-ui-style="enso-sumi"] [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"]) {
+  position: relative;
+  overflow: hidden;
+  margin: 6px 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: var(--sumi-card-surface);
+  box-shadow: var(--sumi-card-shadow);
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"])
+  > [data-ui-slot="tool-header"] {
+  position: relative;
+  min-height: 36px;
+  padding: 0 6px 0 2px;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"])
+  > [data-ui-slot="tool-header"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 4px;
+  background-color: var(--sumi-greywash);
+  opacity: 0.45;
+  pointer-events: none;
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"])
+  [data-ui-slot="tool-header-button"] {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  gap: 8px;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"])
+  [data-ui-slot="tool-meta"] {
+  margin-left: 6px;
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"])
+  [data-ui-slot="tool-chevron"] {
+  margin-left: auto;
+  opacity: 1;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"])
+  > [data-ui-slot="tool-header"]
+  > button:not([data-ui-slot="tool-header-button"]) {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="tool-row"] > [data-ui-slot="tool-body"] {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background-color: transparent;
+  text-shadow: none;
+}
+
+/* Command / terminal body: inset rice-paper plate (globals --bg-code-alpha in bg-image mode) */
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"][data-tool-kind="command"]
+  > [data-ui-slot="tool-body"]
+  [data-slot="terminal-output"] {
+  margin: 8px 10px 10px;
+  border: 1px solid var(--sumi-plate-border);
+  border-radius: 4px;
+  font-family: var(--font-family-mono);
+  font-size: 11.5px;
+  line-height: 18px;
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled)
+  [data-enso="tool-row"][data-tool-kind="command"]
+  > [data-ui-slot="tool-body"]
+  [data-slot="terminal-output"] {
+  background-color: var(--sunken);
+}
+
+/* Diff tool body: flush to card edges with no double top border */
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"][data-tool-kind="diff"]
+  > [data-ui-slot="tool-body"]
+  [data-ui-slot="diff-panel"] {
+  border-top: 0;
+}
+
+/* Expanded explore group body */
+:root[data-ui-style="enso-sumi"]
+  :is(button[data-ui-slot="work-summary"], button[data-ui-slot="tool-group"])
+  + [data-ui-slot="tool-body"] {
+  margin: 4px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background-color: var(--sumi-card-surface);
+  box-shadow: var(--sumi-card-shadow);
+  text-shadow: none;
+}
+
+/* ============================================================================
+   5B. MEDIA CARDS (image_view, read image, generated images — Spec §5)
+   ============================================================================ */
+
+/* Content-hugging mounted-print card (no giant dead horizontal box) */
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"][data-tool-kind="media"]:has(> [data-ui-slot="tool-body"]),
+:root[data-ui-style="enso-sumi"]
+  [data-enso="tool-row"]:has(> [data-ui-slot="tool-body"] [data-slot="read-image"]) {
+  width: fit-content;
+  max-width: 100%;
+  min-width: min(100%, 320px);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="tool-media-frame"],
+:root[data-ui-style="enso-sumi"] [data-slot="read-image"] {
+  width: auto;
+  padding: 10px 10px 0;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="tool-media-frame"] img,
+:root[data-ui-style="enso-sumi"] [data-slot="read-image"] img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 280px;
+  margin: 0;
+  object-fit: contain;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+/* Single caption line under the image: "W × H · size" (path hidden when 3 facts exist) */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="tool-media-meta"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 0;
+  padding: 7px 2px 9px;
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="tool-media-meta"] > div {
+  margin-top: 0;
+  align-items: center;
+  gap: 0;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="tool-media-meta"] dt {
+  display: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-ui-slot="tool-media-meta"]
+  > div:first-child:nth-last-child(3) {
+  display: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-ui-slot="tool-media-meta"]
+  > div:last-child:not(:first-child)::before {
+  content: "·";
+  margin-right: 8px;
+  color: var(--sumi-greywash);
+}
+
+/* Collapsed image_view placeholder: compact paper chip under the label */
+:root[data-ui-style="enso-sumi"] [data-enso="image-view-placeholder"] {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background-color: var(--sumi-card-surface);
+  color: var(--muted-foreground);
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="image-view-placeholder"]:hover {
+  background-color: var(--sumi-trace-hover);
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="generated-images"] {
+  grid-template-columns: repeat(auto-fill, minmax(160px, max-content));
+}
+
+/* ============================================================================
+   6. TASK CARD & HAND-BRUSHED ENSŌ PROGRESS RING
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-card"] {
+  background-color: var(--sumi-dock-surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px 14px;
+  box-shadow: var(--sumi-card-shadow);
+  text-shadow: none;
+}
+
+/* Hide linear task progress bar on Task cards (replaced by the Ensō brush ring) */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-card"] [data-ui-slot="task-progress-bar"] {
+  display: none;
+}
+
+/* Reveal circular Ensō progress ring driven by --task-progress (0..1) */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-progress-ring"] {
+  --sumi-enso-start: 32deg;
+  --sumi-enso-sweep: 322deg;
+  display: flex;
+  position: relative;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  align-self: flex-start;
+  align-items: center;
+  justify-content: center;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-progress-ring"] > svg {
+  display: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-progress-ring"]::before,
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-progress-ring"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  -webkit-mask: var(--sumi-enso-mask) center / contain no-repeat;
+  mask: var(--sumi-enso-mask) center / contain no-repeat;
+}
+
+/* Track: faint sumi wash of the full brush stroke */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-progress-ring"]::before {
+  background-color: var(--foreground);
+  opacity: 0.12;
+}
+
+/* Ink fill: sweeps counter-clockwise along the painted brush direction */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-progress-ring"]::after {
+  opacity: var(--sumi-enso-opacity);
+  background: conic-gradient(
+    from calc(var(--sumi-enso-start) - var(--task-progress, 0) * var(--sumi-enso-sweep)),
+    var(--foreground) 0 calc(var(--task-progress, 0) * var(--sumi-enso-sweep)),
+    transparent 0
+  );
+  transition: --task-progress 600ms var(--ease-smooth-out);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-progress-ring-label"] {
+  font-family: var(--sumi-font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-card-main"] > div:first-child {
+  font-size: 13px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-card-main"] > div:first-child > span:last-child {
+  margin-left: 0;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-list"] {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-item"] {
+  min-height: 24px;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+/* Task checkboxes: ink-grey checked fill (preserves vermilion budget) */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-item"][data-status="completed"] > svg {
+  width: 14px;
+  height: 14px;
+  margin-top: 0;
+  padding: 2px;
+  border-radius: 3px;
+  background-color: var(--sumi-checkbox-checked);
+  color: var(--sumi-checkbox-check);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-item"][data-status="in_progress"] > svg {
+  width: 14px;
+  height: 14px;
+  margin-top: 0;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-item"][data-status="pending"] > svg {
+  width: 14px;
+  height: 14px;
+  margin-top: 0;
+  color: var(--sumi-greywash);
+}
+
+/* ============================================================================
+   7. APPROVAL CARD, COMPOSER DOCK DRAWER TRAY & SCROLL-TO-BOTTOM (Spec §7–§8)
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"] [data-enso="approval"] {
+  background-color: var(--sumi-dock-surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin-bottom: 8px;
+  box-shadow: var(--sumi-card-shadow);
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-enso="approval"] pre,
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-enso="approval"] .shiki {
+  background-color: var(--sunken) !important;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: var(--font-family-mono);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="approval-actions"] {
+  gap: 8px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-action="allow"] {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 4px;
+  border: 1px solid var(--primary);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-action="allow"]:hover:not(:disabled) {
+  background-color: var(--sumi-primary-hover);
+  border-color: var(--sumi-primary-hover);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-action="allow"]:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-action="deny"] {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 4px;
+  border: 1px solid var(--input);
+  background-color: var(--sumi-dock-surface);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-action="deny"]:hover:not(:disabled) {
+  background-color: var(--sumi-trace-hover);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-action="allow-session"],
+:root[data-ui-style="enso-sumi"] [data-ui-action="revise"],
+:root[data-ui-style="enso-sumi"] [data-ui-action="review"] {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-action="allow-session"]:hover:not(:disabled),
+:root[data-ui-style="enso-sumi"] [data-ui-action="revise"]:hover:not(:disabled),
+:root[data-ui-style="enso-sumi"] [data-ui-action="review"]:hover:not(:disabled) {
+  background-color: var(--sumi-trace-hover);
+  color: var(--foreground);
+}
+
+/* Pinned TodoBar: fallback card when not last in stack; drawer tab when docked on composer */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-bar"] {
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px 6px 12px;
+  background-color: var(--sumi-tray-surface);
+  box-shadow: none;
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="composer-stack"]:has(> [data-ui-slot="task-bar"]:last-child) {
+  margin-bottom: -1px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="composer-stack"] > [data-ui-slot="task-bar"]:last-child {
+  position: relative;
+  z-index: 0;
+  margin: 0 12px 0;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  padding: 6px 10px 6px 12px;
+  background-color: var(--sumi-tray-surface);
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-bar"] [data-ui-slot="task-progress-bar"] {
+  display: block;
+  height: 2px;
+  background-color: var(--border);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="task-bar"] [data-ui-slot="task-progress-fill"] {
+  background-color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="composer-dock"] [data-slot="composer"] {
+  position: relative;
+  z-index: 1;
+}
+
+/* Composer: crisp paper sheet (globals --bg-composer-alpha in bg-image mode), vermilion Send */
+:root[data-ui-style="enso-sumi"] [data-slot="composer"] {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: var(--sumi-card-shadow);
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-slot="composer"] {
+  background-color: var(--card);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="composer"]:focus-within {
+  border-color: var(--sumi-focus-border);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
+/* Keep composer toolbar chips compact so CJK/English labels never clip or truncate */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="composer-toolbar"] > div:first-child {
+  gap: 3px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="composer-toolbar"] button:not([data-ui-slot]) {
+  border-radius: 4px;
+  height: 26px;
+  padding-inline: 6px;
+  font-size: 12px;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-ui-slot="composer-toolbar"]
+  button:not([data-ui-slot]):has(> svg:only-child) {
+  width: 26px;
+  padding-inline: 0;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="composer-send"] {
+  width: 30px;
+  height: 26px;
+  border-radius: 4px;
+  border: 1px solid var(--primary);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="composer-send"]:hover:not(:disabled) {
+  background-color: var(--sumi-primary-hover);
+  border-color: var(--sumi-primary-hover);
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="composer-stop"] {
+  width: 30px;
+  height: 26px;
+  border-radius: 4px;
+  border: 1px solid var(--input);
+  background-color: var(--sumi-dock-surface);
+  color: var(--foreground);
+}
+
+/* Scroll-to-bottom: bottom-right paper button (clear of left-aligned media cards) */
+:root[data-ui-style="enso-sumi"] [data-ui-slot="scroll-to-bottom"] {
+  left: auto;
+  right: 20px;
+  bottom: 12px;
+  translate: none;
+  transform: none;
+  height: 28px;
+  padding: 0 12px;
+  gap: 6px;
+  border-radius: 4px;
+  border: 1px solid var(--input);
+  background-color: var(--color-popover);
+  color: var(--foreground);
+  font-size: 12px;
+  box-shadow: var(--elevation-float);
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="scroll-to-bottom"]:hover {
+  background-color: var(--accent);
+  color: var(--foreground);
+}
+
+/* ============================================================================
+   8. DIFF PANEL (SUMI-WASH LINES & MONO CODE)
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"] [data-ui-slot="diff-panel"] {
+  border-top-color: var(--border);
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-ui-slot="diff-panel"] {
+  background-color: var(--sunken);
+}
+
+:root[data-ui-style="enso-sumi"] diffs-container {
+  --diffs-light-bg: var(--sunken);
+  --diffs-dark-bg: var(--sunken);
+  --diffs-bg: var(--sunken);
+  --diffs-bg-context-override: var(--sunken);
+  --diffs-bg-context-gutter-override: var(--sunken);
+  --diffs-bg-addition-override: var(--sumi-diff-add-bg);
+  --diffs-bg-addition-number-override: var(--sumi-diff-add-num);
+  --diffs-bg-addition-emphasis-override: var(--sumi-diff-add-emph);
+  --diffs-addition-color-override: var(--sumi-diff-add-fg);
+  --diffs-bg-deletion-override: var(--sumi-diff-del-bg);
+  --diffs-bg-deletion-number-override: var(--sumi-diff-del-num);
+  --diffs-bg-deletion-emphasis-override: var(--sumi-diff-del-emph);
+  --diffs-deletion-color-override: var(--sumi-diff-del-fg);
+  --diffs-fg-number-override: var(--subtle-foreground);
+  --diffs-font-family: var(--font-family-mono);
+}
+
+:root[data-ui-style="enso-sumi"].bg-image-enabled diffs-container {
+  --diffs-light-bg: transparent;
+  --diffs-dark-bg: transparent;
+  --diffs-bg: transparent;
+  --diffs-bg-context-override: transparent;
+  --diffs-bg-context-gutter-override: transparent;
+}
+
+/* ============================================================================
+   9. EMPTY NEW CHAT (LARGE HAND-BRUSHED ENSŌ + HANKO SEAL + SERIF HEADLINE)
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="timeline"]
+  .t-stagger
+  .t-stagger-line--1.mb-3
+  > span:not([data-enso]) {
+  --sumi-enso-start: 32deg;
+  --sumi-enso-sweep: 322deg;
+  position: relative;
+  display: inline-block;
+  width: 120px;
+  height: 120px;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="timeline"]
+  .t-stagger
+  .t-stagger-line--1.mb-3
+  > span:not([data-enso])
+  > svg {
+  display: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="timeline"]
+  .t-stagger
+  .t-stagger-line--1.mb-3
+  > span:not([data-enso])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: var(--sumi-enso-opacity);
+  -webkit-mask: var(--sumi-enso-mask) center / contain no-repeat;
+  mask: var(--sumi-enso-mask) center / contain no-repeat;
+  background: conic-gradient(
+    from calc(var(--sumi-enso-start) - var(--sumi-enso-draw) * var(--sumi-enso-sweep)),
+    var(--foreground) 0 calc(var(--sumi-enso-draw) * var(--sumi-enso-sweep)),
+    transparent 0
+  );
+  animation: sumi-enso-draw-in 900ms cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-enso="timeline"]
+  .t-stagger
+  .t-stagger-line--1.mb-3
+  > span:not([data-enso])::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  bottom: 4px;
+  width: 28px;
+  height: 28px;
+  background-image: var(--sumi-seal-svg);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+  transform: rotate(-6deg);
+  opacity: 0.92;
+  animation: sumi-seal-land 180ms ease-out 760ms both;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="timeline"] .t-stagger > p.t-stagger-line--1 {
+  font-family: var(--sumi-font-serif);
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--foreground);
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="timeline"] .t-stagger > .t-stagger-line--3 {
+  position: relative;
+  padding-top: 22px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="timeline"] .t-stagger > .t-stagger-line--3::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 160px;
+  height: 6px;
+  transform: translateX(-50%);
+  background-color: var(--sumi-greywash);
+  opacity: 0.55;
+  pointer-events: none;
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="welcome-suggestion"] {
+  border-radius: 6px;
+  border: 1px solid var(--input);
+  box-shadow: none;
+  transition: background-color var(--duration-quick) ease, border-color var(--duration-quick) ease;
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-slot="welcome-suggestion"] {
+  background-color: var(--card);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="welcome-suggestion"]:hover {
+  transform: none;
+  background-color: var(--sumi-trace-hover);
+  border-color: var(--input);
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="welcome-suggestion"] > span:first-child {
+  border-radius: 4px;
+  background-color: var(--sumi-sunken-surface);
+  color: var(--muted-foreground);
+}
+
+/* ============================================================================
+   10. SETTINGS SHELL, SERIF HEADINGS, BRUSH DIVIDERS & APPEARANCE SWITCHES
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"] [data-enso="settings-nav"] {
+  border-right-color: var(--border);
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="settings-nav"] .text-xs.font-semibold {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="settings-nav"] button.bg-background {
+  position: relative;
+  background-color: var(--sumi-trace-hover);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: none;
+  border-radius: 6px;
+  padding-left: 24px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-enso="settings-nav"] button.bg-background::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: var(--brand);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+/* Settings page title: editorial serif (>=14px) + short ink brush underline */
+:root[data-ui-style="enso-sumi"] [data-slot="settings-page"] header {
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="settings-page"] header h1 {
+  font-family: var(--sumi-font-serif);
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="settings-page"] header h1::after {
+  content: "";
+  display: block;
+  flex: 0 0 100%;
+  height: 5px;
+  margin-top: 6px;
+  background-color: var(--foreground);
+  opacity: 0.85;
+  -webkit-mask: var(--sumi-brush-mask) left center / 56px 5px no-repeat;
+  mask: var(--sumi-brush-mask) left center / 56px 5px no-repeat;
+}
+
+/* Settings section headings: editorial serif at 14px (crisp CJK on Windows) */
+:root[data-ui-style="enso-sumi"] [data-slot="settings-page"] section h2:not(.sr-only) {
+  font-family: var(--sumi-font-serif);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--foreground);
+  text-shadow: var(--sumi-trace-shadow);
+}
+
+/* Tapered grey-wash brush divider between settings sections */
+:root[data-ui-style="enso-sumi"] [data-slot="settings-page"] > section + section {
+  position: relative;
+  padding-top: 20px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="settings-page"] > section + section::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6px;
+  background-color: var(--sumi-greywash);
+  opacity: 0.55;
+  pointer-events: none;
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+/* Settings grouped paper card (transparent with crisp border in bg-image mode via globals) */
+:root[data-ui-style="enso-sumi"] [data-slot="settings-group"] {
+  border-radius: var(--settings-group-radius);
+  border: 1px solid var(--border);
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-slot="settings-group"] {
+  background-color: var(--card);
+  box-shadow: var(--sumi-card-shadow);
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-slot="settings-sub-group"] {
+  background-color: var(--sunken);
+  border-top-color: var(--border);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="settings-preview"] {
+  border-radius: var(--settings-group-radius);
+  border-color: var(--border);
+}
+
+:root[data-ui-style="enso-sumi"]:not(.bg-image-enabled) [data-slot="settings-preview"] {
+  background-color: var(--sunken);
+}
+
+/* Active Ensō Sumi Ink row in Settings -> Appearance: inline vermilion hanko seal */
+:root[data-ui-style="enso-sumi"] [data-settings-row="appearance.uiStyle.ensoSumi"] label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-settings-row="appearance.uiStyle.ensoSumi"] label::after {
+  content: "";
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  background-image: var(--sumi-seal-svg);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+  opacity: 0.92;
+}
+
+/* ============================================================================
+   11. FLOATING PAPER SURFACES (MODALS, DROPDOWNS, COMMAND PALETTE, TOOLTIPS)
+   ============================================================================ */
+
+/* Ink-wash dialog overlays: NO blur */
+:root[data-ui-style="enso-sumi"] [data-slot="dialog-backdrop"],
+:root[data-ui-style="enso-sumi"] [data-slot="alert-dialog-backdrop"],
+:root[data-ui-style="enso-sumi"] [data-slot="command-dialog-backdrop"] {
+  background-color: var(--sumi-backdrop);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Floating paper cards: --color-popover (follows globals --bg-popover-alpha >= 0.92 in bg mode) */
+:root[data-ui-style="enso-sumi"] [data-slot="dialog-popup"],
+:root[data-ui-style="enso-sumi"] [data-slot="alert-dialog-popup"],
+:root[data-ui-style="enso-sumi"] [data-slot="menu-popup"],
+:root[data-ui-style="enso-sumi"] [data-slot="menu-sub-content"],
+:root[data-ui-style="enso-sumi"] [data-slot="context-menu-popup"],
+:root[data-ui-style="enso-sumi"] [data-slot="popover-popup"],
+:root[data-ui-style="enso-sumi"] [data-slot="select-popup"] > span,
+:root[data-ui-style="enso-sumi"] [data-slot="autocomplete-positioner"] > span {
+  background-color: var(--color-popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--elevation-float);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  text-shadow: none;
+}
+
+/* Replace default specular ::before inner rim with subtle paper grain on floating sheets */
+:root[data-ui-style="enso-sumi"] [data-slot="dialog-popup"]::before,
+:root[data-ui-style="enso-sumi"] [data-slot="alert-dialog-popup"]::before,
+:root[data-ui-style="enso-sumi"] [data-slot="menu-popup"]::before,
+:root[data-ui-style="enso-sumi"] [data-slot="menu-sub-content"]::before,
+:root[data-ui-style="enso-sumi"] [data-slot="popover-popup"]::before,
+:root[data-ui-style="enso-sumi"] [data-slot="tooltip-popup"]::before,
+:root[data-ui-style="enso-sumi"] [data-slot="command-dialog-popup"]::before {
+  box-shadow: none;
+  background-color: transparent;
+  background-image: var(--sumi-paper);
+  background-size: 260px 260px;
+  opacity: calc(var(--sumi-paper-opacity) * 0.85);
+  mix-blend-mode: var(--sumi-paper-blend);
+}
+
+/* Dialog / modal editorial serif titles (>=14px) */
+:root[data-ui-style="enso-sumi"] [data-slot="dialog-title"],
+:root[data-ui-style="enso-sumi"] [data-slot="alert-dialog-title"],
+:root[data-ui-style="enso-sumi"] [data-slot="popover-title"] {
+  font-family: var(--sumi-font-serif);
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* Brush-stroke divider above modal footers */
+:root[data-ui-style="enso-sumi"] [data-slot="dialog-footer"],
+:root[data-ui-style="enso-sumi"] [data-slot="alert-dialog-footer"] {
+  position: relative;
+  border-top: 0;
+  background-color: transparent;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="dialog-footer"]::before,
+:root[data-ui-style="enso-sumi"] [data-slot="alert-dialog-footer"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 20px;
+  right: 20px;
+  height: 5px;
+  background-color: var(--sumi-greywash);
+  opacity: 0.5;
+  pointer-events: none;
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+/* Brush-stroke separators inside dropdown menus and lists */
+:root[data-ui-style="enso-sumi"] [data-slot="menu-separator"],
+:root[data-ui-style="enso-sumi"] [data-slot="select-separator"],
+:root[data-ui-style="enso-sumi"] [data-slot="command-separator"] {
+  height: 5px;
+  background-color: var(--sumi-greywash);
+  opacity: 0.48;
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="menu-item"],
+:root[data-ui-style="enso-sumi"] [data-slot="select-item"] {
+  border-radius: 4px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="menu-item"][data-highlighted],
+:root[data-ui-style="enso-sumi"] [data-slot="select-item"][data-highlighted] {
+  background-color: var(--accent);
+  color: var(--foreground);
+}
+
+/* Command palette: 10px radius paper card, vermilion vertical brush tick on selected item */
+:root[data-ui-style="enso-sumi"] [data-slot="command-dialog-popup"] {
+  background-color: var(--color-popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--elevation-float);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="command-dialog-popup"] > div:nth-child(2) {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background-color: transparent;
+  clip-path: none;
+  padding-top: 6px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="command-dialog-popup"] > div:nth-child(2)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  bottom: auto;
+  height: 5px;
+  border-radius: 0;
+  box-shadow: none;
+  background-color: var(--sumi-greywash);
+  opacity: 0.45;
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="command-dialog-popup"] [data-slot="input-control"] {
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-slot="command-dialog-popup"]
+  [data-slot="input-control"]:has(:focus-visible) {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="command-group-label"] {
+  padding-left: 14px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--subtle-foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="command-item"],
+:root[data-ui-style="enso-sumi"] [data-slot="autocomplete-item"] {
+  position: relative;
+  min-height: 34px;
+  padding-left: 14px;
+  border-radius: 4px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="command-item"][data-highlighted],
+:root[data-ui-style="enso-sumi"] [data-slot="autocomplete-item"][data-highlighted] {
+  background-color: var(--accent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="command-item"][data-highlighted]::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 50%;
+  width: 16px;
+  height: 3px;
+  background-color: var(--primary);
+  transform: translateY(-50%) rotate(90deg);
+  pointer-events: none;
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="command-footer"] {
+  background-color: var(--sumi-sunken-surface);
+  border-top: 1px solid var(--border);
+  border-bottom-left-radius: 9px;
+  border-bottom-right-radius: 9px;
+  color: var(--subtle-foreground);
+  font-size: 11.5px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="kbd"] {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background-color: var(--sumi-sunken-surface);
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+/* Quiet paper tooltip: pure paper with hairline ink border, never a heavy dark slab in light mode */
+:root[data-ui-style="enso-sumi"] [data-slot="tooltip-popup"] {
+  background-color: var(--color-popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 12px;
+  box-shadow: var(--elevation-float);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  text-shadow: none;
+}
+
+/* ============================================================================
+   12. CONTROLS (BUTTONS, BADGES, INPUTS, TOGGLES, SEGMENTED, TABS, CHECKBOX)
+   ============================================================================ */
+
+/* Buttons: 4px radius, stamp edge on primary, ghost destructive outside confirm dialogs */
+:root[data-ui-style="enso-sumi"] [data-slot="button"] {
+  border-radius: 4px;
+  text-shadow: none;
+  transition:
+    background-color var(--duration-quick) ease,
+    border-color var(--duration-quick) ease,
+    color var(--duration-quick) ease,
+    box-shadow var(--duration-quick) ease;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="button"]::before {
+  border-radius: 3px;
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="default"] {
+  background-color: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="default"]:hover:not(:disabled) {
+  background-color: var(--sumi-primary-hover);
+  border-color: var(--sumi-primary-hover);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="default"]:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="outline"],
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="secondary"] {
+  background-color: var(--sumi-dock-surface);
+  border-color: var(--input);
+  color: var(--foreground);
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="outline"]:hover:not(:disabled),
+:root[data-ui-style="enso-sumi"]
+  [data-slot="button"][data-variant="secondary"]:hover:not(:disabled) {
+  background-color: var(--sumi-trace-hover);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="ghost"] {
+  color: var(--foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="ghost"]:hover:not(:disabled) {
+  background-color: var(--sumi-trace-hover);
+}
+
+/* Destructive button: quiet ghost red outside dialogs; solid seal red inside confirm dialogs */
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="destructive"] {
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--destructive-text);
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-slot="button"][data-variant="destructive"]:hover:not(:disabled) {
+  background-color: var(--sumi-badge-failed-bg);
+}
+
+:root[data-ui-style="enso-sumi"]
+  :is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"])
+  [data-slot="button"][data-variant="destructive"] {
+  background-color: var(--destructive);
+  border-color: var(--destructive);
+  color: var(--destructive-foreground);
+  font-weight: 600;
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+}
+
+:root[data-ui-style="enso-sumi"]
+  :is([data-slot="dialog-popup"], [data-slot="alert-dialog-popup"])
+  [data-slot="button"][data-variant="destructive"]:hover:not(:disabled) {
+  background-color: var(--sumi-primary-hover);
+  border-color: var(--sumi-primary-hover);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="button"][data-variant="destructive-outline"] {
+  background-color: var(--sumi-dock-surface);
+  border-color: var(--input);
+  color: var(--destructive-text);
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"]
+  [data-slot="button"][data-variant="destructive-outline"]:hover:not(:disabled) {
+  background-color: var(--sumi-badge-failed-bg);
+}
+
+/* Status badges: 22px pill exceptions */
+:root[data-ui-style="enso-sumi"] [data-slot="badge"] {
+  border-radius: 9999px;
+  font-weight: 500;
+  padding-inline: 10px;
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="badge"][data-variant="secondary"] {
+  background-color: var(--sumi-badge-running-bg);
+  color: var(--sumi-badge-running-fg);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="badge"][data-variant="success"] {
+  background-color: var(--sumi-badge-done-bg);
+  color: var(--sumi-badge-done-fg);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="badge"][data-variant="error"] {
+  background-color: var(--sumi-badge-failed-bg);
+  color: var(--sumi-badge-failed-fg);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="badge"][data-variant="destructive"] {
+  background-color: transparent;
+  color: var(--sumi-badge-waiting-fg);
+  border-color: var(--sumi-badge-waiting-border);
+}
+
+/* Text inputs & select triggers: crisp 4px paper boxes */
+:root[data-ui-style="enso-sumi"] [data-slot="input-control"],
+:root[data-ui-style="enso-sumi"] [data-slot="select-trigger"] {
+  border-radius: 4px;
+  border-color: var(--input);
+  background-color: var(--sumi-dock-surface);
+  color: var(--foreground);
+  box-shadow: none;
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="input-control"]::before {
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="input-control"]:has(:focus-visible),
+:root[data-ui-style="enso-sumi"] [data-slot="select-trigger"]:focus-visible {
+  border-color: var(--sumi-focus-border);
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="input"]::placeholder {
+  color: var(--subtle-foreground);
+}
+
+/* Toggle switch: 34x20 pill, vermilion active track */
+:root[data-ui-style="enso-sumi"] [data-slot="switch"] {
+  width: 34px;
+  height: 20px;
+  padding: 1px;
+  border-radius: 9999px;
+  border: 1px solid var(--input);
+  background-color: var(--muted);
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="switch"][data-checked] {
+  border-color: var(--brand);
+  background-color: var(--brand);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="switch-thumb"] {
+  width: 16px;
+  height: 16px;
+  background-color: var(--card);
+  box-shadow: 0 1px 2px rgba(27, 27, 27, 0.22);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="switch-thumb"][data-unchecked] {
+  translate: 0 0;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="switch-thumb"][data-checked] {
+  background-color: #ffffff;
+  translate: 14px 0;
+}
+
+/* Segmented control: quiet washi track, pure paper active segment */
+:root[data-ui-style="enso-sumi"] [data-slot="segmented-control"] {
+  border-radius: 6px;
+  background-color: var(--muted);
+  padding: 2px;
+  text-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="segmented-indicator"] {
+  border-radius: 4px;
+  background-color: var(--card);
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 1px 1px rgba(27, 27, 27, 0.06);
+}
+
+:root.dark[data-ui-style="enso-sumi"] [data-slot="segmented-indicator"] {
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="segmented-control"] [role="radio"] {
+  border-radius: 4px;
+  color: var(--muted-foreground);
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="segmented-control"] [role="radio"][aria-checked="true"] {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+/* In-page tabs: ink brush underline on underline variant, paper pill on default variant */
+:root[data-ui-style="enso-sumi"] [data-slot="tabs-list"] {
+  border-radius: 6px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="tab-indicator"].bg-primary {
+  height: 3px;
+  background-color: var(--foreground);
+  -webkit-mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+  mask: var(--sumi-brush-mask) center / 100% 100% no-repeat;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="tab-indicator"]:not(.bg-primary) {
+  border-radius: 4px;
+  background-color: var(--card);
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+/* Checkboxes: 3px radius, dark ink-grey fill */
+:root[data-ui-style="enso-sumi"] [data-slot="checkbox"] {
+  border-radius: 3px;
+  border-color: var(--sumi-greywash);
+  background-color: var(--sumi-dock-surface);
+  box-shadow: none;
+}
+
+:root[data-ui-style="enso-sumi"] [data-slot="checkbox-indicator"][data-checked] {
+  border-radius: 3px;
+  background-color: var(--sumi-checkbox-checked);
+  color: var(--sumi-checkbox-check);
+}
+
+/* ============================================================================
+   13. ACCESSIBILITY FOCUS RINGS, SCROLLBARS & REDUCED MOTION
+   ============================================================================ */
+
+:root[data-ui-style="enso-sumi"]
+  :is(
+    button,
+    a[href],
+    select,
+    [role="button"],
+    [role="radio"],
+    [role="switch"],
+    [role="tab"],
+    [data-enso="session-row"]
+  ):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+:root[data-ui-style="enso-sumi"] [data-scrolling]::-webkit-scrollbar-thumb {
+  background-color: var(--sumi-scrollbar-thumb);
+}
+
+:root[data-ui-style="enso-sumi"] ::-webkit-scrollbar-thumb:hover,
+:root[data-ui-style="enso-sumi"] ::-webkit-scrollbar-thumb:active {
+  background-color: var(--sumi-scrollbar-thumb-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-ui-style="enso-sumi"] [data-ui-slot="task-progress-ring"]::after {
+    transition: none;
+  }
+
+  :root[data-ui-style="enso-sumi"]
+    [data-enso="thinking"][data-live]
+    > button:first-child
+    > span:first-child::before {
+    animation: none;
+    opacity: 0.85;
+  }
+
+  :root[data-ui-style="enso-sumi"]
+    [data-enso="timeline"]
+    .t-stagger
+    .t-stagger-line--1.mb-3
+    > span:not([data-enso])::before {
+    --sumi-enso-draw: 1;
+    animation: none;
+  }
+
+  :root[data-ui-style="enso-sumi"]
+    [data-enso="timeline"]
+    .t-stagger
+    .t-stagger-line--1.mb-3
+    > span:not([data-enso])::after {
+    animation: none;
+    opacity: 0.92;
+    transform: rotate(-6deg);
+  }
+}

@@ -193,8 +193,8 @@ export type TimelineItem = (
       exploring: boolean;
       /** 这一轮还在跑、尾段已折进过程组：组头继续呼吸；结束后或缺省 */
       live?: boolean;
-      /** 回答完成后的过程折叠组（任意成功工具 + 思考）；普通工具组缺省 */
-      activity?: { thinking: number; workedMs: number };
+      /** 工作过程摘要。即时折叠时另列失败数，展开可查看每次调用的原始结果。 */
+      activity?: { thinking: number; workedMs: number; failed?: number };
       /** 成对的 explore_mark → explore_fold 探索组：组头展开只给目标与结果，steps 时才平铺过程；其它组缺省 */
       explore?: { goal: string; report: string; steps: boolean };
       /** 组内工具批次的一句话标签（按出现顺序去重拼接）；没有标签时缺省 */
@@ -2363,22 +2363,26 @@ function withExploreChildren(item: TimelineItem): TimelineItem[] {
 function activitySegment(
   segment: TimelineItem[],
   expandedKeys: ReadonlySet<string>,
-  live = false
+  live = false,
+  immediate = false
 ): TimelineItem[] {
-  if (segment.length < 2) return segment.flatMap(withExploreChildren);
+  if (!segment.length || (!immediate && segment.length < 2))
+    return segment.flatMap(withExploreChildren);
   const stats: ToolGroupStats = { commands: 0, reads: 0, searches: 0, others: 0 };
   let thinking = 0;
   let workedMs = 0;
   let count = 0;
+  let failed = 0;
   for (const row of segment.flatMap((s) => (s.kind === 'tool-group' ? s.children : [s]))) {
     if (row.kind === 'thinking') thinking += 1;
     else if (row.kind === 'tool') {
       classifyTool(row.name, row.summary, stats, false);
       count += 1;
+      if (row.state === 'error') failed += 1;
     }
     if (row.kind === 'thinking' || row.kind === 'tool') workedMs += row.durationMs ?? 0;
   }
-  const key = `group-${segment[0].key}`;
+  const key = `group-${immediate ? activityAnchor(segment[0]) : segment[0].key}`;
   const expanded = expandedKeys.has(key);
   const summary = toolGroupSummary(segment);
   const group: TimelineItem = {
@@ -2388,7 +2392,7 @@ function activitySegment(
     count,
     stats,
     exploring: false,
-    activity: { thinking, workedMs },
+    activity: { thinking, workedMs, ...(failed && { failed }) },
     ...(live ? { live: true } : {}),
     ...(summary ? { summary } : {}),
     children: segment,
@@ -2428,7 +2432,7 @@ export interface TimelinePrep {
   collapseCompletedActivity?: boolean;
   /** 这一轮还在跑时，也把已经结束的尾段收成过程组 */
   collapseLiveActivity?: boolean;
-  /** 尾段安静后等多久再折，单位秒。缺省 5，超出 1–60 会被收窄 */
+  /** 0 表示普通会话从第一步起只显示工作摘要，1–60 表示尾段结束后的等待秒数。 */
   liveActivityFoldDelaySec?: number;
   /** 用户展开了、并且这行还在视窗里。这些工具留在过程组外面。 */
   heldOpenTools?: ReadonlySet<string>;
@@ -2464,6 +2468,41 @@ function isActivityMember(item: TimelineItem, readableCards: boolean): boolean {
     item.name !== 'submit_plan' &&
     !item.artifactCard
   );
+}
+
+/** 查看图片是工作步骤，生成的图片和文件是交付物。操作请求和风险提示始终可见。 */
+function isWorkStep(item: TimelineItem): boolean {
+  if (item.kind === 'thinking') return true;
+  if (item.kind === 'tool-group') return !!item.explore;
+  return (
+    item.kind === 'tool' &&
+    item.state !== 'reviewing' &&
+    !item.nestedPending &&
+    !item.ask &&
+    item.name !== 'ask_user' &&
+    item.name !== 'submit_plan' &&
+    !item.name.startsWith('goal_') &&
+    !item.plan &&
+    !item.dcgWarning &&
+    !item.generatedImages?.length &&
+    !item.pluginArtifacts?.length
+  );
+}
+
+function usesImmediateActivitySummary(prep: TimelinePrep): boolean {
+  return (
+    !prep.readableToolCards &&
+    prep.collapseLiveActivity === true &&
+    liveActivityFoldDelayMs(prep.liveActivityFoldDelaySec) === 0
+  );
+}
+
+/** 工具之间的进度说明跟随下一步折叠，流式正文、最后一条答复与纯文字对话始终可见。 */
+function isSummaryRow(rows: TimelineItem[], index: number): boolean {
+  const item = rows[index];
+  if (item.kind !== 'text') return isWorkStep(item);
+  const next = rows[index + 1];
+  return !item.streaming && !item.turnEnd && !!next && isWorkStep(next);
 }
 
 /** 整条消息都是 worker 拼的到点注入（没有别的正文，也没和别的通知合批）才算提醒轮次 */
@@ -2665,7 +2704,8 @@ function quietLiveSegments(
   running: boolean,
   prep: TimelinePrep
 ): { segments: string[][]; blocked: boolean } | null {
-  if (prep.collapseLiveActivity !== true || !running) return null;
+  if (prep.collapseLiveActivity !== true || !running || usesImmediateActivitySummary(prep))
+    return null;
   const { sourceItems, liveFrom } = prepareTimeline(items, running, new Set(), prep);
   const readableCards = prep.readableToolCards === true;
   const segments: string[][] = [];
@@ -2762,7 +2802,8 @@ function foldPrepared(
   lastUserIndex: number,
   liveFrom: number,
   heldOpenTools: ReadonlySet<string> | null,
-  readableCards: boolean
+  readableCards: boolean,
+  immediate: boolean
 ): TimelineItem[] {
   const heldOpen = (row: TimelineItem): boolean =>
     row.kind === 'tool' && heldOpenTools?.has(row.key) === true;
@@ -2770,6 +2811,8 @@ function foldPrepared(
     row.kind === 'tool' && usesToolCard(row.name, readableCards);
   const activityAt = (index: number): boolean =>
     collapseCompleted && !(running && index > liveFrom);
+  const summarizeAt = (index: number) =>
+    immediate && (collapseCompleted || (running && index > liveFrom));
   const releasedPrefixEnd = (index: number): number => {
     if (
       !releasedLive ||
@@ -2810,6 +2853,20 @@ function foldPrepared(
   let i = 0;
   while (i < sourceItems.length) {
     const item = sourceItems[i];
+    if (summarizeAt(i)) {
+      if (!isSummaryRow(sourceItems, i)) {
+        result.push(...withExploreChildren(item));
+        i += 1;
+        continue;
+      }
+      // 同一个组从第一步保持到回答完成。点击组内工具只展开详情，不改变组边界。
+      let end = i + 1;
+      while (end < sourceItems.length && isSummaryRow(sourceItems, end)) end += 1;
+      const segment = mergeAdjacentThinking(sourceItems.slice(i, end));
+      result.push(...activitySegment(segment, expandedKeys, running && end - 1 > liveFrom, true));
+      i = end;
+      continue;
+    }
     const prefixEnd = releasedPrefixEnd(i);
     if (prefixEnd > i) {
       result.push(
@@ -2905,7 +2962,8 @@ function foldPrepared(
  *   bash 等其它工具打断段并平铺；live 也折，running 只读行进组，组头标 exploring。
  * - collapseCompletedActivity：已离开活尾段的思考 + 成功工具（含 edit/write/todo）≥2 立刻折成过程组。
  *   失败工具与目标信号打断段。running 且在 liveFrom 之后的尾段不进这个开关。
- * - collapseLiveActivity：上面那条尾段在工具和思考都结束后再等一段时间，anchor 进入
+ * - collapseLiveActivity + 0 秒：普通会话从第一步起折叠，点击摘要按原顺序展开。
+ * - 正数延迟：上面那条尾段在工具和思考都结束后再等一段时间，anchor 进入
  *   releasedLiveActivity 才折。已经折起的前缀留在组里，新完成的调用单独再等一段时间。
  *   heldOpenTools 里的工具不进过程组或只读组，左右邻行仍按原规则折。
  *   正在流的思考从安静前缀后面截断，不把前面已经折起的部分重新打开。
@@ -3151,6 +3209,7 @@ export function foldTimeline(
     lastUserIndex,
     liveFrom,
     options.heldOpenTools ?? null,
-    readableCards
+    readableCards,
+    usesImmediateActivitySummary(options)
   );
 }

@@ -41,7 +41,9 @@ interface BadgeProps extends useRender.ComponentProps<'span'> {
 function Badge({ className, variant, size, render, ...props }: BadgeProps) {
   const defaultProps = {
     className: cn(badgeVariants({ className, size, variant })),
+    'data-size': size ?? 'default',
     'data-slot': 'badge',
+    'data-variant': variant ?? 'default',
   };
 
   return useRender({

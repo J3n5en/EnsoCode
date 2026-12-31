@@ -81,14 +81,14 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'conversation',
     title: 'Collapse activity after reply',
     description:
-      'When a reply finishes, fold consecutive thinking and tool calls (including edits and commands) into one summary row; failed calls stay visible',
+      'Keep the answer visible and group thinking and tool calls into a clickable summary.',
   },
   {
     id: 'appearance.collapseLiveActivity',
     category: 'conversation',
-    title: 'Collapse finished activity while replying',
+    title: 'Collapse activity while replying',
     description:
-      'While a reply is still running, wait a moment after tools and thinking finish, then fold that stretch into one row. Calls still running stay visible, and failed calls stay visible',
+      'Click the summary to see the steps while a reply is in progress. Approval requests stay visible.',
   },
   {
     id: 'appearance.compactReadOnlyTools',
@@ -140,7 +140,8 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     id: 'appearance.liveActivityFoldDelaySec',
     category: 'conversation',
     title: 'Wait before folding',
-    description: 'Seconds to wait after tools and thinking finish',
+    description:
+      'Use 0 to show only the summary from the first step. With 1–60 seconds, completed steps fold after the delay.',
   },
   {
     id: 'appearance.navRailSide',
@@ -198,6 +199,27 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'appearance',
     title: 'Theme',
     description: 'Built-in and plugin themes; each one is a set of color tokens',
+  },
+  {
+    id: 'appearance.uiStyle.ensoSumi',
+    category: 'appearance',
+    title: 'Ensō Sumi Ink',
+    description:
+      'Warm rice-paper canvas, sumi-ink typography, hairline dividers, vermilion seal accents, and an ensō brush progress ring.',
+  },
+  {
+    id: 'appearance.uiStyle.liquidGlass',
+    category: 'appearance',
+    title: 'Liquid Glass',
+    description:
+      'Separate glass panels for sessions, chat and tools. Your wallpaper replaces the built-in gradient.',
+  },
+  {
+    id: 'appearance.uiStyles',
+    category: 'appearance',
+    title: 'Interface style',
+    description:
+      'Choose one style for this device. Turn off the active style to return to the classic interface.',
   },
   {
     id: 'appearance.userCss',

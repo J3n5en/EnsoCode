@@ -69,15 +69,18 @@ import {
   GitCompare,
   History,
   Hourglass,
+  Image as ImageIcon,
   Info,
   ListTodo,
   LoaderCircle,
+  type LucideIcon,
   MessageCircleQuestion,
   MessagesSquare,
   PackageMinus,
   Pause,
   RefreshCw,
   RotateCcw,
+  Search,
   SkipForward,
   Sparkles,
   Target,
@@ -85,6 +88,7 @@ import {
   Undo2,
   UserRound,
   Workflow,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import {
@@ -120,6 +124,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
+import { EnsoCard, EnsoStatusPill } from '@/components/ui/enso-card';
 import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
 import { addToast } from '@/components/ui/toast';
 import { useOauthAccountEmails } from '@/hooks/useOauthAccountEmails';
@@ -133,7 +138,7 @@ import {
 } from '@/lib/sidePanelDock';
 import { formatTerminalOutput, stripAnsi } from '@/lib/terminalText';
 import { usesToolCard } from '@/lib/toolCards';
-import { projectedImageSrc } from '@/lib/toolImage';
+import { imageGenerationDiagnostic, projectedImageSrc } from '@/lib/toolImage';
 import { SUBAGENT_OP_LABEL_KEYS, TOOL_LABEL_KEYS, toolLabel } from '@/lib/toolLabels';
 import { cn } from '@/lib/utils';
 import { useSecretaryStore } from '@/stores/secretary';
@@ -217,7 +222,7 @@ const ReadFileView = lazy(() =>
 );
 
 import { TerminalOutput } from './TerminalOutput';
-import { TodoList, TodoProgress } from './TodoBar';
+import { TodoList, TodoProgress, TodoProgressRing } from './TodoBar';
 import { ToolCallCards } from './ToolCallCard';
 import {
   ImageViewPlaceholder,
@@ -1946,11 +1951,16 @@ export const TimelineRow = memo(function TimelineRow({
       return <ToolGroupRow item={item} onToggle={onToggleGroup} />;
     case 'error': {
       const monthly = matchGoogleAiUltraMonthlyQuotaError(item.text);
-      const text = monthly ? formatSessionErrorMessage(item.text, t) : item.text;
+      const text = monthly
+        ? formatSessionErrorMessage(item.text, t)
+        : item.text === 'aborted'
+          ? t('aborted')
+          : item.text;
       return (
         <div
           className="flex items-start gap-2 text-sm text-destructive"
           data-enso={monthly ? 'google-ultra-quota-error' : undefined}
+          data-ui-slot="turn-error"
         >
           <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <p className="min-w-0 flex-1 whitespace-pre-wrap" title={monthly ? item.text : undefined}>
@@ -3346,6 +3356,8 @@ function ToolGroupRow({
 }) {
   const { t } = useI18n();
   const compact = useSettingsStore((s) => s.compactReadOnlyTools);
+  const glass = useSettingsStore((s) => s.uiStyle === 'liquid-glass');
+  const anchoredToggle = useAnchoredToggle();
   const parts: string[] = [];
   if (item.stats.commands > 0)
     parts.push(t('ran {{count}} commands', { count: item.stats.commands }));
@@ -3370,12 +3382,17 @@ function ToolGroupRow({
   const breathing = item.exploring || Boolean(activity && item.live);
   const noticeLabel =
     item.notice === 'patrol' ? t('Patrol clear') : item.notice === 'seen' ? t('Update seen') : null;
+  const activityLabel = activity?.workedMs
+    ? t('Worked for {{duration}}', { duration: formatDuration(activity.workedMs) })
+    : item.live
+      ? t('Working')
+      : t('Work summary');
   const label = explore
     ? toolLabel('explore_fold', t)
     : noticeLabel
       ? noticeLabel
       : activity
-        ? t('Worked for {{duration}}', { duration: formatDuration(activity.workedMs) })
+        ? activityLabel
         : compact
           ? item.exploring
             ? t('Exploring')
@@ -3385,7 +3402,7 @@ function ToolGroupRow({
     ? [explore.goal, t('{{count}} tool calls', { count: item.count })].filter(Boolean)
     : noticeLabel
       ? activityParts
-      : item.summary && !item.exploring
+      : item.summary && !item.exploring && !(glass && activity)
         ? [item.summary]
         : activity
           ? activityParts
@@ -3395,21 +3412,37 @@ function ToolGroupRow({
   const head = (
     <button
       type="button"
-      onClick={() => {
-        if (explore?.steps) onToggle?.(exploreStepsKey(item.key));
-        onToggle?.(item.key);
+      onClick={(event) => {
+        const update = () => {
+          if (explore?.steps) onToggle?.(exploreStepsKey(item.key));
+          onToggle?.(item.key);
+        };
+        if (activity) anchoredToggle(event.currentTarget, update);
+        else update();
       }}
-      title={explore?.goal}
+      title={
+        explore?.goal ??
+        (activity ? (item.expanded ? t('Hide process') : t('Show process')) : undefined)
+      }
       data-explore-head={explore ? '' : undefined}
       data-enso="tool-row"
+      data-ui-slot={activity ? 'work-summary' : 'tool-group'}
+      data-live={item.live || undefined}
+      aria-expanded={item.expanded}
+      data-expanded={item.expanded ? 'true' : 'false'}
       data-notice={item.notice}
       className={cn(
         'group/step flex min-h-6 w-full items-center gap-2 text-left text-[13px] transition-colors hover:text-foreground',
         SUBTLE_TEXT
       )}
     >
-      <StepDot state={item.exploring ? 'running' : 'ok'} />
+      {glass && activity && !item.live ? (
+        <History aria-hidden="true" className="size-3.5 shrink-0" />
+      ) : (
+        <StepDot state={breathing ? 'running' : 'ok'} />
+      )}
       <span
+        data-ui-slot="tool-label"
         className={cn(
           'shrink-0 text-muted-foreground group-hover/step:text-foreground',
           breathing && cn(BREATHE, 'text-foreground'),
@@ -3418,10 +3451,18 @@ function ToolGroupRow({
       >
         {label}
       </span>
-      <span className={cn('min-w-0 flex-1 truncate', breathing && BREATHE)}>
+      <span
+        data-ui-slot="tool-summary"
+        title={glass && activity ? item.summary : undefined}
+        className={cn('min-w-0 flex-1 truncate', breathing && BREATHE)}
+      >
         {detail.join(' · ')}
       </span>
+      {activity?.failed ? (
+        <EnsoStatusPill tone="error" label={t('{{count}} failed', { count: activity.failed })} />
+      ) : null}
       <ChevronRight
+        data-ui-slot="tool-chevron"
         className={cn('h-3 w-3 shrink-0 transition-transform', item.expanded && 'rotate-90')}
       />
     </button>
@@ -3433,6 +3474,7 @@ function ToolGroupRow({
       {head}
       <div
         data-slot="tool-details"
+        data-ui-slot="tool-body"
         className="t-acc-reveal mt-1 mb-1.5 ml-5 overflow-hidden rounded-lg border border-border/70 bg-card text-sm shadow-xs"
       >
         {explore.goal && (
@@ -3646,6 +3688,63 @@ export function ReadImagePreview({ path, fallback }: { path: string; fallback: R
   );
 }
 
+const GLASS_TOOL_ICONS = {
+  command: TerminalSquare,
+  media: ImageIcon,
+  file: FileText,
+  diff: GitCompare,
+  subagent: Bot,
+  generic: Wrench,
+};
+
+/** 兼容导入的历史工具名，只影响玻璃工具栏，不改工具数据与详情渲染分支。 */
+function glassToolAction(name: string, t: TFunction): [LucideIcon, string] | null {
+  switch (name) {
+    case 'image_view':
+      return [ImageIcon, t('Image preview')];
+    case 'ImageGen':
+      return [ImageIcon, t('Generate image')];
+    case 'run_command':
+      return [TerminalSquare, t('Run')];
+    case 'view_file':
+    case 'read_file':
+    case 'read':
+      return [FileText, t('Read file')];
+    case 'write_file':
+    case 'write':
+      return [FileText, t('Write file')];
+    case 'manage_task':
+      return [ListTodo, t('Task')];
+    case 'grep_search':
+    case 'find_by_name':
+      return [Search, t('Search')];
+    default:
+      return null;
+  }
+}
+
+/** 单行摘要保留文件名和任务动作，悬停可看完整参数，展开仍显示原始输出。 */
+function glassToolSummary(name: string, summary: string): string {
+  if (name === 'manage_task' && summary.startsWith('{')) {
+    try {
+      const args = JSON.parse(summary);
+      if (typeof args?.Action === 'string' && typeof args.TaskId === 'string') {
+        return `${args.Action} · ${args.TaskId.split('/').at(-1)}`;
+      }
+    } catch {
+      // 历史会话中被截断的 JSON 沿用原摘要。
+    }
+  }
+  if (
+    summary.length > 56 &&
+    /^(?:image_view|view_file|read_file|write_file|read|write)$/.test(name)
+  ) {
+    const parts = summary.split(/[\\/]/);
+    if (parts.length > 2) return `…/${parts.slice(-2).join('/')}`;
+  }
+  return summary;
+}
+
 /** 单行工具摘要：状态点/图标 + 工具名 + 参数摘要；edit 展开为 diff,write 展开为写入内容,其余为输出 */
 function ToolRow({
   item,
@@ -3659,6 +3758,7 @@ function ToolRow({
   const { t } = useI18n();
   const host = useChatHost();
   const compactReadOnly = useSettingsStore((s) => s.compactReadOnlyTools);
+  const glass = useSettingsStore((s) => s.uiStyle === 'liquid-glass');
   const expandLiveEdits = useSettingsStore((s) => s.expandLiveEdits);
   const autoExpandImageViews = useSettingsStore((s) => s.autoExpandImageViews) !== false;
   const compact = compactReadOnly && item.name !== 'bash' && isReadOnlyTool(item);
@@ -3795,17 +3895,52 @@ function ToolRow({
     );
   }
 
+  const toolKind =
+    item.name === 'image_view' ||
+    (item.name === 'read' && hasImage && Boolean(item.imagePath)) ||
+    showsViewedImage ||
+    item.generatedImages?.length
+      ? 'media'
+      : hasDiff || hasFileChanges
+        ? 'diff'
+        : item.name === 'bash' || item.name === 'powershell' || isSandboxTool(item.name)
+          ? 'command'
+          : hasWrite || item.name === 'read'
+            ? 'file'
+            : item.name === 'subagent' || subagentReceipt
+              ? 'subagent'
+              : 'generic';
+  const action = glass ? glassToolAction(item.name, t) : null;
+  const ToolIcon = action?.[0] ?? GLASS_TOOL_ICONS[toolKind];
+  const diagnostic =
+    glass && item.name === 'ImageGen' && item.state === 'error'
+      ? imageGenerationDiagnostic(item.output)
+      : null;
+  const errorSummary =
+    diagnostic === 'Select a default image generation model in Settings first.'
+      ? t('Select a default image generation model in Settings first.')
+      : diagnostic;
+  const label = action?.[1] ?? (labelKey ? t(labelKey) : (mcp?.tool ?? item.name));
+  const visibleSummary =
+    glass && headerSummary ? glassToolSummary(item.name, headerSummary) : headerSummary;
+
   return (
     <div
       ref={rowRef}
       data-enso="tool-row"
+      data-tool-name={item.name}
+      data-tool-kind={toolKind}
       data-tool-style={compact ? 'compact' : 'full'}
+      data-tool-state={item.state}
+      data-expanded={expanded && expandable ? 'true' : 'false'}
       data-user-open={userOpened ? 'true' : undefined}
     >
-      <div className="flex items-center gap-1">
+      <div data-ui-slot="tool-header" className="flex items-center gap-1">
         <ImageViewBulkMenu enabled={isImageView}>
           <button
             type="button"
+            data-ui-slot="tool-header-button"
+            aria-expanded={expandable ? expanded : undefined}
             disabled={!expandable}
             onClick={toggleExpanded}
             className={cn(
@@ -3814,31 +3949,40 @@ function ToolRow({
               expandable && 'cursor-pointer'
             )}
           >
-            <StepDot state={item.state} />
+            {glass && item.state === 'ok' ? (
+              <ToolIcon data-ui-slot="tool-icon" aria-hidden="true" className="size-3.5 shrink-0" />
+            ) : (
+              <StepDot state={item.state} />
+            )}
             <span
+              data-ui-slot="tool-label"
+              title={glass ? item.name : undefined}
               className={cn(
                 'shrink-0 text-muted-foreground transition-colors group-hover/step:text-foreground',
                 item.state === 'running' && cn(BREATHE, 'text-foreground')
               )}
             >
-              {labelKey ? t(labelKey) : (mcp?.tool ?? item.name)}
+              {label}
             </span>
             <span
+              data-ui-slot="tool-summary"
+              title={glass ? (errorSummary ?? item.summary) : undefined}
               className={cn(
                 'min-w-0 flex-1 truncate font-mono text-[12px]',
                 item.state === 'error' ? 'text-destructive' : 'text-muted-foreground',
                 item.state === 'running' && BREATHE
               )}
             >
-              {item.state === 'error' && item.output
-                ? summary && item.name === 'apply_patch' && hasFileChanges
-                  ? `${headerSummary} · ${firstLine(item.output)}`
-                  : subagentError
-                    ? t(subagentError)
-                    : shellFailureHeadline(stripAnsi(item.output))
-                : summary
-                  ? headerSummary
-                  : null}
+              {errorSummary ??
+                (item.state === 'error' && item.output
+                  ? summary && item.name === 'apply_patch' && hasFileChanges
+                    ? `${headerSummary} · ${firstLine(item.output)}`
+                    : subagentError
+                      ? t(subagentError)
+                      : shellFailureHeadline(stripAnsi(item.output))
+                  : summary
+                    ? visibleSummary
+                    : null)}
             </span>
             {item.backgroundTaskId && (
               <span
@@ -3869,7 +4013,10 @@ function ToolRow({
               </>
             ) : (
               (item.agentMeta || item.durationMs !== null) && (
-                <span className="shrink-0 font-mono text-[10px] text-muted-foreground/70 tabular-nums">
+                <span
+                  data-ui-slot="tool-meta"
+                  className="shrink-0 font-mono text-[10px] text-muted-foreground/70 tabular-nums"
+                >
                   {[
                     item.agentMeta?.modelId,
                     item.agentMeta?.outputTokens ? `${item.agentMeta.outputTokens} tok` : null,
@@ -3882,6 +4029,7 @@ function ToolRow({
             )}
             {expandable && (
               <ChevronRight
+                data-ui-slot="tool-chevron"
                 className={cn(
                   'h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-[opacity,transform] group-hover/step:opacity-100',
                   expanded && 'rotate-90 opacity-100'
@@ -3907,7 +4055,11 @@ function ToolRow({
           )}
       </div>
       {item.generatedImages?.length ? (
-        <div data-slot="generated-images" className="mt-2 mb-3 ml-5 grid gap-3">
+        <div
+          data-slot="generated-images"
+          data-ui-slot="tool-media-frame"
+          className="mt-2 mb-3 ml-5 grid gap-3"
+        >
           {item.generatedImages.map((path) => (
             <ReadImagePreview
               key={path}
@@ -3929,6 +4081,7 @@ function ToolRow({
         // 展开内容收进与工具名对齐的卡片
         <div
           data-slot="tool-details"
+          data-ui-slot="tool-body"
           className="t-acc-reveal mt-1 mb-1.5 ml-5 overflow-hidden rounded-lg border border-border/70 bg-card shadow-xs"
         >
           {mcp && (
@@ -3993,7 +4146,7 @@ function ToolRow({
           {!hasDiff && !hasWrite && !hasFileChanges && (hasBody || showsImage) && (
             <ToolContentScroller follow={item.state === 'running'}>
               {showsViewedImage && item.name !== 'image_view' && (
-                <div className="px-3 py-2">
+                <div data-ui-slot="tool-media-frame" className="px-3 py-2">
                   <ToolImagePreview image={item.image} alt={item.summary} />
                 </div>
               )}
@@ -4016,7 +4169,11 @@ function ToolRow({
                   }
                 />
               ) : item.name === 'image_view' && item.state === 'ok' ? (
-                <ImageViewResult image={item.image} output={item.output} />
+                <ImageViewResult
+                  image={item.image}
+                  output={item.output}
+                  fallbackPath={item.summary}
+                />
               ) : item.name === 'read' ? (
                 <Suspense fallback={null}>
                   <ReadFileView path={item.summary} contents={item.output ?? ''} />
@@ -4169,17 +4326,22 @@ function TodoRow({ todos }: { todos: TodoItem[] }) {
   const { t } = useI18n();
   const done = todos.filter((todo) => todo.status === 'completed').length;
   return (
-    <div data-enso="todo" className="rounded-lg border bg-card px-3 py-2">
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <ListTodo className="h-3.5 w-3.5 shrink-0" />
-        <span className="font-medium text-foreground">{t('Todos')}</span>
-        <span className="ml-auto tabular-nums">
-          {done}/{todos.length}
-        </span>
+    <EnsoCard variant="card" data-enso="todo" data-ui-slot="task-card" className="px-3 py-2">
+      <div data-ui-slot="task-card-body" className="flex items-center gap-3">
+        <div data-ui-slot="task-card-main" className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <ListTodo className="h-3.5 w-3.5 shrink-0" />
+            <span className="font-medium text-foreground">{t('Todos')}</span>
+            <span className="ml-auto tabular-nums">
+              {done}/{todos.length}
+            </span>
+          </div>
+          <TodoProgress done={done} total={todos.length} className="mt-1.5 mb-2" />
+          <TodoList todos={todos} />
+        </div>
+        <TodoProgressRing done={done} total={todos.length} />
       </div>
-      <TodoProgress done={done} total={todos.length} className="mt-1.5 mb-2" />
-      <TodoList todos={todos} />
-    </div>
+    </EnsoCard>
   );
 }
 

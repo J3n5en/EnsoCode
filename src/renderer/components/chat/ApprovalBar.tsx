@@ -357,10 +357,11 @@ export function ApprovalBar({
         ))}
       {active.summary && <SummaryView kind={active.kind} summary={active.summary} />}
       {!reviewing && (
-        <div className="mt-2 flex items-center justify-end gap-1.5">
+        <div data-ui-slot="approval-actions" className="mt-2 flex items-center justify-end gap-1.5">
           {handoff && active.kind === 'command' && (
             <button
               type="button"
+              data-ui-action="revise"
               disabled={disabled}
               title={t('Send back for a safer command')}
               onClick={() => respond('revise')}
@@ -372,6 +373,7 @@ export function ApprovalBar({
           {handoff && (
             <button
               type="button"
+              data-ui-action="review"
               disabled={disabled}
               title={t('Let the assistant decide')}
               onClick={() => respond('review')}
@@ -382,6 +384,7 @@ export function ApprovalBar({
           )}
           <button
             type="button"
+            data-ui-action="deny"
             disabled={disabled}
             onClick={() => respond('deny')}
             className="rounded-md px-2.5 py-1 text-xs text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
@@ -391,6 +394,7 @@ export function ApprovalBar({
           {allowSession && !active.protected && !active.mandatory && (
             <button
               type="button"
+              data-ui-action="allow-session"
               disabled={disabled}
               onClick={() => respond('allowSession')}
               className="rounded-md px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
@@ -400,6 +404,7 @@ export function ApprovalBar({
           )}
           <button
             type="button"
+            data-ui-action="allow"
             disabled={disabled}
             onClick={() => respond('allow')}
             className="rounded-md bg-primary px-2.5 py-1 text-xs text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"

@@ -5,19 +5,8 @@ import type { StoryEntry } from '../types';
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>;
 
-const MOCK_SVG_BASE64 = btoa(
-  '<svg xmlns="http://www.w3.org/2000/svg" width="520" height="240" viewBox="0 0 520 240">' +
-    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
-    '<stop offset="0%" stop-color="#1e293b"/><stop offset="100%" stop-color="#0f172a"/>' +
-    '</linearGradient></defs>' +
-    '<rect width="520" height="240" rx="14" fill="url(#g)"/>' +
-    '<rect x="24" y="24" width="472" height="192" rx="10" fill="none" stroke="#38bdf8" stroke-opacity="0.35"/>' +
-    '<text x="48" y="88" fill="#f8fafc" font-family="ui-monospace, monospace" font-size="18" font-weight="600">EnsoCode Visual Preview</text>' +
-    '<text x="48" y="122" fill="#94a3b8" font-family="ui-sans-serif, sans-serif" font-size="13">ToolImagePreview · 520 × 240 · SVG Mock</text>' +
-    '<rect x="48" y="150" width="128" height="32" rx="8" fill="#38bdf8" fill-opacity="0.2" stroke="#38bdf8"/>' +
-    '<text x="72" y="171" fill="#e0f2fe" font-family="ui-sans-serif, sans-serif" font-size="12">Approve &amp; Continue</text>' +
-    '</svg>'
-);
+// 使用客户端预览支持的 PNG 格式。
+const PREVIEW_IMAGE = new URL('../../../../docs/readme/appearance.zh-CN.png', import.meta.url).href;
 
 function makeTool(overrides: Partial<ToolItem> & { key: string; name: string }): ToolItem {
   return {
@@ -317,10 +306,10 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
     id: 'core-image-view',
     title: 'image_view（看图预览）',
     category: 'core-tools',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/chat/ToolImagePreview.tsx',
     toolNames: ['image_view'],
-    description: '看图工具行：成功后默认在时间线直接展开图片，点击行头可收起为紧凑占位条。',
+    description: '展开工作过程后可查看图片、放大预览或收起为文件名和尺寸。',
     variants: [
       {
         id: 'image-view-open',
@@ -331,11 +320,11 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
               key: 'image-view-open',
               toolCallId: 'tc-image-view-open',
               name: 'image_view',
-              summary: 'docs/mockups/card-preview.svg',
-              output: 'Image loaded: 520x240 (1.2 KB)',
+              summary: 'docs/readme/appearance.zh-CN.png',
+              output: JSON.stringify({ path: 'docs/readme/appearance.zh-CN.png' }),
               image: {
-                mimeType: 'image/svg+xml',
-                data: MOCK_SVG_BASE64,
+                mimeType: 'image/png',
+                imageUrl: PREVIEW_IMAGE,
               },
               durationMs: 64,
             })}
@@ -640,7 +629,7 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
     id: 'core-tool-group',
     title: 'ToolGroupRow（过程折叠组）',
     category: 'core-tools',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/chat/TimelineRow.tsx',
     toolNames: ['tool-group'],
     description: '多步只读/过程工具调用的折叠容器，支持点击展开查看内部子行。',
@@ -654,13 +643,10 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
               kind: 'tool-group',
               key: 'tg-activity',
               expanded: false,
-              count: 3,
-              stats: { read: 2, search: 1, shell: 0, other: 0 } as unknown as Extract<
-                TimelineItem,
-                { kind: 'tool-group' }
-              >['stats'],
+              count: 2,
+              stats: { reads: 1, searches: 1, commands: 0, others: 0 },
               exploring: false,
-              activity: { thinking: 1, workedMs: 4200 },
+              activity: { thinking: 0, workedMs: 4200 },
               summary: '盘点工具卡片与渲染器清单',
               children: [
                 makeTool({
@@ -676,6 +662,40 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
                   summary: 'src/renderer/lib/toolCards/render.ts',
                   output: 'export function usesToolCard() ...',
                   durationMs: 36,
+                }),
+              ],
+            }}
+          />
+        ),
+      },
+      {
+        id: 'tool-group-running',
+        label: '工作中，已完成的步骤包含一次失败',
+        render: () => (
+          <InteractiveToolGroup
+            item={{
+              kind: 'tool-group',
+              key: 'tg-running',
+              expanded: false,
+              count: 2,
+              stats: { reads: 1, searches: 1, commands: 0, others: 0 },
+              exploring: false,
+              live: true,
+              activity: { thinking: 0, workedMs: 0, failed: 1 },
+              children: [
+                makeTool({
+                  key: 'missing',
+                  name: 'read',
+                  state: 'error',
+                  summary: 'notes.md',
+                  output: 'File not found',
+                }),
+                makeTool({
+                  key: 'locate',
+                  name: 'find',
+                  state: 'running',
+                  summary: '**/notes.md',
+                  durationMs: null,
                 }),
               ],
             }}

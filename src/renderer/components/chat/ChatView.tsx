@@ -680,7 +680,7 @@ export function ChatView() {
 
       {/* 输入框常驻：时间线留底后，空间不够只压卡片摞，卡片摞内部滚动 */}
       <div className="@container flex min-h-0 flex-col pt-1">
-        <div className={`${CHAT_COL} flex min-h-0 flex-col`}>
+        <div data-ui-slot="composer-dock" className={`${CHAT_COL} flex min-h-0 flex-col`}>
           {project &&
             project.kind !== 'ssh' &&
             project.kind !== 'scratch' &&

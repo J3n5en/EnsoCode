@@ -22,6 +22,16 @@ describe('nativeCaptionInsetCss', () => {
 });
 
 describe('parseTitleBarAppearance', () => {
+  it('液态玻璃只接受布尔开关，不转发自定义窗口形状', () => {
+    const colors = { color: '#00000000', symbolColor: '#fafafa' };
+    for (const liquidGlass of [true, false]) {
+      expect(
+        parseTitleBarAppearance({ ...colors, liquidGlass, radius: 500, frame: false })
+      ).toEqual({ ...colors, liquidGlass });
+    }
+    expect(parseTitleBarAppearance({ ...colors, liquidGlass: 'true' })).toBeNull();
+  });
+
   it('accepts opaque RGB colors without forwarding other window options', () => {
     expect(
       parseTitleBarAppearance({ color: '#102030', symbolColor: '#AABBCC', height: 999 })

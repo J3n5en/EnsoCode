@@ -179,6 +179,7 @@ export function SettingsSegmented<T extends string>({
   return (
     <div
       role="radiogroup"
+      data-slot="segmented-control"
       {...a11y}
       aria-label={ariaLabel}
       className={cn(

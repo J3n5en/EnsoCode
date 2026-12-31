@@ -40,6 +40,7 @@ export function useFoldedTimeline(
     ...base,
     collapseCompletedActivity: collapse,
     collapseLiveActivity: live,
+    liveActivityFoldDelaySec: prep.liveActivityFoldDelaySec,
     releasedLiveActivity: release?.released,
     heldOpenTools: prep.heldOpenTools,
     foldToolOnlyTurns: prep.foldToolOnlyTurns === true,

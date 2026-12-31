@@ -234,6 +234,17 @@ describe('config sync portable preference contract', () => {
     expect(() => validateBundle(bundle({ smartCompactMode: 'aggressive' as never }))).toThrow();
   });
 
+  it('工作过程即时折叠与原有的延时折叠都能随配置导入', () => {
+    for (const value of [0, 1, 5, 60]) {
+      const incoming = validateBundle(
+        bundle({ collapseLiveActivity: true, liveActivityFoldDelaySec: value })
+      );
+      expect(
+        planImport({ ...baseState() }, incoming, 'replace').state.liveActivityFoldDelaySec
+      ).toBe(value);
+    }
+  });
+
   it('提醒条显示开关随配置包导入，关闭状态不丢，非布尔值被拒', () => {
     const incoming = validateBundle(bundle({ reminderBarVisible: false }));
     expect(planImport({ ...baseState() }, incoming, 'replace').state.reminderBarVisible).toBe(
@@ -278,6 +289,9 @@ describe('config sync portable preference contract', () => {
       ['autoCollapseOldTurnsHours', 2],
       ['autoCollapseOldTurnsHours', 24.5],
       ['planApprovalFullText', 'yes'],
+      ['liveActivityFoldDelaySec', -1],
+      ['liveActivityFoldDelaySec', 61],
+      ['liveActivityFoldDelaySec', 0.5],
       ['maxActiveCoworkers', 0],
       ['generationStallTimeoutMin', 1.5],
       ['autoArchiveIdleDays', 1.5],

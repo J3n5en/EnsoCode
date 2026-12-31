@@ -1,6 +1,7 @@
 import { ACCENT_PRESETS } from '@shared/accentColor';
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from '@shared/localImage';
 import { resolveTheme } from '@shared/theme/themeKey';
+import { toggleUiStyle } from '@shared/uiStyle';
 import { AnimatePresence, MotionGlobalConfig, motion, useReducedMotion } from 'framer-motion';
 import {
   FileCode,
@@ -14,6 +15,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import * as React from 'react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Slider } from '@/components/ui/slider';
@@ -468,6 +470,107 @@ function UserCssRow() {
   );
 }
 
+function LiquidGlassSwatch({ active }: { active: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-ui-slot="ui-style-swatch"
+      data-style="liquid-glass"
+      className={cn(
+        'relative flex h-8 w-11 shrink-0 overflow-hidden rounded-lg inset-ring transition-shadow',
+        active ? 'inset-ring-info/70 ring-2 ring-info/35' : 'inset-ring-border/80'
+      )}
+    >
+      <span className="m-1 grid flex-1 grid-cols-[1fr_2fr_1fr] gap-0.5">
+        <span className="rounded-[3px] bg-white/20 inset-ring inset-ring-white/25" />
+        <span className="rounded-[3px] bg-white/15 inset-ring inset-ring-white/30" />
+        <span className="rounded-[3px] bg-white/20 inset-ring inset-ring-white/25" />
+      </span>
+    </span>
+  );
+}
+
+function EnsoSumiSwatch({ active }: { active: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-ui-slot="ui-style-swatch"
+      data-style="enso-sumi"
+      className={cn(
+        'relative flex h-8 w-11 shrink-0 items-center justify-between overflow-hidden rounded-[6px] px-1.5 inset-ring transition-shadow',
+        active ? 'inset-ring-destructive/80 ring-2 ring-destructive/30' : 'inset-ring-border/80'
+      )}
+    >
+      <span className="flex flex-col gap-1">
+        <span className="h-[2px] w-4 rounded-full bg-current" />
+        <span className="h-[1.5px] w-3 rounded-full bg-current opacity-50" />
+      </span>
+      <span className="flex size-4 items-center justify-center rounded-full text-[7px] leading-none font-semibold text-destructive inset-ring-[1.5px] inset-ring-current">
+        印
+      </span>
+    </span>
+  );
+}
+
+function UiStylesSection() {
+  const { t } = useI18n();
+  const uiStyle = useSettingsStore((s) => s.uiStyle);
+  const setUiStyle = useSettingsStore((s) => s.setUiStyle);
+  const glassActive = uiStyle === 'liquid-glass';
+  const sumiActive = uiStyle === 'enso-sumi';
+
+  return (
+    <SettingsSection
+      rowId="appearance.uiStyles"
+      title={t('Interface style')}
+      description={t(
+        'Choose one style for this device. Turn off the active style to return to the classic interface.'
+      )}
+    >
+      <SettingsRow
+        rowId="appearance.uiStyle.liquidGlass"
+        leading={<LiquidGlassSwatch active={glassActive} />}
+        label={t('Liquid Glass')}
+        description={t(
+          'Separate glass panels for sessions, chat and tools. Your wallpaper replaces the built-in gradient.'
+        )}
+        status={
+          <Badge size="sm" variant={glassActive ? 'info' : 'outline'}>
+            {t('Default')}
+          </Badge>
+        }
+      >
+        <SettingsSwitch
+          checked={glassActive}
+          onCheckedChange={(checked) =>
+            setUiStyle(toggleUiStyle(uiStyle, 'liquid-glass', checked === true))
+          }
+        />
+      </SettingsRow>
+      <SettingsRow
+        rowId="appearance.uiStyle.ensoSumi"
+        leading={<EnsoSumiSwatch active={sumiActive} />}
+        label={t('Ensō Sumi Ink')}
+        description={t(
+          'Warm rice-paper canvas, sumi-ink typography, hairline dividers, vermilion seal accents, and an ensō brush progress ring.'
+        )}
+        status={
+          <Badge size="sm" variant={sumiActive ? 'destructive' : 'outline'}>
+            {t('Experimental feature')}
+          </Badge>
+        }
+      >
+        <SettingsSwitch
+          checked={sumiActive}
+          onCheckedChange={(checked) =>
+            setUiStyle(toggleUiStyle(uiStyle, 'enso-sumi', checked === true))
+          }
+        />
+      </SettingsRow>
+    </SettingsSection>
+  );
+}
+
 export function AppearanceSettings({ onOpenPlugins }: { onOpenPlugins?: () => void } = {}) {
   const { t } = useI18n();
   const borderOpacity = useSettingsStore((s) => s.borderOpacity);
@@ -521,6 +624,7 @@ export function AppearanceSettings({ onOpenPlugins }: { onOpenPlugins?: () => vo
   }));
   return (
     <SettingsPage rowId="appearance.root" title={t('Appearance')}>
+      <UiStylesSection />
       <SettingsSection
         rowId="appearance.personalization"
         title={t('Personalization')}

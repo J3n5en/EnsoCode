@@ -1,6 +1,6 @@
 import type { TodoItem } from '@shared/types/agent';
 import { Check, ChevronDown, ChevronRight, Circle, CircleDot, ListTodo, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { type CSSProperties, useMemo, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { latestUnfinishedTodos } from '@/lib/pinnedTodos';
 import { cn } from '@/lib/utils';
@@ -10,9 +10,14 @@ import { useSettingsStore } from '@/stores/settings';
 /** ✓/●/○ 清单；时间线 todo 行与固定待办条共用 */
 export function TodoList({ todos }: { todos: TodoItem[] }) {
   return (
-    <ul className="space-y-0.5 text-xs select-text">
+    <ul data-ui-slot="task-list" className="space-y-0.5 text-xs select-text">
       {todos.map((todo) => (
-        <li key={todo.content} className="flex items-start gap-1.5">
+        <li
+          key={todo.content}
+          data-ui-slot="task-item"
+          data-status={todo.status}
+          className="flex items-start gap-1.5"
+        >
           {todo.status === 'completed' ? (
             <Check className="mt-0.5 h-3 w-3 shrink-0 text-brand" />
           ) : todo.status === 'in_progress' ? (
@@ -48,11 +53,73 @@ export function TodoProgress({
   className?: string;
 }) {
   return (
-    <div className={cn('h-0.5 overflow-hidden rounded-full bg-border', className)}>
+    <div
+      data-ui-slot="task-progress-bar"
+      className={cn('h-0.5 overflow-hidden rounded-full bg-border', className)}
+    >
       <div
+        data-ui-slot="task-progress-fill"
         className="h-full rounded-full bg-brand transition-[width]"
         style={{ width: `${total ? (done / total) * 100 : 0}%` }}
       />
+    </div>
+  );
+}
+
+/**
+ * 可选圆形进度环（默认隐藏，由 Ensō Sumi Ink 等风格经 CSS 显式开启）。
+ * 通过 `--task-progress` (0..1) 与 pathLength=100 驱动弧线进度。
+ */
+export function TodoProgressRing({
+  done,
+  total,
+  className,
+}: {
+  done: number;
+  total: number;
+  className?: string;
+}) {
+  const ratio = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
+  return (
+    <div
+      aria-hidden="true"
+      data-ui-slot="task-progress-ring"
+      data-done={done}
+      data-total={total}
+      style={{ '--task-progress': ratio } as CSSProperties}
+      className={cn('relative size-14 shrink-0 items-center justify-center select-none', className)}
+    >
+      <svg viewBox="0 0 64 64" className="size-full -rotate-90 overflow-visible" aria-hidden="true">
+        <circle
+          cx="32"
+          cy="32"
+          r="25"
+          fill="none"
+          pathLength={100}
+          strokeWidth="4.5"
+          data-ui-slot="task-progress-ring-track"
+          className="stroke-border/60"
+        />
+        <circle
+          cx="32"
+          cy="32"
+          r="25"
+          fill="none"
+          pathLength={100}
+          strokeDasharray="100"
+          strokeDashoffset={100 - ratio * 100}
+          strokeLinecap="round"
+          strokeWidth="5"
+          data-ui-slot="task-progress-ring-arc"
+          className="stroke-foreground transition-[stroke-dashoffset] duration-300"
+        />
+      </svg>
+      <span
+        data-ui-slot="task-progress-ring-label"
+        className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs font-medium tabular-nums"
+      >
+        {done}/{total}
+      </span>
     </div>
   );
 }
@@ -91,6 +158,8 @@ export function TodoBar({ conversationId }: { conversationId: string }) {
   return (
     <div
       data-enso="todo"
+      data-ui-slot="task-bar"
+      data-expanded={expanded ? 'true' : 'false'}
       className="mb-1.5 rounded-xl border bg-card px-3 py-1.5 text-xs shadow-xs select-text"
     >
       <div className="flex items-center gap-2">

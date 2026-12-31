@@ -13,6 +13,10 @@ import { parseCompactStrategy } from '@shared/compactStrategy';
 import { isStoredComposerToolbar } from '@shared/composerToolbar';
 import { parseContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
 import { isPluginPresetId } from '@shared/extensionPlugins/preset';
+import {
+  LIVE_ACTIVITY_FOLD_DELAY_SEC_MAX,
+  LIVE_ACTIVITY_FOLD_DELAY_SEC_MIN,
+} from '@shared/liveActivityFoldDelay';
 import { parseOauthAccountPool } from '@shared/oauthAccountPool';
 import { PASTED_TEXT_FILE_MIN_CHARS_MAX, PASTED_TEXT_FILE_MIN_CHARS_MIN } from '@shared/pastedText';
 import { parseProviderHeaders } from '@shared/providers/providerHeaders';
@@ -1232,7 +1236,14 @@ export function validateBundle(
   numberField(state, 'subagentRequestBudget', 'state', 0, 1000000, true);
   numberField(state, 'autoRetryLimit', 'state', -1, 100, true);
   numberField(state, 'generationStallTimeoutMin', 'state', 0, 120, true);
-  numberField(state, 'liveActivityFoldDelaySec', 'state', 1, 60, true);
+  numberField(
+    state,
+    'liveActivityFoldDelaySec',
+    'state',
+    LIVE_ACTIVITY_FOLD_DELAY_SEC_MIN,
+    LIVE_ACTIVITY_FOLD_DELAY_SEC_MAX,
+    true
+  );
   numberField(state, 'autoArchiveIdleDays', 'state', 0, 90, true);
   numberField(state, 'autoDeleteArchivedDays', 'state', 0, 90, true);
   numberField(state, 'activeRetentionMinutes', 'state', 0, 120, true);

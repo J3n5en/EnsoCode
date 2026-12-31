@@ -107,7 +107,7 @@ export function EditDiff({
   }
 
   return (
-    <div className="border-t border-border/60 text-xs">
+    <div data-ui-slot="diff-panel" className="border-t border-border/60 text-xs">
       {state.kind === 'full' ? (
         <DiffView
           name={name}

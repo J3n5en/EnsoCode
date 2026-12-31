@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   setWindowSurfaceColor: vi.fn(),
   setWorkbenchTransparent: vi.fn(),
   getWindowWebContents: vi.fn(),
+  getMainWindow: vi.fn(),
+  setGlassWindowFrame: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -34,7 +36,11 @@ vi.mock('../windows/createAppWindow', () => ({
   windowFromWebContents: mocks.windowFromWebContents,
   TRAFFIC_LIGHT_POSITION: { x: 0, y: 0 },
 }));
-vi.mock('../windows/MainWindow', () => ({ focusMainWindow: vi.fn() }));
+vi.mock('../windows/MainWindow', () => ({
+  focusMainWindow: vi.fn(),
+  getMainWindow: mocks.getMainWindow,
+}));
+vi.mock('../windows/win32GlassFrame', () => ({ setGlassWindowFrame: mocks.setGlassWindowFrame }));
 vi.mock('../windows/dragRegionRefresh', () => ({ shouldRefreshDragRegions: vi.fn() }));
 vi.mock('../desktop/shellCommand', () => ({
   readShellIntegrationStatusSync: vi.fn(),
@@ -142,6 +148,32 @@ describe('设置只在主窗口里打开', () => {
     mocks.windowFromWebContents.mockReturnValue(null);
     handler?.({ sender, senderFrame: mainFrame });
     expect(setZoomLevel).not.toHaveBeenCalled();
+  });
+
+  it('液态玻璃仅允许 Windows 主窗口工作台启用，独立窗口与内嵌网页不能改外框', () => {
+    const win = { isDestroyed: () => false, setTitleBarOverlay: vi.fn() };
+    const sender = { id: 7 };
+    const appearance = { color: '#00000000', symbolColor: '#ffffff', liquidGlass: true };
+    const handler = mocks.handlers.get(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE);
+    const previous = process.platform;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      mocks.windowFromWebContents.mockReturnValue(win);
+      mocks.getWindowWebContents.mockReturnValue(sender);
+      mocks.getMainWindow.mockReturnValue(null);
+      handler?.({ sender }, appearance);
+      expect(mocks.setGlassWindowFrame).not.toHaveBeenCalled();
+      mocks.getMainWindow.mockReturnValue(win);
+      expect(handler?.({ sender: { id: 8 } }, appearance)).toMatchObject({ ok: false });
+      expect(mocks.setGlassWindowFrame).not.toHaveBeenCalled();
+      mocks.setGlassWindowFrame.mockReturnValueOnce(18);
+      expect(handler?.({ sender }, appearance)).toEqual({ ok: true, glassRadius: 18 });
+      expect(mocks.setGlassWindowFrame).toHaveBeenCalledWith(win, true);
+      handler?.({ sender }, { ...appearance, liquidGlass: false });
+      expect(mocks.setGlassWindowFrame).toHaveBeenLastCalledWith(win, false);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: previous });
+    }
   });
 
   it('applies the renderer surface colour on every platform and keeps the caption overlay on Windows', () => {
