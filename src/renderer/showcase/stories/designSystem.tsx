@@ -258,7 +258,7 @@ export const DESIGN_SYSTEM_STORIES: readonly StoryEntry[] = [
     id: 'ds-tokens-primitives',
     title: 'Design Tokens & 三档卡片形态（Atelier Triage）',
     category: 'design-system',
-    status: 'in_progress',
+    status: 'done',
     sourcePath: 'docs/design-system.md',
     description:
       '展示统一表面层级、语义状态徽标与三档卡片形态（低噪单行 / 结构化卡 / 决策审批卡），深浅色全量复用主题变量。',
@@ -440,7 +440,7 @@ export const DESIGN_SYSTEM_STORIES: readonly StoryEntry[] = [
     id: 'ds-anchor-proposal',
     title: '锚点 2：审批 / 提案卡（旧版 vs 新版）',
     category: 'design-system',
-    status: 'in_progress',
+    status: 'done',
     sourcePath: 'src/renderer/components/secretary/SecretaryProposalRow.tsx',
     description: '对比现有 SecretaryProposalRow 与新版三段式决策审批卡（可点击批准体验状态流转）。',
     variants: [
