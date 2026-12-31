@@ -1,14 +1,11 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { planFeedbackText } from '@shared/planMode';
 import { buildWorkflowPresetMessage } from '@shared/workflowPresetMessage';
 import { parseHTML } from 'linkedom';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { compile } from 'tailwindcss';
 import { describe, expect, it, vi } from 'vitest';
 import type { TimelineItem } from '@/stores/sessions/timeline';
+import { compileDesktopCss } from '@/styles/globals.testUtils';
 import { TimelineRow } from './TimelineRow';
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -23,8 +20,6 @@ vi.mock('./Markdown', () => ({
   Markdown: () => null,
   LocalFileTrigger: ({ children }: { children: unknown }) => children,
 }));
-
-const GLOBALS = fileURLToPath(new URL('../../styles/globals.css', import.meta.url));
 
 type Block = { selector: string; body: string; layers: string[] };
 
@@ -54,22 +49,7 @@ function blocks(css: string): Block[] {
 }
 
 async function compileGlobals(candidates: string[]) {
-  const source = readFileSync(GLOBALS, 'utf8').replace(/@import "\.\/shared\.css";/, '');
-  const compiler = await compile(source, {
-    base: GLOBALS,
-    loadStylesheet: async (id, base) => {
-      if (id === 'tailwindcss') {
-        const path = fileURLToPath(import.meta.resolve('tailwindcss/index.css'));
-        return { path, base: path, content: readFileSync(path, 'utf8') };
-      }
-      if (id.startsWith('./ui-styles/')) {
-        const path = resolve(dirname(base), id);
-        return { path, base: path, content: readFileSync(path, 'utf8') };
-      }
-      throw new Error(`unexpected import ${id}`);
-    },
-  });
-  return blocks(compiler.build(candidates));
+  return blocks(await compileDesktopCss(candidates));
 }
 
 const renderUserRow = (text: string) => {

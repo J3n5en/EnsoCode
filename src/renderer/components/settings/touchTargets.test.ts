@@ -1,15 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { compile } from 'tailwindcss';
 import { describe, expect, it } from 'vitest';
+import { compileDesktopCss } from '@/styles/globals.testUtils';
 
 /**
  * 设置页触屏点击区至少 44px 靠 globals.css 里一条作用域规则。它必须在最终级联里赢过
  * ui 原语和页面自带的 after: 热区工具类（utilities 层），同时不能盖掉 absolute/sticky 等定位。
  */
-const GLOBALS = fileURLToPath(new URL('../../styles/globals.css', import.meta.url));
-
 type Block = { selector: string; body: string; layers: string[]; media: string[] };
 
 /** 把编译后的 CSS 拆成规则块，记下每块外面套的 @layer / @media */
@@ -41,22 +36,7 @@ function blocks(css: string): Block[] {
 }
 
 async function compiled(candidates: string[]) {
-  const source = readFileSync(GLOBALS, 'utf8').replace(/@import "\.\/shared\.css";/, '');
-  const compiler = await compile(source, {
-    base: GLOBALS,
-    loadStylesheet: async (id, base) => {
-      if (id === 'tailwindcss') {
-        const path = fileURLToPath(import.meta.resolve('tailwindcss/index.css'));
-        return { path, base: path, content: readFileSync(path, 'utf8') };
-      }
-      if (id.startsWith('./ui-styles/')) {
-        const path = resolve(dirname(base), id);
-        return { path, base: path, content: readFileSync(path, 'utf8') };
-      }
-      throw new Error(`unexpected import ${id}`);
-    },
-  });
-  return blocks(compiler.build(candidates));
+  return blocks(await compileDesktopCss(candidates));
 }
 
 const isSettingsTarget = (b: Block) =>

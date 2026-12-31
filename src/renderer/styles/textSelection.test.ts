@@ -1,9 +1,6 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
-import { compile } from 'tailwindcss';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { compileDesktopCss } from './globals.testUtils';
 
 /**
  * 校验 globals.css 经 Tailwind v4 编译后的真实 user-select 级联结果：
@@ -12,9 +9,6 @@ import { beforeAll, describe, expect, it } from 'vitest';
  * - 显式 .select-none 子树（命令面板选项、裁剪/画布、复选框标签、消息元数据）不被 .select-text * 穿透
  * - 按钮或 .select-none 容器内嵌套的 input/textarea/contenteditable 仍保持可选可编辑
  */
-const GLOBALS = resolve(process.cwd(), 'src/renderer/styles/globals.css');
-const require = createRequire(resolve(process.cwd(), 'package.json'));
-
 type Layer = 'theme' | 'base' | 'components' | 'utilities' | null;
 type Specificity = readonly [number, number, number];
 type Rule = {
@@ -250,16 +244,7 @@ function mount(html: string): HTMLElement {
 let rules: Rule[] = [];
 
 beforeAll(async () => {
-  const source = readFileSync(GLOBALS, 'utf8').replace(/@import "\.\/shared\.css";/, '');
-  const compiler = await compile(source, {
-    base: GLOBALS,
-    loadStylesheet: async (id) => {
-      if (id !== 'tailwindcss') throw new Error(`unexpected import ${id}`);
-      const path = require.resolve('tailwindcss/index.css');
-      return { path, base: path, content: readFileSync(path, 'utf8') };
-    },
-  });
-  rules = parseUserSelectRules(compiler.build(['select-text', 'select-none']));
+  rules = parseUserSelectRules(await compileDesktopCss(['select-text', 'select-none']));
 });
 
 describe('globals.css 文本划选与按钮排除级联', () => {
