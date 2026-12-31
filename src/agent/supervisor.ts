@@ -1271,6 +1271,8 @@ export async function initializeWorkerRuntime(runtime: ModelRuntime): Promise<Mo
 /** 故障域 A：本进程持有全部活会话。同一会话的命令串行，不同会话并行。 */
 export class SessionSupervisor {
   private readonly sessions = new Map<string, ManagedSession>();
+  /** 会话 dispose 时清理的临时资源（技能配置 overlay 目录）；不覆盖 session.dispose */
+  private readonly skillOverlayCleanups = new WeakMap<AgentSession, () => void>();
   /** 优雅重启：请求后每次状态变化复查；committed 后不再推进任何会话，等 Main 换进程 */
   private restart?: {
     committed: boolean;
@@ -1743,6 +1745,15 @@ export class SessionSupervisor {
     return this.options.dataDir ?? path.dirname(this.options.sessionDir);
   }
 
+  private disposeAgentSession(session: AgentSession): void {
+    const cleanup = this.skillOverlayCleanups.get(session);
+    if (cleanup) {
+      this.skillOverlayCleanups.delete(session);
+      cleanup();
+    }
+    session.dispose();
+  }
+
   private workflowJournalDir(): string {
     return path.join(this.options.sessionDir, 'workflows');
   }
@@ -2058,7 +2069,7 @@ export class SessionSupervisor {
       child.unsubscribe();
       try {
         releaseOauthPoolSession(child.session.sessionId);
-        child.session.dispose();
+        this.disposeAgentSession(child.session);
       } catch {}
       this.clearSilentRetryTimer(child);
       this.sessions.delete(id);
@@ -2092,7 +2103,7 @@ export class SessionSupervisor {
       unregisterLongCacheSession(managed.session.sessionId);
       // vault 按会话身份建键，整棵子会话树共用，随根会话释放
       releasePrivacyVault(parentId);
-      managed.session.dispose();
+      this.disposeAgentSession(managed.session);
     } catch {}
     this.clearSilentRetryTimer(managed);
     this.sessions.delete(parentId);
@@ -4433,11 +4444,9 @@ export class SessionSupervisor {
           removeSkillOverlaySessionDir(childSkillDataDir, childOverlaySessionId);
           throw error;
         }
-        const disposeChildSession = session.dispose.bind(session);
-        session.dispose = () => {
-          removeSkillOverlaySessionDir(childSkillDataDir, childOverlaySessionId);
-          disposeChildSession();
-        };
+        this.skillOverlayCleanups.set(session, () =>
+          removeSkillOverlaySessionDir(childSkillDataDir, childOverlaySessionId)
+        );
         // 子代理（一次性 subagent / coworker）生命周期远短于 1h，保持默认 5m 缓存，不按 2× 价写 1h
         const childExtraTools = childCodemode.activeToolNames();
         const childCursor = isCursorModel(subModel)
@@ -4933,11 +4942,9 @@ export class SessionSupervisor {
       removeSkillOverlaySessionDir(skillDataDir, sessionId);
       throw error;
     }
-    const disposeSession = session.dispose.bind(session);
-    session.dispose = () => {
-      removeSkillOverlaySessionDir(skillDataDir, sessionId);
-      disposeSession();
-    };
+    this.skillOverlayCleanups.set(session, () =>
+      removeSkillOverlaySessionDir(skillDataDir, sessionId)
+    );
     turnContextReplay.channel.hydrate(session.sessionManager.getBranch());
     turnContextReplay.channel.setPersistHandler((record) => {
       session.sessionManager.appendCustomEntry(TURN_CONTEXT_REPLAY_ENTRY, record);
@@ -5612,7 +5619,7 @@ export class SessionSupervisor {
         cancelContinuousMemory(result.session.sessionManager);
         try {
           releaseOauthPoolSession(result.session.sessionId);
-          result.session.dispose();
+          this.disposeAgentSession(result.session);
         } catch {}
         throw error;
       }
@@ -5958,7 +5965,7 @@ export class SessionSupervisor {
         try {
           releaseOauthPoolSession(child.sessionId);
           releasePrivacyVault(child.sessionId);
-          child.dispose();
+          this.disposeAgentSession(child);
         } catch {}
       }
     }
@@ -5983,7 +5990,7 @@ export class SessionSupervisor {
       managed.unsubscribe();
       try {
         releaseOauthPoolSession(managed.session.sessionId);
-        managed.session.dispose();
+        this.disposeAgentSession(managed.session);
       } catch {}
       this.sessions.delete(coworkerId);
       this.mcpHotplug.delete(coworkerId);
