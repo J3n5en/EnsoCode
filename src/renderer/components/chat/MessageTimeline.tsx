@@ -925,6 +925,8 @@ export function MessageTimeline({
       window.clearTimeout(holdPositionTimerRef.current);
       compactionSettleStopRef.current?.();
       compactionSettleStopRef.current = null;
+      pureModeSettleStopRef.current?.();
+      pureModeSettleStopRef.current = null;
     },
     []
   );
@@ -988,7 +990,13 @@ export function MessageTimeline({
     lastKey: lastCollapsibleTurnKey,
   };
   const collapseTurnOnEscape = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'Escape' || e.defaultPrevented || turnSpans.owners.size === 0) return;
+    if (
+      !turnCollapseEnabled ||
+      e.key !== 'Escape' ||
+      e.defaultPrevented ||
+      turnSpans.owners.size === 0
+    )
+      return;
     const scroller = scrollerRef.current;
     const target = e.target as HTMLElement;
     if (!scroller?.contains(target) || target.closest?.(EDITABLE_TARGET)) return;

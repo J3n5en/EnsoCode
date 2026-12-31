@@ -2188,7 +2188,7 @@ function isTurnSwallowable(item: TimelineItem): boolean {
   }
 }
 
-/** 纯净模式可保留的交付物/待交互工具行；与自动折叠的 isTurnSwallowable 分开判断 */
+/** 纯净模式可保留的交付物/待交互/失败工具行；与自动折叠的 isTurnSwallowable 分开判断 */
 function isPureKeptTool(
   item: Extract<TimelineItem, { kind: 'tool' }>,
   pendingPlanKey: string | null
@@ -2205,6 +2205,7 @@ function isPureKeptTool(
       item.dcgWarning ||
       item.state === 'running' ||
       item.state === 'reviewing' ||
+      item.state === 'error' ||
       item.nestedPending ||
       (pendingPlanKey !== null && item.key === pendingPlanKey)
   );

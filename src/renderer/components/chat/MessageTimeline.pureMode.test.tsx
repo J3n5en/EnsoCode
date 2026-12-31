@@ -277,6 +277,40 @@ describe('会话纯净模式', () => {
     expect(row?.querySelector('[data-enso="turn-collapse-all"]')).not.toBeNull();
   });
 
+  it('未开启轮次自动折叠时，纯净模式开启也不会让 Escape 收起当前轮', async () => {
+    settings.pureModeEnabled = true;
+    settings.pureModeKeepTurns = 1;
+    const proto = window.HTMLElement.prototype as unknown as {
+      getBoundingClientRect?: () => DOMRect;
+    };
+    const original = proto.getBoundingClientRect;
+    proto.getBoundingClientRect = () =>
+      ({
+        top: 100,
+        bottom: 200,
+        left: 0,
+        right: 200,
+        width: 200,
+        height: 100,
+        x: 0,
+        y: 100,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    try {
+      await render();
+      const row = container.querySelector<HTMLElement>('[data-nav-key]');
+      expect(row).not.toBeNull();
+      await act(async () => {
+        const event = new window.Event('keydown', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'key', { value: 'Escape' });
+        row?.dispatchEvent(event);
+      });
+      expect(useTurnCollapseStore.getState().byConversation.c1 ?? {}).toEqual({});
+    } finally {
+      proto.getBoundingClientRect = original;
+    }
+  });
+
   it('settings 未水合时首帧就按镜像值裁剪，不会先展开再收起', async () => {
     hydrated = false;
     settings.pureModeEnabled = false;

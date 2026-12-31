@@ -134,6 +134,48 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     expect(byKey.get('tool4')).toBeDefined();
   });
 
+  it('最终结论后紧跟保留交付物行时，结论正文和交付物都不被过程折叠吞掉', () => {
+    const items: TimelineItem[] = [
+      userItem('u1'),
+      toolItem('t1', 'bash'),
+      namedText('final1', '最终结论'),
+      artifactTool('art1'),
+      userItem('u2'),
+      namedText('final2', '最新结论'),
+    ];
+    for (const extra of [
+      {},
+      { collapseLiveActivity: true, liveActivityFoldDelaySec: 0 },
+    ] as const) {
+      const folded = foldTimeline(items, false, new Set(), {
+        collapseCompletedActivity: true,
+        pureModeKeepTurns: 1,
+        ...extra,
+      });
+      expect(folded.map((item) => item.key)).toEqual(['u1', 'final1', 'art1', 'u2', 'final2']);
+    }
+  });
+
+  it('阈值外的轮次保留失败的工具行，不把它当普通过程裁掉', () => {
+    const items: TimelineItem[] = [
+      userItem('u1'),
+      toolItem('okTool', 'bash'),
+      { ...toolItem('failedTool', 'bash'), state: 'error' } as TimelineItem,
+      namedText('final1', '结论一'),
+      userItem('u2'),
+      namedText('final2', '结论二'),
+    ];
+    const folded = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: true,
+      pureModeKeepTurns: 1,
+    });
+    expect(folded.map((item) => item.key)).toEqual(['u1', 'failedTool', 'final1', 'u2', 'final2']);
+    expect(folded.find((item) => item.key === 'failedTool')).toMatchObject({
+      kind: 'tool',
+      state: 'error',
+    });
+  });
+
   it('阈值外的轮次只留最后一条正文，中间进度正文被裁掉', () => {
     const items: TimelineItem[] = [
       userItem('u1'),
