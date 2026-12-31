@@ -3,7 +3,7 @@ import { parseHTML } from 'linkedom';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationRow } from './Sidebar';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -96,6 +96,7 @@ const renderRow = (conversation: {
 const mounted: Array<{ root: Root; host: HTMLElement }> = [];
 
 const mountRow = async (conversation: {
+  sessionFile?: string;
   status?: string;
   unread?: boolean;
   memoryHidden?: boolean;
@@ -180,6 +181,40 @@ describe('ConversationRow 定位锚点', () => {
   it('行带上定位要用的会话 id，「在侧栏中定位」靠它滚动与高亮', () => {
     const { row } = renderRow({});
     expect(row?.getAttribute('data-conversation-id')).toBe('c1');
+  });
+});
+
+describe('ConversationRow 复制对话路径', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function openCopyItem(sessionFile?: string) {
+    const { row } = await mountRow({ sessionFile });
+    await act(async () => {
+      row?.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })
+      );
+    });
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (entry) => entry.textContent === 'Copy conversation path'
+    );
+    assert.isDefined(item);
+    return item;
+  }
+
+  it('原样复制右键选中的非活跃对话的记录文件路径', async () => {
+    const path = String.raw`D:\会话记录\my chat.jsonl`;
+    const item = await openCopyItem(path);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await act(async () => item.click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(path);
+  });
+
+  it('尚无记录文件时禁用复制', async () => {
+    const item = await openCopyItem();
+    expect(item.getAttribute('aria-disabled')).toBe('true');
   });
 });
 
