@@ -245,6 +245,26 @@ it('新打开通道只采信 Main 设置，不采信 renderer 的动作和应用
   expect(mocks.showItemInFolder).toHaveBeenCalledWith(path.join(root, 'readme.md'));
   expect(mocks.openPath).not.toHaveBeenCalled();
 });
+it('文件链接的位置参数只接受正整数，合法行列不影响目标打开', async () => {
+  const abs = path.join(root, 'readme.md');
+  writeFileSync(abs, 'fixture');
+  mocks.readSettings.mockReturnValue({
+    'enso-settings': {
+      state: { contextMenuOpen: [{ id: 'reveal', target: 'reveal', enabled: true }] },
+    },
+  });
+  expect(await invoke(IPC_CHANNELS.FILES_OPEN_CONTEXT, { rel: 'readme.md', line: 0 })).toEqual({
+    ok: false,
+    error: 'unavailable',
+  });
+  expect(await invoke(IPC_CHANNELS.FILES_OPEN_CONTEXT, { rel: 'readme.md', line: '12' })).toEqual({
+    ok: false,
+    error: 'unavailable',
+  });
+  expect(
+    await invoke(IPC_CHANNELS.FILES_OPEN_CONTEXT, { rel: 'readme.md', line: 12, column: 5 })
+  ).toEqual({ ok: true });
+});
 it.each(['../outside.md', '/absolute.md', 'C:\\absolute.md', 'nested\\bad.md', 'bad\0.md'])(
   '新打开通道拒绝恶意路径 %s',
   async (rel) => {

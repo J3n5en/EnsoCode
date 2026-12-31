@@ -110,6 +110,19 @@ function requestName(request: unknown): string | null {
   return typeof name === 'string' ? name : null;
 }
 
+function parsePosition(request: unknown): { line?: number; column?: number } | null {
+  if (!request || typeof request !== 'object') return null;
+  const { line, column } = request as { line?: unknown; column?: unknown };
+  const valid = (value: unknown) =>
+    value === undefined ||
+    (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 10_000_000);
+  if (!valid(line) || !valid(column)) return null;
+  return {
+    ...(typeof line === 'number' ? { line } : {}),
+    ...(typeof column === 'number' ? { column } : {}),
+  };
+}
+
 function requestUrl(request: unknown): string | null {
   if (!request || typeof request !== 'object') return null;
   const url = (request as { url?: unknown }).url;
@@ -259,12 +272,14 @@ export function registerFilesWorkspaceHandlers(): void {
     const parsed = parseRequest(request);
     if (!parsed || typeof (request as Record<string, unknown>).rel !== 'string')
       return { ok: false, error: 'unavailable' };
+    const position = parsePosition(request);
+    if (!position) return { ok: false, error: 'unavailable' };
     if (getSourceAuthorityRegistry()?.project(parsed.projectId)?.kind === 'ssh')
       return { ok: false, error: 'unsupported' };
     if (sessionWorktreeBusy(parsed.conversationId)) return { ok: false, error: 'unavailable' };
     const cwd = resolveLocalCwd(parsed.conversationId, parsed.projectId);
     if (!cwd) return { ok: false, error: 'unavailable' };
-    return openLocalWorkspaceFile(cwd, parsed.rel, readFileOpenRules());
+    return openLocalWorkspaceFile(cwd, parsed.rel, readFileOpenRules(), undefined, position);
   });
   handle(
     IPC_CHANNELS.FILES_OPEN_CONTEXT,
@@ -273,6 +288,8 @@ export function registerFilesWorkspaceHandlers(): void {
       const itemId =
         request && typeof request === 'object' && 'itemId' in request ? request.itemId : null;
       if (!parsed || typeof itemId !== 'string') return { ok: false, error: 'unavailable' };
+      const position = parsePosition(request);
+      if (!position) return { ok: false, error: 'unavailable' };
       if (getSourceAuthorityRegistry()?.project(parsed.projectId)?.kind === 'ssh')
         return { ok: false, error: 'unsupported' };
       if (sessionWorktreeBusy(parsed.conversationId)) return { ok: false, error: 'unavailable' };
@@ -282,7 +299,7 @@ export function registerFilesWorkspaceHandlers(): void {
         (candidate) => candidate.id === itemId && candidate.enabled
       );
       if (!item) return { ok: false, error: 'unavailable' };
-      return openLocalWorkspaceFileContext(cwd, parsed.rel, item);
+      return openLocalWorkspaceFileContext(cwd, parsed.rel, item, undefined, position);
     }
   );
   handle(

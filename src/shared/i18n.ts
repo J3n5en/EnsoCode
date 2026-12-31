@@ -279,6 +279,19 @@ export const zhTranslations: Record<string, string> = {
   'The selected application path is invalid.': '所选应用路径无效。',
   'VS Code is unavailable. Install it or select another application.':
     '未找到 VS Code，请安装或选择其他应用。',
+  Winc: 'Winc',
+  'Open files and folders in Winc.': '用 Winc 打开文件和文件夹。',
+  'Winc executable path': 'Winc 可执行文件路径',
+  'Use winc from PATH by default. For a portable ZIP, enter the absolute path to winc or winc.exe.':
+    '默认使用 PATH 中的 winc。便携版 ZIP 请填写 winc 或 winc.exe 的绝对路径。',
+  'Winc was not found. Install Winc and add winc to PATH, or set the path to winc or winc.exe above.':
+    '未找到 Winc。请安装 Winc 并将其加入 PATH，或在上方填写 winc / winc.exe 的路径。',
+  'Enter winc or an absolute path to the Winc executable.':
+    '请输入 winc 或 Winc 可执行文件的绝对路径。',
+  'Winc is unavailable. Install Winc and add winc to PATH, or set its executable path in Settings.':
+    '未找到 Winc。请安装 Winc 并确保 winc 在 PATH 中，或在设置里填写其可执行文件路径。',
+  'The Winc executable path is not executable. Check the Winc executable path in Settings.':
+    'Winc 可执行文件路径不可执行，请在设置里检查 Winc 可执行文件路径。',
   'Enter a valid file extension, for example .md.': '请输入有效的文件扩展名，例如 .md。',
   'This extension does not support internal preview.': '此扩展名不支持内部预览。',
   'Choose an application before saving this rule.': '保存此规则前请选择应用。',

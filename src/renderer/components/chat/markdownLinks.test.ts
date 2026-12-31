@@ -14,6 +14,16 @@ describe('splitFileLineRef', () => {
       line: 107,
     });
     expect(splitFileLineRef('README.md:12-30')).toEqual({ path: 'README.md', line: 12 });
+    expect(splitFileLineRef('src/a.ts:12:5')).toEqual({
+      path: 'src/a.ts',
+      line: 12,
+      column: 5,
+    });
+    expect(splitFileLineRef('C:\\repo\\a.ts:12:5')).toEqual({
+      path: 'C:\\repo\\a.ts',
+      line: 12,
+      column: 5,
+    });
   });
 
   it('无行号或行号为 0 时只返回路径', () => {

@@ -17,7 +17,16 @@ export async function openDirectoryFromMenu(
       addToast({
         type: 'error',
         title: t('Could not complete the file action.'),
-        description: result.error,
+        description:
+          result.error === 'winc-not-found'
+            ? t(
+                'Winc is unavailable. Install Winc and add winc to PATH, or set its executable path in Settings.'
+              )
+            : result.error === 'winc-not-executable'
+              ? t(
+                  'The Winc executable path is not executable. Check the Winc executable path in Settings.'
+                )
+              : result.error,
       });
     }
   } catch (error) {

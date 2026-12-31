@@ -135,6 +135,60 @@ describe('settings广播策略', () => {
     ).toEqual(settings.readFileOpenRules());
   });
 
+  it('Winc 可执行文件路径默认 winc，可持久化且不跨设备同步', async () => {
+    const settings = await import('./settings');
+    const { wincExecutablePathSetting } = await import('../services/winc');
+    expect(settings.SETTINGS_STATE_FIELDS).toContain('wincExecutablePath');
+    expect(settings.CONFIG_SYNC_COMMIT_FIELDS).not.toContain('wincExecutablePath');
+    const fingerprint = settings.settingsFingerprint(settings.readSettings());
+    expect(settings.patchSettingsState('wincExecutablePath', 'relative/winc')).toMatchObject({
+      ok: false,
+    });
+    expect(settings.patchSettingsState('wincExecutablePath', 'winc --wait')).toMatchObject({
+      ok: false,
+    });
+    const portable = 'C:\\Program Files\\Winc\\winc.exe';
+    expect(settings.patchSettingsState('wincExecutablePath', portable)).toMatchObject({
+      ok: true,
+      value: portable,
+    });
+    expect(wincExecutablePathSetting()).toBe(portable);
+    expect(settings.settingsFingerprint(settings.readSettings())).toBe(fingerprint);
+    settings.flushSettings();
+    expect(
+      JSON.parse(readFileSync(path.join(userData, 'settings.json'), 'utf8'))['enso-settings'].state
+        .wincExecutablePath
+    ).toBe(portable);
+
+    settings.registerSettingsHandlers();
+    const writeKey = mocks.handlers.get(IPC_CHANNELS.SETTINGS_WRITE_KEY);
+    if (!writeKey) throw new Error('SETTINGS_WRITE_KEY handler missing');
+    const [owner] = mocks.windows;
+    expect(
+      await writeKey({ sender: owner.webContents }, 'enso-settings', {
+        state: { wincExecutablePath: 'winc --evil' },
+      })
+    ).toBe(false);
+    expect(wincExecutablePathSetting()).toBe(portable);
+
+    expect(
+      await writeKey({ sender: owner.webContents }, 'enso-settings', {
+        state: { wincExecutablePath: `  ${portable}  ` },
+      })
+    ).toBe(true);
+    expect(settings.readSettingsState().wincExecutablePath).toBe(portable);
+
+    const reloadedPath = '/opt/Winc/bin/winc';
+    writeFileSync(
+      path.join(userData, 'settings.json'),
+      JSON.stringify({ 'enso-settings': { state: { wincExecutablePath: reloadedPath } } })
+    );
+    expect(settings.reloadSettingsFromDisk()).toBe(true);
+    expect(wincExecutablePathSetting()).toBe(reloadedPath);
+    settings.patchSettingsState('wincExecutablePath', 'winc');
+    expect(wincExecutablePathSetting()).toBe('winc');
+  });
+
   it('文件树隐藏条目开关默认关闭，随配置同步且写入后 Main 可读', async () => {
     const settings = await import('./settings');
     expect(settings.SETTINGS_STATE_FIELDS).toContain('filesShowHiddenEntries');

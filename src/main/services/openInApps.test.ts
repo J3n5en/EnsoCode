@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -183,5 +183,115 @@ describe('createOpenInApps', () => {
       ok: false,
       error: 'Unable to find application',
     });
+  });
+
+  it('Linux 检测 PATH 上的 Winc，按 path:line:column 打开文件并保留空格', async () => {
+    const winc = path.join(binDir, 'winc');
+    writeFileSync(winc, '');
+    chmodSync(winc, 0o755);
+    const child = mockSpawn();
+    const openInApps = createOpenInApps({ platform: 'linux', env: { PATH: binDir } });
+    await expect(openInApps.list()).resolves.toEqual([
+      { id: 'winc', name: 'Winc', kind: 'editor' },
+    ]);
+    await expect(
+      openInApps.open('winc', '/repo/my file.ts', '/repo', { line: 12, column: 5 })
+    ).resolves.toEqual({ ok: true });
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      winc,
+      ['/repo/my file.ts:12:5'],
+      expect.objectContaining({ cwd: '/repo', detached: true, stdio: 'ignore' })
+    );
+    expect(child.unref).toHaveBeenCalled();
+  });
+
+  it('macOS 的 Winc 是 CLI，直接 spawn 而不是 open -a，并支持目录', async () => {
+    const winc = path.join(binDir, 'winc');
+    writeFileSync(winc, '');
+    chmodSync(winc, 0o755);
+    mockBundles({});
+    mockSpawn();
+    const openInApps = createOpenInApps({ platform: 'darwin', env: { PATH: binDir } });
+    await expect(openInApps.list()).resolves.toEqual([
+      { id: 'winc', name: 'Winc', kind: 'editor' },
+    ]);
+    await expect(openInApps.open('winc', '/repo/my project')).resolves.toEqual({ ok: true });
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      winc,
+      ['/repo/my project'],
+      expect.objectContaining({ cwd: '/repo/my project', detached: true, stdio: 'ignore' })
+    );
+    expect(mocks.execFile).not.toHaveBeenCalledWith(
+      'open',
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
+  it('portable ZIP 填绝对路径时也能找到 Winc', async () => {
+    const portable = path.join(binDir, 'win tools', 'winc.exe');
+    mkdirSync(path.dirname(portable), { recursive: true });
+    writeFileSync(portable, '');
+    chmodSync(portable, 0o755);
+    mockBundles({});
+    mockSpawn();
+    const openInApps = createOpenInApps({
+      platform: 'darwin',
+      env: { PATH: '/missing' },
+      wincExecutablePath: () => portable,
+    });
+    await expect(openInApps.list()).resolves.toEqual([
+      { id: 'winc', name: 'Winc', kind: 'editor' },
+    ]);
+    await expect(openInApps.open('winc', '/repo')).resolves.toEqual({ ok: true });
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      portable,
+      ['/repo'],
+      expect.objectContaining({ detached: true, stdio: 'ignore' })
+    );
+  });
+
+  it('找不到 winc 时返回可读错误码且不启动进程', async () => {
+    mockSpawn();
+    const openInApps = createOpenInApps({
+      platform: 'linux',
+      env: { PATH: '/missing' },
+      wincExecutablePath: () => 'winc',
+    });
+    await expect(openInApps.list()).resolves.toEqual([]);
+    await expect(openInApps.open('winc', '/repo')).resolves.toEqual({
+      ok: false,
+      error: 'winc-not-found',
+    });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('配置的 Winc 路径存在但不可执行时返回 winc-not-executable，改路径立即刷新缓存', async () => {
+    const nonExec = path.join(binDir, 'winc-noexec');
+    writeFileSync(nonExec, '');
+    chmodSync(nonExec, 0o644);
+    const valid = path.join(binDir, 'winc-exec');
+    writeFileSync(valid, '');
+    chmodSync(valid, 0o755);
+    let configured = nonExec;
+    mockSpawn();
+    const openInApps = createOpenInApps({
+      platform: 'linux',
+      env: { PATH: '/missing' },
+      wincExecutablePath: () => configured,
+    });
+    await expect(openInApps.list()).resolves.toEqual([]);
+    await expect(openInApps.open('winc', '/repo')).resolves.toEqual({
+      ok: false,
+      error: 'winc-not-executable',
+    });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+
+    configured = valid;
+    await expect(openInApps.list()).resolves.toEqual([
+      { id: 'winc', name: 'Winc', kind: 'editor' },
+    ]);
+    await expect(openInApps.open('winc', '/repo')).resolves.toEqual({ ok: true });
   });
 });

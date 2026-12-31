@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { app } from '@platform';
 import type { OpenInApp } from '@shared/types';
+import { buildWincArgs, type WincPosition } from '@shared/winc';
+import { resolveWincExecutable, wincExecutablePathSetting } from './winc';
 
 interface OpenInAppDefinition {
   id: string;
@@ -18,9 +20,11 @@ interface OpenInAppDefinition {
   linux?: string | undefined;
   /** Windows / Linux 启动参数：含 {path} 时替换，否则把目录追加在末尾 */
   args?: string[] | undefined;
+  /** 按 PATH 或用户配置路径解析的 CLI 编辑器（Winc），不依赖安装包注册 */
+  command?: 'winc' | undefined;
 }
 
-type Targets = Pick<OpenInAppDefinition, 'mac' | 'win' | 'linux' | 'args'>;
+type Targets = Pick<OpenInAppDefinition, 'mac' | 'win' | 'linux' | 'args' | 'command'>;
 const editor = (id: string, name: string, targets: Targets): OpenInAppDefinition => ({
   id,
   name,
@@ -41,6 +45,7 @@ const APPS: readonly OpenInAppDefinition[] = [
     win: ['Cursor.exe'],
     linux: 'cursor',
   }),
+  editor('winc', 'Winc', { command: 'winc' }),
   editor('windsurf', 'Windsurf', {
     mac: ['com.exafunction.windsurf'],
     win: ['Windsurf.exe'],
@@ -221,30 +226,52 @@ async function macBundleIcon(bundle: string): Promise<string | undefined> {
 
 async function withIcon(entry: DetectedApp, platform: NodeJS.Platform): Promise<DetectedApp> {
   let icon: string | undefined;
-  if (platform === 'darwin') icon = await macBundleIcon(entry.target);
-  else {
+  if (platform === 'darwin') {
+    if (!entry.definition.command) icon = await macBundleIcon(entry.target);
+  } else {
     const image = await app.getFileIcon(entry.target, { size: 'normal' }).catch(() => null);
     icon = image && !image.isEmpty() ? image.toDataURL() : undefined;
   }
   return icon ? { ...entry, icon } : entry;
 }
 
-async function detect(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): Promise<DetectedApp[]> {
+function wincTarget(
+  definition: OpenInAppDefinition,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  configured: string
+): DetectedApp | null {
+  if (definition.command !== 'winc') return null;
+  const resolved = resolveWincExecutable({ platform, env, configured });
+  return resolved.ok && resolved.executable ? { definition, target: resolved.executable } : null;
+}
+
+async function detect(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  wincExecutablePath: string
+): Promise<DetectedApp[]> {
   if (platform === 'darwin') {
     const definitions = APPS.filter((definition) => definition.mac);
     const ids = definitions.flatMap((definition) => definition.mac ?? []);
     const resolved = JSON.parse(
       await run('osascript', ['-l', 'JavaScript', '-e', MAC_RESOLVE_SCRIPT, JSON.stringify(ids)])
     ) as Record<string, string | null>;
-    const found = definitions.flatMap((definition): DetectedApp[] => {
+    const found = APPS.flatMap((definition): DetectedApp[] => {
       const target = definition.mac?.map((id) => resolved[id]).find(Boolean);
-      return target ? [{ definition, target }] : [];
+      if (target) return [{ definition, target }];
+      const winc = wincTarget(definition, platform, env, wincExecutablePath);
+      return winc ? [winc] : [];
     });
     return Promise.all(found.map((entry) => withIcon(entry, platform)));
   }
   if (platform === 'win32') {
     const found = await Promise.all(
-      APPS.filter((definition) => definition.win).map(async (definition) => {
+      APPS.map(async (definition) => {
+        if (definition.command) {
+          return wincTarget(definition, platform, env, wincExecutablePath);
+        }
+        if (!definition.win) return null;
         for (const exe of definition.win ?? []) {
           const target = await resolveWindowsExe(exe, env);
           if (target) return withIcon({ definition, target }, platform);
@@ -256,6 +283,10 @@ async function detect(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): Promis
   }
   // Linux 的 getFileIcon 只给通用可执行文件图标，交给渲染层回退
   return APPS.flatMap((definition) => {
+    if (definition.command) {
+      const winc = wincTarget(definition, platform, env, wincExecutablePath);
+      return winc ? [winc] : [];
+    }
     const target = definition.linux && findOnPath(definition.linux, env, platform);
     return target ? [{ definition, target }] : [];
   });
@@ -265,11 +296,18 @@ function launch(
   platform: NodeJS.Platform,
   detected: DetectedApp,
   dir: string,
-  cwd: string
+  cwd: string,
+  position?: WincPosition
 ): Promise<void> {
-  if (platform === 'darwin') return run('open', ['-a', detected.target, dir]).then(() => undefined);
+  if (platform === 'darwin' && !detected.definition.command) {
+    return run('open', ['-a', detected.target, dir]).then(() => undefined);
+  }
   return new Promise((resolve, reject) => {
-    const child = spawn(detected.target, buildLaunchArgs(detected.definition.args, dir), {
+    const args =
+      detected.definition.command === 'winc'
+        ? buildWincArgs(dir, position)
+        : buildLaunchArgs(detected.definition.args, dir);
+    const child = spawn(detected.target, args, {
       cwd,
       detached: true,
       stdio: 'ignore',
@@ -285,16 +323,19 @@ function launch(
 export function createOpenInApps({
   platform = process.platform,
   env = process.env,
+  wincExecutablePath = wincExecutablePathSetting,
 }: {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+  wincExecutablePath?: () => string;
 } = {}) {
-  let cache: { at: number; apps: Promise<DetectedApp[]> } | undefined;
+  let cache: { at: number; key: string; apps: Promise<DetectedApp[]> } | undefined;
 
   const detected = (): Promise<DetectedApp[]> => {
-    if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.apps;
-    const apps = detect(platform, env);
-    const entry = { at: Date.now(), apps };
+    const key = wincExecutablePath();
+    if (cache && cache.key === key && Date.now() - cache.at < CACHE_TTL_MS) return cache.apps;
+    const apps = detect(platform, env, key);
+    const entry = { at: Date.now(), key, apps };
     cache = entry;
     // 一次探测失败不能钉死成「没有应用」
     apps.catch(() => {
@@ -317,15 +358,35 @@ export function createOpenInApps({
         return [];
       }
     },
-    async open(appId: string, dir: string, cwd = dir): Promise<{ ok: boolean; error?: string }> {
+    async open(
+      appId: string,
+      dir: string,
+      cwd = dir,
+      position?: WincPosition
+    ): Promise<{ ok: boolean; error?: string }> {
       const target = (await detected().catch(() => [])).find(
         (entry) => entry.definition.id === appId
       );
-      if (!target) return { ok: false, error: 'unavailable' };
+      if (!target) {
+        if (appId === 'winc') {
+          const resolved = resolveWincExecutable({
+            platform,
+            env,
+            configured: wincExecutablePath(),
+          });
+          return { ok: false, error: resolved.error ?? 'winc-not-found' };
+        }
+        return { ok: false, error: 'unavailable' };
+      }
       try {
-        await launch(platform, target, dir, cwd);
+        await launch(platform, target, dir, cwd, position);
         return { ok: true };
       } catch (error) {
+        if (target.definition.command === 'winc') {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code === 'ENOENT') return { ok: false, error: 'winc-not-found' };
+          if (code === 'EACCES') return { ok: false, error: 'winc-not-executable' };
+        }
         return { ok: false, error: error instanceof Error ? error.message : 'unavailable' };
       }
     },

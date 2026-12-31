@@ -98,6 +98,7 @@ import {
   parseWebSearchChain,
   type WebSearchChainEntry,
 } from '@shared/webSearchChain';
+import { normalizeWincExecutablePath, WINC_EXECUTABLE_DEFAULT } from '@shared/winc';
 import { parseWindowsLocalShell } from '@shared/windowsLocalShell';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
@@ -298,6 +299,7 @@ const initialState = {
   networkResilience: false,
   customCaCertPath: '',
   gitExecutablePath: '',
+  wincExecutablePath: WINC_EXECUTABLE_DEFAULT,
   openChangesOnFileEdit: false,
   compactReadOnlyTools: true,
   expandLiveEdits: true,
@@ -613,6 +615,8 @@ export const useSettingsStore = create<SettingsState>()(
         set({ networkResilience: networkResilience === true }),
       setCustomCaCertPath: (customCaCertPath) => set({ customCaCertPath }),
       setGitExecutablePath: (gitExecutablePath) => set({ gitExecutablePath }),
+      setWincExecutablePath: (wincExecutablePath) =>
+        set({ wincExecutablePath: normalizeWincExecutablePath(wincExecutablePath) }),
       setOpenChangesOnFileEdit: (openChangesOnFileEdit) => set({ openChangesOnFileEdit }),
       setCompactReadOnlyTools: (compactReadOnlyTools) => set({ compactReadOnlyTools }),
       setExpandLiveEdits: (expandLiveEdits) => set({ expandLiveEdits }),
@@ -1428,6 +1432,7 @@ export const useSettingsStore = create<SettingsState>()(
         fileOpenRules: normalizeFileOpenRules(state.fileOpenRules),
         contextMenuOpen: normalizeContextMenuOpen(state.contextMenuOpen),
         chatTypography: normalizeChatTypography(state.chatTypography),
+        wincExecutablePath: normalizeWincExecutablePath(state.wincExecutablePath),
       }),
       onRehydrateStorage: () => (state, error) => {
         // merge 已完成：此后（含下面的补写）才允许落盘；读失败保持关闸
@@ -1442,6 +1447,10 @@ export const useSettingsStore = create<SettingsState>()(
         const fileOpenRules = normalizeFileOpenRules(s.fileOpenRules);
         if (JSON.stringify(fileOpenRules) !== JSON.stringify(s.fileOpenRules)) {
           useSettingsStore.setState({ fileOpenRules });
+        }
+        const wincExecutablePath = normalizeWincExecutablePath(s.wincExecutablePath);
+        if (wincExecutablePath !== s.wincExecutablePath) {
+          useSettingsStore.setState({ wincExecutablePath });
         }
         // 持久化数据可能被外部污染；非法值会让设置弹层渲染 undefined 图标而白屏
         const windowsLocalShell = parseWindowsLocalShell(s.windowsLocalShell);

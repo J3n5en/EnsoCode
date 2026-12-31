@@ -4,7 +4,8 @@ import {
   contextMenuApplicationIdentity,
   isFileOpenApplicationPath,
 } from '@shared/fileOpening';
-import { useState } from 'react';
+import { parseWincExecutablePath, WINC_EXECUTABLE_DEFAULT } from '@shared/winc';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -16,6 +17,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { useSettingsStore } from '@/stores/settings';
@@ -25,11 +27,52 @@ export function ContextMenuOpeningSettings() {
   const { t } = useI18n();
   const items = useSettingsStore((state) => state.contextMenuOpen);
   const setContextMenuOpen = useSettingsStore((state) => state.setContextMenuOpen);
+  const wincExecutablePath = useSettingsStore(
+    (state) => state.wincExecutablePath ?? WINC_EXECUTABLE_DEFAULT
+  );
+  const setWincExecutablePath = useSettingsStore((state) => state.setWincExecutablePath);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [wincDraft, setWincDraft] = useState(wincExecutablePath);
+  const [wincError, setWincError] = useState<string | null>(null);
+  const [wincAvailable, setWincAvailable] = useState<boolean | null>(null);
+  const wincItem = items.find((item) => item.target === 'winc');
+  const wincEnabled = wincItem?.enabled === true;
+  const otherItems = items.filter((item) => item.target !== 'winc');
+
+  useEffect(() => {
+    setWincDraft(wincExecutablePath);
+  }, [wincExecutablePath]);
+
+  useEffect(() => {
+    if (!open) return;
+    // 路径改动后重新探测，确保刚保存的 portable 路径即时反映可用状态
+    void wincExecutablePath;
+    let alive = true;
+    const probe = () => {
+      const call = window.electronAPI?.projects?.openInApps;
+      if (typeof call !== 'function') return;
+      Promise.resolve(call())
+        .then((apps) => {
+          if (alive) setWincAvailable(apps.some((app) => app.id === 'winc'));
+        })
+        .catch(() => {
+          if (alive) setWincAvailable(false);
+        });
+    };
+    probe();
+    // 路径保存后主进程异步落到运行时，再探一次更新可用状态
+    const timer = setTimeout(probe, 300);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [open, wincExecutablePath]);
+
   const nameOf = (item: ContextMenuOpenItem): string => {
     if (item.target === 'reveal') return t('File manager');
     if (item.target === 'vscode') return t('VS Code');
+    if (item.target === 'winc') return t('Winc');
     return (
       item.applicationPath
         .split(/[/\\]/)
@@ -59,6 +102,25 @@ export function ContextMenuOpeningSettings() {
     setContextMenuOpen(
       current.map((entry) => (entry.id === item.id ? { ...entry, enabled } : entry))
     );
+  };
+
+  const setWincEnabled = (enabled: boolean) => {
+    const current = useSettingsStore.getState().contextMenuOpen;
+    const next = current.some((item) => item.target === 'winc')
+      ? current.map((item) => (item.target === 'winc' ? { ...item, enabled } : item))
+      : [...current, { id: 'winc', target: 'winc' as const, enabled }];
+    saveItems(next);
+  };
+
+  const commitWincPath = () => {
+    const value = parseWincExecutablePath(wincDraft);
+    if (value === null) {
+      setWincError(t('Enter winc or an absolute path to the Winc executable.'));
+      return;
+    }
+    setWincError(null);
+    setWincDraft(value);
+    setWincExecutablePath?.(value);
   };
 
   const chooseApplication = async () => {
@@ -136,12 +198,59 @@ export function ContextMenuOpeningSettings() {
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="space-y-2">
+            <div className="space-y-2 border-border border-b py-3">
+              <label className="flex cursor-pointer items-center gap-3">
+                <Checkbox
+                  checked={wincEnabled}
+                  disabled={busy}
+                  aria-label={t('Winc')}
+                  onCheckedChange={(enabled) => setWincEnabled(enabled === true)}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm">{t('Winc')}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {t('Open files and folders in Winc.')}
+                  </span>
+                </span>
+              </label>
+              <Input
+                value={wincDraft}
+                placeholder={WINC_EXECUTABLE_DEFAULT}
+                aria-label={t('Winc executable path')}
+                disabled={busy}
+                onChange={(event) => {
+                  setWincDraft(event.target.value);
+                  setWincError(null);
+                }}
+                onBlur={commitWincPath}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') commitWincPath();
+                }}
+              />
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  'Use winc from PATH by default. For a portable ZIP, enter the absolute path to winc or winc.exe.'
+                )}
+              </p>
+              {wincAvailable === false && (
+                <p className="text-xs text-destructive">
+                  {t(
+                    'Winc was not found. Install Winc and add winc to PATH, or set the path to winc or winc.exe above.'
+                  )}
+                </p>
+              )}
+              {wincError && (
+                <p role="alert" className="text-xs text-destructive">
+                  {wincError}
+                </p>
+              )}
+            </div>
             {items.length === 0 && (
               <p className="py-6 text-center text-sm text-muted-foreground">
                 {t('No opening methods enabled')}
               </p>
             )}
-            {items.map((item) => {
+            {otherItems.map((item) => {
               const name = nameOf(item);
               return (
                 <div key={item.id} className="flex items-center gap-3 border-border border-b py-3">

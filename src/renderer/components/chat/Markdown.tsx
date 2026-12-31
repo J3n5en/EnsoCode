@@ -134,7 +134,7 @@ function remarkGithubAlerts() {
  * 显示成普通代码，点击复制原文。
  */
 const FILE_PATH_RE =
-  /^(?:[\w.@-]+\/)+[\w.@-]+\.\w{1,8}(?::\d+(?:-\d+)?)?$|^[\w.-]+\.\w{1,8}:\d+(?:-\d+)?$/;
+  /^(?:[\w.@-]+\/)+[\w.@-]+\.\w{1,8}(?::\d+(?::\d+)?(?:-\d+)?)?$|^[\w.-]+\.\w{1,8}:\d+(?::\d+)?(?:-\d+)?$/;
 const DIR_PATH_RE = /^(?!(?:\.+\/)+$)(?:[\w.@-]+\/)+$/;
 const CODE_CLASS =
   'rounded-[5px] border border-border/70 bg-muted/70 px-1 py-px font-mono text-(length:--chat-inline-code-size) [font-weight:var(--chat-inline-code-weight)]';
@@ -258,7 +258,8 @@ async function openFileLinkContext(
   context: MarkdownLinkContextValue,
   file: string,
   itemId: string,
-  t: (key: string) => string
+  t: (key: string) => string,
+  position?: { line?: number; column?: number }
 ): Promise<void> {
   try {
     const rel = toWorkspaceRelativePath(file, context.cwd);
@@ -268,6 +269,8 @@ async function openFileLinkContext(
       projectId: context.projectId,
       rel,
       itemId,
+      ...(position?.line ? { line: position.line } : {}),
+      ...(position?.line && position.column ? { column: position.column } : {}),
     });
     if (!result.ok) throw new Error(result.error);
   } catch (error: unknown) {
@@ -286,6 +289,7 @@ function FileLinkContextMenu({
   context,
   file,
   extra,
+  position,
   children,
 }: {
   /** null = 工作区外，只显示 extra，不提供按设置打开 */
@@ -293,6 +297,7 @@ function FileLinkContextMenu({
   file: string;
   /** 固定菜单项，排在设置项之前 */
   extra?: ReactNode;
+  position?: { line?: number; column?: number };
   children: ReactElement;
 }) {
   const { t } = useI18n();
@@ -311,12 +316,16 @@ function FileLinkContextMenu({
                   /\.(?:exe|app)$/i,
                   ''
                 )
-              : 'VS Code';
+              : item.target === 'winc'
+                ? 'Winc'
+                : 'VS Code';
           return (
             <ContextMenuItem
               key={item.id}
               closeOnClick
-              onClick={() => context && void openFileLinkContext(context, file, item.id, t)}
+              onClick={() =>
+                context && void openFileLinkContext(context, file, item.id, t, position)
+              }
             >
               {item.target === 'reveal' ? t(revealLabel()) : t('Open in {{app}}', { app: name })}
             </ContextMenuItem>
@@ -332,12 +341,18 @@ function FileLinkContextMenu({
  */
 function classifyFileReference(href: string) {
   const classification = classifyMarkdownLink(href);
-  if (classification.kind === 'external') return { classification, line: undefined };
+  if (classification.kind === 'external') {
+    return { classification, line: undefined, column: undefined };
+  }
   const reference = splitFileLineRef(classification.kind === 'local' ? classification.path : href);
   if (reference.line && /\.[\w]+$/.test(reference.path)) {
-    return { classification: classifyMarkdownLink(reference.path), line: reference.line };
+    return {
+      classification: classifyMarkdownLink(reference.path),
+      line: reference.line,
+      column: reference.column,
+    };
   }
-  return { classification, line: undefined };
+  return { classification, line: undefined, column: undefined };
 }
 
 /** `[`path`](path)` 形式：链接只含一段 inline code 时取其文本，用于把定位按钮并入代码框 */
@@ -473,7 +488,7 @@ export function LocalFileTrigger({ path, children }: { path: string; children: R
   const revealConfigured = useSettingsStore((state) =>
     state.contextMenuOpen.some((item) => item.enabled && item.target === 'reveal')
   );
-  const { classification } = classifyFileReference(path);
+  const { classification, line, column } = classifyFileReference(path);
   const file = classification.kind === 'local' ? classification.path : null;
   const { linkContext, external, openLocal, preview } = useLocalFileOpen(file);
   const ssh = useSettingsStore((state) =>
@@ -483,6 +498,7 @@ export function LocalFileTrigger({ path, children }: { path: string; children: R
     linkContext !== null &&
     file !== null &&
     toWorkspaceRelativePath(file, linkContext.cwd) !== null;
+  const position = line ? { line, ...(column ? { column } : {}) } : undefined;
   const copyPath = () => {
     navigator.clipboard.writeText(file ?? path).then(
       () => addToast({ type: 'success', title: t('Copied') }),
@@ -515,7 +531,12 @@ export function LocalFileTrigger({ path, children }: { path: string; children: R
   }
   return (
     <>
-      <FileLinkContextMenu context={linkContext} file={file ?? path} extra={extra}>
+      <FileLinkContextMenu
+        context={linkContext}
+        file={file ?? path}
+        extra={extra}
+        position={position}
+      >
         <span
           role="link"
           tabIndex={0}
@@ -547,7 +568,7 @@ function MarkdownAnchor({
 }) {
   const { t } = useI18n();
   const feedback = useFileLinkFeedback();
-  const { classification, line } = classifyFileReference(href ?? '');
+  const { classification, line, column } = classifyFileReference(href ?? '');
   const { linkContext, external, openLocal, openProjectFile, preview } = useLocalFileOpen(
     classification.kind === 'local' ? classification.path : null,
     line
@@ -673,7 +694,11 @@ function MarkdownAnchor({
       {anchorElement}
     </FileLinkContextMenu>
   ) : (
-    <FileLinkContextMenu context={linkContext} file={classification.path}>
+    <FileLinkContextMenu
+      context={linkContext}
+      file={classification.path}
+      position={line ? { line, ...(column ? { column } : {}) } : undefined}
+    >
       {anchorElement}
     </FileLinkContextMenu>
   );
@@ -735,7 +760,7 @@ function InlineCode({ children }: { children?: ReactNode }) {
   const gate = useContext(FileLinkGateContext);
   const value = typeof children === 'string' ? children : '';
   const candidate = DIR_PATH_RE.test(value) || FILE_PATH_RE.test(value);
-  const { path, line } = splitFileLineRef(value);
+  const { path, line, column } = splitFileLineRef(value);
   // 远程客户端调不了宿主文件管理器：目录不判定，直接按打不开处理
   const query =
     candidate && linkContext && !(DIR_PATH_RE.test(value) && isRemoteClient())
@@ -800,7 +825,11 @@ function InlineCode({ children }: { children?: ReactNode }) {
   if (cross) return button;
   if (link.status !== 'ok') return button;
   return (
-    <FileLinkContextMenu context={linkContext} file={link.rel}>
+    <FileLinkContextMenu
+      context={linkContext}
+      file={link.rel}
+      position={line ? { line, ...(column ? { column } : {}) } : undefined}
+    >
       {button}
     </FileLinkContextMenu>
   );

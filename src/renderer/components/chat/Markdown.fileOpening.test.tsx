@@ -206,10 +206,43 @@ describe('聊天文件链接的打开方式', () => {
       projectId: 'project',
       rel: 'src/a.ts',
       itemId: 'vscode',
+      line: 12,
     });
     expect(harness.open).not.toHaveBeenCalled();
     expect(harness.reveal).not.toHaveBeenCalled();
     expect(harness.openSidePanelFile).not.toHaveBeenCalled();
+  });
+
+  it('Winc 打开文件链接时带上行列，path:line:col 交给 Main', async () => {
+    harness.contextMenuOpen = [{ id: 'winc', target: 'winc', enabled: true }];
+    await render('[source](src/a.ts:12:5)');
+    await click('a', 'contextmenu');
+    expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
+    await click('[role="menuitem"]');
+    expect(harness.openContext).toHaveBeenCalledWith({
+      conversationId: 'child',
+      projectId: 'project',
+      rel: 'src/a.ts',
+      itemId: 'winc',
+      line: 12,
+      column: 5,
+    });
+  });
+
+  it('行内代码 path:line:col 芯片支持右键用 Winc 打开并带上行列', async () => {
+    harness.contextMenuOpen = [{ id: 'winc', target: 'winc', enabled: true }];
+    await render('查看 `src/a.ts:12:5`');
+    await click('button', 'contextmenu');
+    expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
+    await click('[role="menuitem"]');
+    expect(harness.openContext).toHaveBeenCalledWith({
+      conversationId: 'child',
+      projectId: 'project',
+      rel: 'src/a.ts',
+      itemId: 'winc',
+      line: 12,
+      column: 5,
+    });
   });
 
   it('菜单只显示启用项，允许多应用并仅传所选应用的标识', async () => {

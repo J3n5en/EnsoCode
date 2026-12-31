@@ -19,6 +19,14 @@ export function revealErrorDescription(error: string, t: (key: string) => string
       return t('The selected application path is invalid.');
     case 'application-unavailable':
       return t('VS Code is unavailable. Install it or select another application.');
+    case 'winc-not-found':
+      return t(
+        'Winc is unavailable. Install Winc and add winc to PATH, or set its executable path in Settings.'
+      );
+    case 'winc-not-executable':
+      return t(
+        'The Winc executable path is not executable. Check the Winc executable path in Settings.'
+      );
     default:
       return error;
   }
