@@ -397,7 +397,7 @@ export const DESIGN_SYSTEM_STORIES: readonly StoryEntry[] = [
     id: 'ds-anchor-bash',
     title: '锚点 1：Bash 工具卡（旧版 vs 新版）',
     category: 'design-system',
-    status: 'in_progress',
+    status: 'done',
     sourcePath: 'src/renderer/components/ui/enso-card.tsx',
     description: '对比现有 TimelineRow bash 行与基于 EnsoCard 的新版结构化终端卡。',
     variants: [
@@ -460,7 +460,7 @@ export const DESIGN_SYSTEM_STORIES: readonly StoryEntry[] = [
     id: 'ds-anchor-model-picker',
     title: '锚点 3：ModelPicker 触发器（旧版 vs 新版）',
     category: 'design-system',
-    status: 'in_progress',
+    status: 'done',
     sourcePath: 'src/renderer/components/chat/ModelPicker.tsx',
     description: '对比现有 ModelPicker 触发器与新版双段式胶囊（模型 + 思考力度一键切换）。',
     variants: [

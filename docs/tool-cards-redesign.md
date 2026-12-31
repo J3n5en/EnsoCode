@@ -113,7 +113,7 @@ pnpm showcase
 
 | 进度 | Story ID | 组件 / 工具 | 源码位置 | 现有状态覆盖 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| `[ ]` | `picker-model` | `ModelPicker` | `src/renderer/components/chat/ModelPicker.tsx` | 标准模式 / 紧凑模式 / 搜索 / 置顶 / 虚拟模型 / 思考力度 | 高频核心交互组件 |
+| `[x]` | `picker-model` | `ModelPicker` | `src/renderer/components/chat/ModelPicker.tsx` | 标准模式 / 紧凑模式 / 搜索 / 置顶 / 虚拟模型 / 思考力度 | 聊天栏触发器已切换至 2B 紧凑样式，完整保留搜索/置顶/分组/思考强度与表单触发器 |
 | `[ ]` | `picker-settings-models` | `DefaultModelPicker` / `TitleSummaryPicker` / `SmartCompactPicker` / `ClassifierModelPicker` / `ApprovalReviewerPicker` / `ImageGenerationPicker` | `src/renderer/components/settings/DefaultModelPicker.tsx` 等 | 默认模型 / 功能模型二级选择器 | 统一模型选择器视觉语言 |
 | `[ ]` | `picker-preset-approval` | `PresetPicker` / `ApprovalModePicker` | `src/renderer/components/chat/PresetPicker.tsx`, `ApprovalModePicker.tsx` | 预设下拉 / 审批模式盾牌下拉 | Composer 工具栏核心 pill |
 | `[ ]` | `bar-approval` | `ApprovalBar` | `src/renderer/components/chat/ApprovalBar.tsx` | 单条/多条待审批 / 倒计时 / 允许与拒绝 | Composer 上方高优先级条 |
