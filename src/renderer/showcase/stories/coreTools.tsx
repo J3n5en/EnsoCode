@@ -187,7 +187,7 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
     id: 'core-bash',
     title: 'bash / powershell（终端命令）',
     category: 'core-tools',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/chat/TerminalOutput.tsx',
     toolNames: ['bash', 'powershell'],
     description: '终端命令执行行，包含运行态、RTK 压缩统计、代审判定、失败分类与 DCG 警告徽标。',

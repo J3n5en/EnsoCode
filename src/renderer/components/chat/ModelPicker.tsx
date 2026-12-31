@@ -1478,8 +1478,8 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
             formTrigger
               ? triggerClassName
               : cn(
-                  'flex shrink items-center rounded-lg text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
-                  compact ? 'h-[32px] w-full gap-0.5 px-1.5' : 'h-7 min-w-14 max-w-64 gap-1 px-2'
+                  'flex shrink items-center rounded-lg border border-border/65 bg-card/75 text-xs text-foreground/90 transition-[background-color,border-color,color,transform] hover:border-border hover:bg-muted/70 hover:text-foreground active:scale-[0.98]',
+                  compact ? 'h-[32px] w-full gap-0.5 px-2' : 'h-7 min-w-14 max-w-64 gap-1.5 px-2.5'
                 )
           }
           title={triggerLabel}

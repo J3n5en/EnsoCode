@@ -1,4 +1,5 @@
 import type { ShellFailure } from '@shared/types/agent';
+import { EnsoCard } from '@/components/ui/enso-card';
 import { defaultDarkTheme, getXtermTheme } from '@/lib/ghosttyTheme';
 import { stripAnsi } from '@/lib/terminalText';
 import { useSettingsStore } from '@/stores/settings';
@@ -20,9 +21,11 @@ export function TerminalOutput({
   const theme = getXtermTheme(terminalTheme) ?? defaultDarkTheme;
 
   return (
-    <div
+    <EnsoCard
+      variant="rail"
+      accent={failure ? 'error' : 'neutral'}
       data-slot="terminal-output"
-      className="px-3 py-2 text-xs leading-relaxed"
+      className="overflow-hidden py-2 pr-3 pl-4 text-xs leading-relaxed"
       style={{
         backgroundColor: theme.background,
         ['--terminal-bg' as string]: theme.background,
@@ -30,19 +33,19 @@ export function TerminalOutput({
         fontFamily,
       }}
     >
-      <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+      <div className="whitespace-pre-wrap font-medium [overflow-wrap:anywhere]">
         <span style={{ color: theme.green }}>$ </span>
         {command}
       </div>
       {output && (
         <pre
-          className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere]"
+          className="mt-1.5 border-t border-white/10 pt-1.5 whitespace-pre-wrap [overflow-wrap:anywhere]"
           style={{ fontFamily: 'inherit' }}
         >
           {stripAnsi(output)}
         </pre>
       )}
       <ShellFailureBar failure={failure} command={command} />
-    </div>
+    </EnsoCard>
   );
 }

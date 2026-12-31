@@ -71,7 +71,7 @@ export const PICKERS_AND_BARS_STORIES: readonly StoryEntry[] = [
     id: 'picker-model',
     title: 'ModelPicker（聊天模型与思考力度选择器）',
     category: 'pickers-bars',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/chat/ModelPicker.tsx',
     description: '输入框工具栏核心模型选择器，支持搜索、置顶、虚拟模型、思考开关与力度切换。',
     variants: [
