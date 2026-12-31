@@ -462,8 +462,7 @@ export function createMemoryTools(
         'hard-won failure fixes, or explicit "remember / forget this" requests. ' +
         'Update an existing path in place when a decision or preference changes instead of creating duplicates; ' +
         'NEVER create date-stamped diary or PR-batch log paths (e.g. `YYYY-MM-DD-*.md` or `*-pr-batch-*.md`) — organize by stable topic paths and distill concisely instead of appending chronological logs. ' +
-        'When source="user_stated", you MUST pass `quote` with an exact excerpt of the user\'s own message; writes without a matching user quote are rejected. ' +
-        'NEVER store API keys, tokens, passwords, or other secrets in memory — such writes are rejected. ' +
+        'For source="user_stated", pass quote (exact user message excerpt); secrets are rejected. ' +
         'use action="delete" when the user asks to forget something. Organize by clear topic folders and link related notes with `[[other/topic.md]]`. Preserve exact commands/paths verbatim and include 4-6 bilingual keywords.',
       schema(
         {
@@ -507,7 +506,7 @@ export function createMemoryTools(
           quote: {
             type: 'string',
             description:
-              "Required when source='user_stated' (or when updating an existing user_stated note without another source): an exact verbatim excerpt (at least 4 characters) copied from the user's own message in this session or a visible session transcript. Used to verify the user actually stated it; rejected when it does not match a real user message.",
+              "Required for source='user_stated' (or updating existing user_stated): exact excerpt (>=4 chars) from a real user message in this session or a visible session transcript.",
           },
           status: {
             type: 'string',
