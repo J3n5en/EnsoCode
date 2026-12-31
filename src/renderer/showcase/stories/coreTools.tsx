@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { MemoryReceiptBar } from '@/components/chat/MemoryReceiptRow';
 import { TimelineRow } from '@/components/chat/TimelineRow';
 import type { TimelineItem } from '@/stores/sessions/timeline';
 import type { StoryEntry } from '../types';
@@ -648,12 +649,28 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
         id: 'memory-receipt',
         label: 'TurnMemoryReceiptRow（轮末记忆回执）',
         render: () => (
-          <TimelineRow
-            item={{
-              kind: 'memory-receipt',
-              key: 'memory-receipt-01',
-              diffIds: ['diff-showcase-01'],
-            }}
+          <MemoryReceiptBar
+            items={[
+              {
+                diffId: 'diff-showcase-01',
+                opIndex: 0,
+                op: 'update',
+                spaceId: 'project',
+                relPath: 'preferences/ui-detail-conventions.md',
+                title: 'UI 细节约定',
+                trigger: 'manual',
+                createdAt: '2026-12-31T14:00:00Z',
+                reverted: false,
+                beforeMarkdown:
+                  '---\ntitle: UI 细节约定\nabstract: 主题与卡片视觉规范\n---\n\n- 使用语义 token\n',
+                afterMarkdown:
+                  '---\ntitle: UI 细节约定\nabstract: 主题与 2B 卡片视觉规范\n---\n\n- 使用语义 token\n- 工具卡片统一使用 EnsoCard 轨道原语\n',
+              },
+            ]}
+            defaultOpen
+            onUndoItem={() => {}}
+            onUndoAll={() => {}}
+            onOpenMemory={() => {}}
           />
         ),
       },
