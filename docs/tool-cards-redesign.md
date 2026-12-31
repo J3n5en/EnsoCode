@@ -35,11 +35,11 @@ pnpm showcase
 | A. 核心聊天工具行与专有展开视图 | 14 | 2 | `TimelineRow.tsx` 内置工具行、代码/终端/Diff/记忆/子代理/提问视图 |
 | B. 结构化工具卡片（ToolCallCards） | 10 | 1 | `ToolCallCard.tsx` + `lib/toolCards/render.ts`（`task_settle` + 秘书/MCP/自定义工具） |
 | C. 时间线辅助与插件卡片 | 6 | 2 | 后台任务收尾、排队会话、插件产出、目标续跑、折叠注入 |
-| D. Bot 与秘书专属卡片 | 8 | 1 | 秘书提案、待办分拣、Telegram 入站、Bot 注入/委派/记忆审批/例程/产物 |
+| D. Bot 与秘书专属卡片 | 8 | 3 | 秘书提案、待办分拣、Telegram 入站、Bot 注入/委派/记忆审批/例程/产物 |
 | E. 输入区、选择器与操作条 | 8 | 0 | 模型选择器、设置页模型选择器、预设/审批选择器、ApprovalBar/AskBar/PlanBar/GoalBar/RetryBar/StatsLine/Composer |
 | F. 左侧边栏与右侧边栏 | 7 | 0 | 主侧栏（展开/收起）、秘书侧栏区、NavRail、文件树、会话变更、Git 变更/历史、工作流与终端 |
 | G. 设置页面 | 17 | 0 | 设置页整页壳 + 16 个核心设置模块（通用/外观/服务商/虚拟模型/子代理/预设/工具/MCP/Skills/记忆/秘书/用量/设备/快捷键/工作流/插件） |
-| **合计** | **70** | **6** | |
+| **合计** | **70** | **8** | |
 
 ---
 
@@ -100,9 +100,9 @@ pnpm showcase
 | --- | --- | --- | --- | --- | --- |
 | `[x]` | `extra-secretary-proposal` | `SecretaryProposalRow` | `src/renderer/components/secretary/SecretaryProposalRow.tsx` | pending / approved / rejected / executing / failed | 已切换至 2B `EnsoCard variant="rail"` 决策卡外壳，保留全部 7 类提案交互与钩子 |
 | `[ ]` | `—` | `SecretaryTodoTriageSummary` | `src/renderer/components/secretary/SecretaryTodoTriageSummary.tsx` | 批量待办分拣结果汇总 | 依赖秘书 board 批次上下文 |
-| `[ ]` | `extra-telegram-inbound` | `TelegramInboundCard` | `src/renderer/components/secretary/TelegramInboundCard.tsx` | Telegram / 其他外部渠道入站消息 / 附带图片 | 外部消息来源卡片 |
+| `[x]` | `extra-telegram-inbound` | `TelegramInboundCard` | `src/renderer/components/secretary/TelegramInboundCard.tsx` | Telegram / 其他外部渠道入站消息 / 附带图片 | 已切换至 2B `EnsoCard variant="rail"` + `EnsoStatusPill` |
 | `[ ]` | `extra-injected-message` | `InjectedMessageCard` | `src/renderer/components/bots/InjectedMessageCard.tsx` | routine / group / delegation-task / delegation-result / retry / check-failed | Bot 侧多种系统注入卡片 |
-| `[ ]` | `extra-delegation` | `DelegationCard` | `src/renderer/components/bots/DelegationCard.tsx` | queued / running / completed / failed / auto-retry | Bot 委派任务状态卡 |
+| `[x]` | `extra-delegation` | `DelegationCard` | `src/renderer/components/bots/DelegationCard.tsx` | queued / running / completed / failed / auto-retry | 已切换至 2B `EnsoCard variant="rail"` + `EnsoStatusPill` + `EnsoDisclosure` |
 | `[ ]` | `extra-memory-write-bot` | `MemoryWriteCard` | `src/renderer/components/bots/MemoryWriteCard.tsx` | 待审批记忆写入 / 脱敏标记 / 批准与拒绝 | Bot 写项目/全局记忆审批卡 |
 | `[ ]` | `—` | `RoutineCards` | `src/renderer/components/bots/RoutineCards.tsx` | 例程卡片列表与运行态 | 位于 Bot 例程管理面板 |
 | `[ ]` | `—` | `ArtifactCards` | `src/renderer/components/bots/ArtifactCards.tsx` | 轮次产出文件卡 + 媒体条 + 预览弹窗 | 依赖 `electronAPI.bots.artifacts` 拉取，待统一产物卡样式 |

@@ -151,7 +151,7 @@ export const TIMELINE_AND_EXTRA_STORIES: readonly StoryEntry[] = [
     id: 'extra-telegram-inbound',
     title: 'TelegramInboundCard（外部渠道入站）',
     category: 'bot-secretary-cards',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/secretary/TelegramInboundCard.tsx',
     description: '来自 Telegram 或其他外部渠道的消息卡片。',
     variants: [
@@ -213,7 +213,7 @@ export const TIMELINE_AND_EXTRA_STORIES: readonly StoryEntry[] = [
     id: 'extra-delegation',
     title: 'DelegationCard（Bot 委派任务卡）',
     category: 'bot-secretary-cards',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/bots/DelegationCard.tsx',
     description: 'Bot 间委派任务的运行态、完成态与失败自动重试态卡片。',
     variants: [

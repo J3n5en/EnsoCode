@@ -9,6 +9,12 @@ import type {
 import { ChevronRight } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import {
+  EnsoCard,
+  EnsoDisclosure,
+  EnsoStatusPill,
+  type EnsoStatusTone,
+} from '@/components/ui/enso-card';
 import { addToast } from '@/components/ui/toast';
 import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -39,6 +45,15 @@ const RETRY_SOURCE_LABELS: Record<DelegationRetryBy, string> = {
   human: 'Manual',
 };
 
+function delegationTone(state: string, autoRetry?: boolean): EnsoStatusTone {
+  if (autoRetry && state === 'failed') return 'warning';
+  if (state === 'running' || state === 'queued') return 'running';
+  if (state === 'completed') return 'ok';
+  if (state === 'failed') return 'error';
+  if (state === 'blocked') return 'warning';
+  return 'neutral';
+}
+
 export function DelegationBadge({
   state,
   interrupted,
@@ -52,20 +67,13 @@ export function DelegationBadge({
   const { t } = useI18n();
   if (autoRetry && state === 'failed')
     return (
-      <span className="rounded bg-warning/25 px-1.5 text-[11px] text-warning-foreground dark:bg-warning/15 dark:text-warning">
-        {t('Will retry automatically')}
-      </span>
+      <EnsoStatusPill
+        tone="warning"
+        dot
+        label={t('Will retry automatically')}
+        className="px-1.5 py-px text-[10.5px]"
+      />
     );
-  const tone =
-    state === 'running' || state === 'queued'
-      ? 'bg-info/15 text-info'
-      : state === 'completed'
-        ? 'bg-success/15 text-success'
-        : state === 'failed'
-          ? 'bg-destructive/15 text-destructive'
-          : state === 'blocked'
-            ? 'bg-warning/15 text-warning'
-            : 'bg-muted text-muted-foreground';
   const label: Record<string, string> = {
     queued: t('Queued'),
     running: t('In progress'),
@@ -74,7 +82,14 @@ export function DelegationBadge({
     canceled: t('Canceled'),
     blocked: t('Stuck run'),
   };
-  return <span className={cn('rounded px-1.5 text-[11px]', tone)}>{label[state] ?? state}</span>;
+  return (
+    <EnsoStatusPill
+      tone={delegationTone(state, autoRetry)}
+      dot={state === 'running' || state === 'queued'}
+      label={label[state] ?? state}
+      className="px-1.5 py-px text-[10.5px]"
+    />
+  );
 }
 
 /** 验收条件与最近一次校验结果 */
@@ -301,9 +316,11 @@ export function DelegationCard({
     'flex flex-wrap items-center gap-1.5 whitespace-nowrap text-muted-foreground text-xs';
   const task = append?.text ?? record?.task;
   return (
-    <div
+    <EnsoCard
+      variant="rail"
+      accent={delegationTone(state, awaiting)}
       data-slot="bot-card"
-      className={cn('rounded-xl border bg-card px-3 py-2.5', fill ? 'w-full min-w-0' : 'max-w-lg')}
+      className={cn('py-2.5 pr-3 pl-4', fill ? 'w-full min-w-0' : 'max-w-lg')}
     >
       {collapsible ? (
         <button
@@ -319,111 +336,107 @@ export function DelegationCard({
         <div className={headerClass}>{header}</div>
       )}
       {!open && task && <div className="mt-1 truncate text-muted-foreground text-xs">{task}</div>}
-      {open && task && (
-        <div className="mt-1.5 line-clamp-3 text-sm [overflow-wrap:anywhere]">{task}</div>
-      )}
-      {open && (
-        <>
-          {record?.check && !append && <CheckBadge check={record.check} className="mt-1.5" />}
-          {summary && (
-            <div className="mt-1.5 line-clamp-4 whitespace-pre-wrap text-muted-foreground text-xs [overflow-wrap:anywhere]">
-              {summary}
+      <EnsoDisclosure open={open}>
+        {task && <div className="mt-1.5 line-clamp-3 text-sm [overflow-wrap:anywhere]">{task}</div>}
+        {record?.check && !append && <CheckBadge check={record.check} className="mt-1.5" />}
+        {summary && (
+          <div className="mt-1.5 line-clamp-4 whitespace-pre-wrap text-muted-foreground text-xs [overflow-wrap:anywhere]">
+            {summary}
+          </div>
+        )}
+        {blocked && record && (
+          <div className="mt-1.5 rounded-md bg-warning/10 px-2 py-1 text-xs">
+            <div className="line-clamp-4 whitespace-pre-wrap">
+              {t('Blocked · needs: {{need}}', { need: blocked.need })}
             </div>
-          )}
-          {blocked && record && (
-            <div className="mt-1.5 rounded-md bg-warning/10 px-2 py-1 text-xs">
-              <div className="line-clamp-4 whitespace-pre-wrap">
-                {t('Blocked · needs: {{need}}', { need: blocked.need })}
-              </div>
-              <div className="text-muted-foreground">
-                {answered
-                  ? t('Answered; the work continues')
-                  : blocked.waitFor === 'parent'
-                    ? t('Waiting for {{name}} to reply', {
-                        name: from?.name ?? t('Deleted member'),
-                      })
-                    : t('Waiting for your reply')}
-              </div>
+            <div className="text-muted-foreground">
+              {answered
+                ? t('Answered; the work continues')
+                : blocked.waitFor === 'parent'
+                  ? t('Waiting for {{name}} to reply', {
+                      name: from?.name ?? t('Deleted member'),
+                    })
+                  : t('Waiting for your reply')}
             </div>
-          )}
-          {awaiting && record?.autoRetryAt !== undefined && (
-            <div className="mt-1 text-warning-foreground text-xs dark:text-warning">
-              {t('Retrying automatically at {{time}} (attempt {{n}})', {
-                time: secondsOf(record.autoRetryAt),
-                n: retryAttempt(record, delegations) + 1,
-              })}
-            </div>
-          )}
-          {posted && (
-            <button
-              type="button"
-              onClick={() => useBotsStore.getState().focusSeq(posted.chatId, posted.seq)}
-              className="mt-1.5 text-muted-foreground text-xs underline-offset-2 hover:text-foreground hover:underline"
+          </div>
+        )}
+        {awaiting && record?.autoRetryAt !== undefined && (
+          <div className="mt-1 text-warning-foreground text-xs dark:text-warning">
+            {t('Retrying automatically at {{time}} (attempt {{n}})', {
+              time: secondsOf(record.autoRetryAt),
+              n: retryAttempt(record, delegations) + 1,
+            })}
+          </div>
+        )}
+        {posted && (
+          <button
+            type="button"
+            onClick={() => useBotsStore.getState().focusSeq(posted.chatId, posted.seq)}
+            className="mt-1.5 text-muted-foreground text-xs underline-offset-2 hover:text-foreground hover:underline"
+          >
+            {t('Result posted to the group · View')}
+          </button>
+        )}
+        {record && (
+          <div className="mt-2 flex flex-wrap justify-end gap-1.5">
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => onOpenConversation(record.childConversationId, title)}
             >
-              {t('Result posted to the group · View')}
-            </button>
-          )}
-          {record && (
-            <div className="mt-2 flex flex-wrap justify-end gap-1.5">
+              {t('View process')}
+            </Button>
+            {blocked && !answered && record.chatId && record.taskId && (
               <Button
                 size="xs"
-                variant="ghost"
-                onClick={() => onOpenConversation(record.childConversationId, title)}
+                variant="outline"
+                onClick={() =>
+                  record.chatId && record.taskId && openTask(record.chatId, record.taskId)
+                }
               >
-                {t('View process')}
+                {t('Reply')}
               </Button>
-              {blocked && !answered && record.chatId && record.taskId && (
+            )}
+            {actions.cancel && (
+              <Button size="xs" variant="outline" onClick={() => cancelDelegation(record.id, t)}>
+                {t('Cancel')}
+              </Button>
+            )}
+            {actions.retry && !retried && (
+              <Button
+                size="xs"
+                variant="outline"
+                title={
+                  awaiting
+                    ? t('Skip the wait and retry now. The scheduled automatic retry is canceled.')
+                    : undefined
+                }
+                onClick={() => retryDelegation(record.id, t)}
+              >
+                {awaiting ? t('Retry now') : t('Retry')}
+              </Button>
+            )}
+            {actions.resumeOrRestart && !retried && (
+              <>
                 <Button
                   size="xs"
                   variant="outline"
-                  onClick={() =>
-                    record.chatId && record.taskId && openTask(record.chatId, record.taskId)
-                  }
+                  onClick={() => retryDelegation(record.id, t, 'resume')}
                 >
-                  {t('Reply')}
+                  {t('Continue')}
                 </Button>
-              )}
-              {actions.cancel && (
-                <Button size="xs" variant="outline" onClick={() => cancelDelegation(record.id, t)}>
-                  {t('Cancel')}
-                </Button>
-              )}
-              {actions.retry && !retried && (
                 <Button
                   size="xs"
                   variant="outline"
-                  title={
-                    awaiting
-                      ? t('Skip the wait and retry now. The scheduled automatic retry is canceled.')
-                      : undefined
-                  }
-                  onClick={() => retryDelegation(record.id, t)}
+                  onClick={() => retryDelegation(record.id, t, 'restart')}
                 >
-                  {awaiting ? t('Retry now') : t('Retry')}
+                  {t('Start over')}
                 </Button>
-              )}
-              {actions.resumeOrRestart && !retried && (
-                <>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => retryDelegation(record.id, t, 'resume')}
-                  >
-                    {t('Continue')}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => retryDelegation(record.id, t, 'restart')}
-                  >
-                    {t('Start over')}
-                  </Button>
-                </>
-              )}
-            </div>
-          )}
-        </>
-      )}
-    </div>
+              </>
+            )}
+          </div>
+        )}
+      </EnsoDisclosure>
+    </EnsoCard>
   );
 }
