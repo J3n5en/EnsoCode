@@ -29,7 +29,7 @@ export function ArchiveEntryButton({
       {!empty && (
         <span
           data-slot="archived-count"
-          className="absolute top-0.5 right-0 min-w-3.5 rounded-full bg-muted px-[3px] text-center font-medium text-[9px] text-muted-foreground leading-3.5 tabular-nums"
+          className="pointer-events-none absolute -top-1 -right-1.5 z-10 min-w-3.5 rounded-full border border-border/70 bg-popover px-1 text-center font-medium text-[9px] text-foreground/85 leading-3.5 tabular-nums shadow-2xs"
         >
           {count > 99 ? '99+' : count}
         </span>
