@@ -220,6 +220,12 @@ export const zhTranslations: Record<string, string> = {
   'Liquid Glass': '液态玻璃',
   'Separate glass panels for sessions, chat and tools. Your wallpaper replaces the built-in gradient.':
     '会话、对话和工具各用一块玻璃面板。开启壁纸后，壁纸会取代内置渐变。',
+  'Native Liquid Glass': '原生液态玻璃',
+  'Use macOS native Liquid Glass window material so the desktop shows through. Your wallpaper replaces it when enabled.':
+    '使用 macOS 原生液态玻璃窗口材质，透出窗口后方桌面内容。开启壁纸后，壁纸会取代原生材质。',
+  'Only available on macOS (macOS 26 or later).': '仅在 macOS（macOS 26 及以上）可用。',
+  'Requires macOS 26 or later.': '需要 macOS 26 及以上系统。',
+  'macOS only': '仅限 macOS',
   'Ensō Sumi Ink': '圆相·墨',
   'Warm rice-paper canvas, sumi-ink typography, hairline dividers, vermilion seal accents, and an ensō brush progress ring.':
     '温润宣纸底色、墨韵衬线排版、极细墨线分隔、朱印点缀与圆相水墨进度环。',

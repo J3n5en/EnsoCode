@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { DEFAULT_UI_STYLE } from '@shared/uiStyle';
+import { DEFAULT_NATIVE_LIQUID_GLASS, DEFAULT_UI_STYLE } from '@shared/uiStyle';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -90,6 +90,8 @@ afterEach(async () => {
   });
   container.remove();
   useSettingsStore.getState().setUiStyle(DEFAULT_UI_STYLE);
+  useSettingsStore.getState().setNativeLiquidGlass(DEFAULT_NATIVE_LIQUID_GLASS);
+  Object.assign(window.electronAPI.env, { platform: 'win32', nativeLiquidGlass: false });
 });
 
 describe('AppearanceSettings Experimental UI Styles switches', () => {
@@ -134,5 +136,52 @@ describe('AppearanceSettings Experimental UI Styles switches', () => {
     expect(glass().getAttribute('aria-checked')).toBe('false');
     expect(sumi().getAttribute('aria-checked')).toBe('false');
     expect(document.documentElement.getAttribute('data-ui-style')).toBeNull();
+  });
+
+  it('disables native liquid glass switch on non-macOS platforms', () => {
+    const nativeGlass = rowSwitch('appearance.uiStyle.nativeLiquidGlass');
+    expect(nativeGlass.getAttribute('aria-disabled')).toBe('true');
+    expect(nativeGlass.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('enables and toggles native liquid glass by default on macOS 26+', async () => {
+    Object.assign(window.electronAPI.env, { platform: 'darwin', nativeLiquidGlass: true });
+    await act(async () => {
+      root.render(<AppearanceSettings />);
+    });
+
+    const nativeGlass = () => rowSwitch('appearance.uiStyle.nativeLiquidGlass');
+    expect(nativeGlass().getAttribute('aria-disabled')).toBeNull();
+    expect(nativeGlass().getAttribute('aria-checked')).toBe('true');
+    expect(useSettingsStore.getState().nativeLiquidGlass).toBe(true);
+
+    await act(async () => {
+      nativeGlass().click();
+    });
+    expect(useSettingsStore.getState().nativeLiquidGlass).toBe(false);
+    expect(nativeGlass().getAttribute('aria-checked')).toBe('false');
+    expect(document.documentElement.dataset.nativeGlassPref).toBe('0');
+
+    await act(async () => {
+      nativeGlass().click();
+    });
+    expect(useSettingsStore.getState().nativeLiquidGlass).toBe(true);
+    expect(nativeGlass().getAttribute('aria-checked')).toBe('true');
+    expect(document.documentElement.dataset.nativeGlassPref).toBe('1');
+
+    // Turning off Liquid Glass style disables the native glass sub-switch
+    await act(async () => {
+      rowSwitch('appearance.uiStyle.liquidGlass').click();
+    });
+    expect(nativeGlass().getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('disables native liquid glass switch on older macOS without NSGlassEffectView', async () => {
+    Object.assign(window.electronAPI.env, { platform: 'darwin', nativeLiquidGlass: false });
+    await act(async () => {
+      root.render(<AppearanceSettings />);
+    });
+    const nativeGlass = rowSwitch('appearance.uiStyle.nativeLiquidGlass');
+    expect(nativeGlass.getAttribute('aria-disabled')).toBe('true');
   });
 });

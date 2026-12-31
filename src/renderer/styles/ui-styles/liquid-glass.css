@@ -353,6 +353,73 @@
   --lg-composer-filter: blur(20px) saturate(125%);
 }
 
+/*
+ * macOS 原生液态玻璃（NSGlassEffectView）激活且未设壁纸时，按 Apple Liquid Glass HIG 分三层拉开层次：
+ * - 远景（画布与顶栏）：不叠自定义遮罩，完全交由底层 NSGlassEffectView 随窗口外观自适应渲染；
+ * - 中景（侧栏导航）：轻透玻璃层，保留原生玻璃透出且不叠加多余 sheen；
+ * - 前景（对话与工具内容卡）：高不透明度内容面（不把 Liquid Glass 铺进内容层），确保阅读与代码对比度。
+ */
+:root[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) {
+  --canvas: transparent;
+  --lg-native-sidebar-bg: rgba(255, 255, 255, 0.28);
+  --lg-pane-bg: rgba(255, 255, 255, 0.96);
+  --lg-pane-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 0 0 0.5px rgba(0, 0, 0, 0.09),
+    0 2px 8px rgba(15, 20, 40, 0.06),
+    0 14px 34px -12px rgba(15, 20, 40, 0.16);
+}
+
+:root.dark[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) {
+  --canvas: transparent;
+  --lg-native-sidebar-bg: rgba(255, 255, 255, 0.06);
+  --lg-pane-bg: rgba(28, 30, 42, 0.96);
+  --lg-pane-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 0 0 0.5px rgba(255, 255, 255, 0.08),
+    0 4px 12px rgba(0, 0, 0, 0.28),
+    0 18px 42px -12px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) [data-glass-panes] > div > [data-enso="sidebar"] {
+  background: var(--lg-native-sidebar-bg);
+}
+
+/* 避免在底层原生液态玻璃上再叠 CSS backdrop-filter 造成双重模糊发灰。 */
+:root[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) [data-enso="settings-view"] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) {
+    --canvas: #f2f3f7;
+    --lg-native-sidebar-bg: #ebedf3;
+    --lg-pane-bg: #ffffff;
+  }
+
+  :root.dark[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) {
+    --canvas: #181a24;
+    --lg-native-sidebar-bg: #202330;
+    --lg-pane-bg: #252836;
+  }
+}
+
+/* 原生液态玻璃下顶栏去掉独立渐变与顶边阴影，与画布原生玻璃融为一体。 */
+:root[data-ui-style="liquid-glass"][data-native-glass] [data-enso="canvas"] > [data-enso="title-bar"] {
+  background-image: none;
+  box-shadow: none;
+}
+
+/* 原生液态玻璃下设置页铺了 --background，顶栏同步同色避免上下断层。 */
+:root[data-ui-style="liquid-glass"][data-native-glass] [data-enso="canvas"]:has([data-enso="settings-view"]) > [data-enso="title-bar"] {
+  background-color: var(--background);
+}
+
+:root[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) [data-ui-slot="liquid-glass-backdrop"] {
+  display: none;
+}
+
 /* Custom background image fidelity: user sliders are the sole source of blur & alpha */
 :root[data-ui-style="liquid-glass"].bg-image-enabled {
   --lg-rim-warm: var(--lg-rim-mid);
@@ -830,8 +897,6 @@
   font-size: 11px;
   line-height: 14px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   color: var(--subtle-foreground);
 }
 
@@ -948,11 +1013,6 @@
   padding-bottom: 0;
 }
 
-:root[data-ui-style="liquid-glass"] [data-glass-panes] [data-slot="terminal-pane"],
-:root[data-ui-style="liquid-glass"] [data-glass-panes] [data-slot="terminal-pane"] :is(.xterm, .xterm-screen, .xterm-viewport) {
-  background-color: transparent !important;
-}
-
 /* ==========================================================================
    6. Chat Timeline, Messages, Thinking, Tool Pills, Tasks & Approval
    ========================================================================== */
@@ -988,10 +1048,19 @@
 
 /* Code blocks on glass (sunken well, no opaque box) */
 :root[data-ui-style="liquid-glass"] [data-enso="code-block"] {
+  margin-block: 0.5rem;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--sunken);
   overflow: hidden;
+}
+
+/* CodeBlock 内层已有 CODE_SURFACE 的 my-2 / rounded-lg / border / bg，去掉重复边框与底色避免双层套娃。 */
+:root[data-ui-style="liquid-glass"] [data-enso="code-block"] > :is(pre, div) {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 :root[data-ui-style="liquid-glass"] [data-enso="code-block"] .shiki,

@@ -394,6 +394,22 @@ describe('过程中折叠已完成的调用', () => {
     expect(kinds(folded(more, again.released))).toEqual(['user', 'bash', 'read', 'bash']);
   });
 
+  it('失败工具隔开的多段过程组里只有最后一个算进行中', () => {
+    const items = [
+      userItem('u'),
+      thinkingItem('t1'),
+      toolItem('a', 'bash'),
+      failed('bad1'),
+      thinkingItem('t2'),
+      toolItem('b', 'bash'),
+      failed('bad2'),
+    ];
+    const released = new Set(['t1', 'a', 't2', 'b']);
+    const rows = folded(items, released);
+    const groups = rows.filter((r): r is Group => r.kind === 'tool-group');
+    expect(groups.map((g) => g.live)).toEqual([undefined, true]);
+  });
+
   it('思考还在流时不计时', () => {
     const items = [userItem('u'), toolItem('a', 'bash'), toolItem('b', 'read'), streaming('t')];
     const first = nextActivityRelease(items, true, prep, EMPTY_ACTIVITY_WITNESS, 1_000);

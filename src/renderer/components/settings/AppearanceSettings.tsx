@@ -516,8 +516,15 @@ function UiStylesSection() {
   const { t } = useI18n();
   const uiStyle = useSettingsStore((s) => s.uiStyle);
   const setUiStyle = useSettingsStore((s) => s.setUiStyle);
+  const nativeLiquidGlass = useSettingsStore((s) => s.nativeLiquidGlass);
+  const setNativeLiquidGlass = useSettingsStore((s) => s.setNativeLiquidGlass);
   const glassActive = uiStyle === 'liquid-glass';
   const sumiActive = uiStyle === 'enso-sumi';
+  const isRemote = Boolean(window.electronAPI.remote);
+  const isMac = window.electronAPI.env.platform === 'darwin' && !isRemote;
+  const nativeGlassSupported = isMac && window.electronAPI.env.nativeLiquidGlass !== false;
+  const nativeGlassDisabled = !nativeGlassSupported || !glassActive;
+  const nativeGlassChecked = nativeGlassSupported && nativeLiquidGlass;
 
   return (
     <SettingsSection
@@ -545,6 +552,32 @@ function UiStylesSection() {
           onCheckedChange={(checked) =>
             setUiStyle(toggleUiStyle(uiStyle, 'liquid-glass', checked === true))
           }
+        />
+      </SettingsRow>
+      <SettingsRow
+        rowId="appearance.uiStyle.nativeLiquidGlass"
+        label={t('Native Liquid Glass')}
+        description={
+          !isMac
+            ? t('Only available on macOS (macOS 26 or later).')
+            : !nativeGlassSupported
+              ? t('Requires macOS 26 or later.')
+              : t(
+                  'Use macOS native Liquid Glass window material so the desktop shows through. Your wallpaper replaces it when enabled.'
+                )
+        }
+        status={
+          !isMac ? (
+            <Badge size="sm" variant="outline">
+              {t('macOS only')}
+            </Badge>
+          ) : undefined
+        }
+      >
+        <SettingsSwitch
+          checked={nativeGlassChecked}
+          disabled={nativeGlassDisabled}
+          onCheckedChange={(checked) => setNativeLiquidGlass(checked === true)}
         />
       </SettingsRow>
       <SettingsRow

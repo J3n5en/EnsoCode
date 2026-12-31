@@ -42,6 +42,10 @@ export interface TitleBarAppearance {
   surface?: string;
   /** 仅用于选择主窗口的玻璃外框，几何与窗口样式由 Main 决定。 */
   liquidGlass?: boolean;
+  /** macOS 原生液态玻璃（NSGlassEffectView）开关，由 Main 决定是否实际生效。 */
+  nativeGlass?: boolean;
+  /** 应用当前是否为深色主题，用于同步 macOS NSWindow.appearance 与原生玻璃亮度。 */
+  nativeGlassDark?: boolean;
 }
 
 const OPAQUE_HEX = /^#[\da-f]{6}$/i;
@@ -62,11 +66,17 @@ export function parseTitleBarAppearance(raw: unknown): TitleBarAppearance | null
   if (surface !== undefined && !matches(OPAQUE_HEX, surface)) return null;
   const liquidGlass = 'liquidGlass' in raw ? raw.liquidGlass : undefined;
   if (liquidGlass !== undefined && typeof liquidGlass !== 'boolean') return null;
+  const nativeGlass = 'nativeGlass' in raw ? raw.nativeGlass : undefined;
+  if (nativeGlass !== undefined && typeof nativeGlass !== 'boolean') return null;
+  const nativeGlassDark = 'nativeGlassDark' in raw ? raw.nativeGlassDark : undefined;
+  if (nativeGlassDark !== undefined && typeof nativeGlassDark !== 'boolean') return null;
   return {
     color,
     symbolColor,
     ...(surface !== undefined && { surface }),
     ...(liquidGlass !== undefined && { liquidGlass }),
+    ...(nativeGlass !== undefined && { nativeGlass }),
+    ...(nativeGlassDark !== undefined && { nativeGlassDark }),
   };
 }
 

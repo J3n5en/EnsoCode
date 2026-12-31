@@ -2950,6 +2950,16 @@ function foldPrepared(
     }
     i = end;
   }
+  // 一轮里只有最后一个过程组仍在进行，被失败工具隔开的已释放段是历史
+  let liveKept = false;
+  for (let index = result.length - 1; index >= 0; index -= 1) {
+    const item = result[index];
+    if (item.kind !== 'tool-group' || !item.live) continue;
+    if (liveKept) {
+      const { live: _live, ...rest } = item;
+      result[index] = rest;
+    } else liveKept = true;
+  }
   return result;
 }
 

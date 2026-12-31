@@ -83,7 +83,13 @@ import { DEFAULT_THEME_KEY } from '@shared/theme/builtinThemes';
 import type { ThemeKey } from '@shared/theme/types';
 import type { AgentMode, ModelRef, SourceAuthorityProjection } from '@shared/types/agent';
 import { DEFAULT_DISABLED_BUILTIN_TOOLS } from '@shared/types/builtinTools';
-import { DEFAULT_UI_STYLE, resolveUiStyle, type UiStyle } from '@shared/uiStyle';
+import {
+  DEFAULT_NATIVE_LIQUID_GLASS,
+  DEFAULT_UI_STYLE,
+  resolveNativeLiquidGlass,
+  resolveUiStyle,
+  type UiStyle,
+} from '@shared/uiStyle';
 import { DEFAULT_UPDATE_CHANNEL } from '@shared/updater/channel';
 import type { AutoRestartMode } from '@shared/updater/idleRestart';
 import { parseUsageModelPricing } from '@shared/usage/pricing';
@@ -184,6 +190,13 @@ export function applyUiStyle(uiStyle: UiStyle): void {
   }
 }
 
+export function applyNativeLiquidGlassPref(enabled: boolean): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (!root?.dataset) return;
+  root.dataset.nativeGlassPref = resolveNativeLiquidGlass(enabled) ? '1' : '0';
+}
+
 // 应用界面主题（深色/浅色模式）
 function applyAppTheme(theme: Theme, terminalTheme: string): void {
   const isDark =
@@ -198,6 +211,7 @@ function applyAppTheme(theme: Theme, terminalTheme: string): void {
 function applySettings(state: {
   theme: Theme;
   uiStyle?: UiStyle;
+  nativeLiquidGlass?: boolean;
   terminalTheme: string;
   terminalFontFamily: string;
   terminalFontSize: number;
@@ -213,6 +227,7 @@ function applySettings(state: {
     applyAppTheme(state.theme, state.terminalTheme);
   }
   applyUiStyle(state.uiStyle ?? DEFAULT_UI_STYLE);
+  applyNativeLiquidGlassPref(state.nativeLiquidGlass ?? DEFAULT_NATIVE_LIQUID_GLASS);
   applyTerminalFont(state.terminalFontFamily, state.terminalFontSize);
   document.documentElement.style.setProperty(
     '--ui-border-opacity',
@@ -238,6 +253,7 @@ const initialState = {
   themeId: DEFAULT_THEME_KEY as ThemeKey,
   accentColor: DEFAULT_ACCENT_COLOR,
   uiStyle: DEFAULT_UI_STYLE as UiStyle,
+  nativeLiquidGlass: DEFAULT_NATIVE_LIQUID_GLASS,
   userCssEnabled: false,
   language: getDefaultLocale(),
   fileOpenRules: [] as FileOpenRule[],
@@ -477,6 +493,12 @@ export const useSettingsStore = create<SettingsState>()(
         const next = resolveUiStyle(uiStyle);
         applyUiStyle(next);
         set({ uiStyle: next });
+      },
+
+      setNativeLiquidGlass: (enabled) => {
+        const next = resolveNativeLiquidGlass(enabled);
+        applyNativeLiquidGlassPref(next);
+        set({ nativeLiquidGlass: next });
       },
 
       setThemeId: (themeId) => {
@@ -1513,6 +1535,10 @@ export const useSettingsStore = create<SettingsState>()(
         const uiStyle = resolveUiStyle(s.uiStyle);
         if (uiStyle !== s.uiStyle) {
           useSettingsStore.setState({ uiStyle });
+        }
+        const nativeLiquidGlass = resolveNativeLiquidGlass(s.nativeLiquidGlass);
+        if (nativeLiquidGlass !== s.nativeLiquidGlass) {
+          useSettingsStore.setState({ nativeLiquidGlass });
         }
         const pastedTextFileMinChars = normalizePastedTextFileMinChars(s.pastedTextFileMinChars);
         if (pastedTextFileMinChars !== s.pastedTextFileMinChars) {

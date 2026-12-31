@@ -98,6 +98,8 @@ export interface SettingsState {
   accentColor: import('@shared/accentColor').AccentColor;
   /** 本机界面风格，缺省液态玻璃；default 是经典界面的持久化标识。 */
   uiStyle: import('@shared/uiStyle').UiStyle;
+  /** macOS 26+ 原生液态玻璃窗口材质开关，默认开启；非 macOS 禁用。 */
+  nativeLiquidGlass: boolean;
   /** 是否注入 userData/user.css */
   userCssEnabled: boolean;
   /** 全局界面边框相对主题原色的不透明度，0–1；不影响文字与图标 */
@@ -479,6 +481,7 @@ export interface SettingsState {
   setThemeId: (themeId: import('@shared/theme/types').ThemeKey) => void;
   setAccentColor: (accent: import('@shared/accentColor').AccentColor) => void;
   setUiStyle: (uiStyle: import('@shared/uiStyle').UiStyle) => void;
+  setNativeLiquidGlass: (enabled: boolean) => void;
   setUserCssEnabled: (enabled: boolean) => void;
   setLanguage: (language: Locale) => void;
   setTerminalTheme: (theme: string) => void;

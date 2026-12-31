@@ -238,6 +238,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   backgroundSizeMode: { mode: 'portable' },
   accentColor: { mode: 'portable' },
   uiStyle: { mode: 'excluded', reason: 'experimental device-local UI style toggle' },
+  nativeLiquidGlass: { mode: 'excluded', reason: 'device-local macOS native Liquid Glass toggle' },
   themeId: { mode: 'excluded', reason: 'theme may come from a device-local plugin' },
   userCssEnabled: { mode: 'excluded', reason: 'user.css is a device-local file' },
   backgroundRefreshNonce: { mode: 'excluded', reason: 'device appearance preference' },

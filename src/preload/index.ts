@@ -482,9 +482,19 @@ function parseRestartBlockers(value: unknown): RestartBlocker[] | undefined {
   return blockers.length > 0 ? blockers : undefined;
 }
 
+import { supportsNativeLiquidGlassSystemVersion } from '@shared/uiStyle';
+
+function detectNativeLiquidGlassSupport(): boolean {
+  const getSystemVersion = (process as NodeJS.Process & { getSystemVersion?: () => string })
+    .getSystemVersion;
+  if (typeof getSystemVersion !== 'function') return false;
+  return supportsNativeLiquidGlassSystemVersion(process.platform, getSystemVersion());
+}
+
 const electronAPI = {
   env: {
     platform: process.platform,
+    nativeLiquidGlass: detectNativeLiquidGlassSupport(),
   },
 
   app: {
@@ -2286,7 +2296,7 @@ const electronAPI = {
     },
     setTitleBarAppearance: (
       appearance: TitleBarAppearance
-    ): Promise<{ ok: boolean; error?: string; glassRadius?: number }> =>
+    ): Promise<{ ok: boolean; error?: string; glassRadius?: number; nativeGlass?: boolean }> =>
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE, appearance),
     setTrafficLightsVisible: (visible: boolean): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE, visible),

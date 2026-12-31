@@ -10,6 +10,7 @@ import { sendToNodeViews } from '../services/nodeRemote';
 import {
   getWindowWebContents,
   sendToWindow,
+  setWindowNativeGlass,
   setWindowSurfaceColor,
   setWorkbenchTransparent,
   TRAFFIC_LIGHT_POSITION,
@@ -130,16 +131,28 @@ export function registerWindowHandlers(): void {
     }
     try {
       let glassRadius: number | undefined;
+      let nativeGlass: boolean | undefined;
       if (process.platform === 'win32') {
         win.setTitleBarOverlay({ color: appearance.color, symbolColor: appearance.symbolColor });
         if (appearance.liquidGlass !== undefined && win === getMainWindow()) {
           glassRadius = setGlassWindowFrame(win, appearance.liquidGlass);
         }
+      } else if (
+        process.platform === 'darwin' &&
+        appearance.nativeGlass !== undefined &&
+        win === getMainWindow()
+      ) {
+        nativeGlass = setWindowNativeGlass(win, appearance.nativeGlass, appearance.nativeGlassDark);
       }
       // 宿主窗口保持不透明；半透明标题栏没有可用底色时保留原值
+      // （macOS 原生液态玻璃激活时，setWindowSurfaceColor 会保留记录但不刷实色）
       const surface = windowSurfaceColor(appearance);
       if (surface) setWindowSurfaceColor(win, surface);
-      return { ok: true, ...(glassRadius && { glassRadius }) };
+      return {
+        ok: true,
+        ...(glassRadius && { glassRadius }),
+        ...(nativeGlass !== undefined && { nativeGlass }),
+      };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }

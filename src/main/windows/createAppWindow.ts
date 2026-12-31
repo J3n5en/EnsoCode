@@ -1,8 +1,10 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { release } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { is } from '@electron-toolkit/utils';
 import { firstExistingPath } from '@shared/appServerMode';
+import { supportsNativeLiquidGlass } from '@shared/uiStyle';
 import {
   app,
   BaseWindow,
@@ -19,6 +21,7 @@ import { getActiveAppIconPng } from '../services/appIcon';
 import { peekExtensionPlugins } from '../services/extensionPlugins';
 import { sendToRemoteRenderers } from '../services/remoteRenderer/senders';
 import { attachAppNavigationGuard, openExternalWebUrl } from './appNavigation';
+import { setMacNativeGlass } from './macNativeGlass';
 import { shouldReloadRenderer } from './rendererGone';
 import { showWindow } from './verifyLaunch';
 import { attachPinnedWorkbenchBoundsSync, attachWindowsRestoreWake } from './win32Restore';
@@ -68,6 +71,7 @@ const coverViews = new WeakMap<BaseWindow, WebContentsView>();
 const windowFromWebContentsMap = new WeakMap<WebContents, BaseWindow>();
 const windowSurfaceColors = new WeakMap<BaseWindow, string>();
 const workbenchTransparentState = new WeakMap<BaseWindow, boolean>();
+const windowNativeGlassState = new WeakMap<BaseWindow, boolean>();
 
 type AppWindowCreatedListener = (win: BaseWindow) => void;
 const appWindowCreatedListeners = new Set<AppWindowCreatedListener>();
@@ -102,11 +106,16 @@ export function getWorkbenchView(win: BaseWindow): WebContentsView | undefined {
 export function setWindowSurfaceColor(win: BaseWindow, color: string): void {
   if (win.isDestroyed()) return;
   windowSurfaceColors.set(win, color);
+  if (windowNativeGlassState.get(win)) return;
   win.setBackgroundColor(color);
   const workbench = workbenchViews.get(win);
   if (workbench && !workbench.webContents.isDestroyed() && !workbenchTransparentState.get(win)) {
     workbench.setBackgroundColor(color);
   }
+}
+
+function resolveWorkbenchSurface(win: BaseWindow): string {
+  return windowSurfaceColors.get(win) ?? defaultWindowSurfaceColor(nativeTheme.shouldUseDarkColors);
 }
 
 /** 仅在内嵌浏览器挖孔激活时将工作区 WebContentsView 切为透明，关闭后恢复不透明底色 */
@@ -116,9 +125,30 @@ export function setWorkbenchTransparent(win: BaseWindow, transparent: boolean): 
   if (!workbench || workbench.webContents.isDestroyed()) return;
   if (Boolean(workbenchTransparentState.get(win)) === transparent) return;
   workbenchTransparentState.set(win, transparent);
-  const surface =
-    windowSurfaceColors.get(win) ?? defaultWindowSurfaceColor(nativeTheme.shouldUseDarkColors);
-  workbench.setBackgroundColor(transparent ? '#00000000' : surface);
+  const keepTransparent = transparent || Boolean(windowNativeGlassState.get(win));
+  workbench.setBackgroundColor(keepTransparent ? '#00000000' : resolveWorkbenchSurface(win));
+}
+
+/** 切换 macOS 原生液态玻璃，并同步窗口外壳与工作区视图透明状态 */
+export function setWindowNativeGlass(win: BaseWindow, enabled: boolean, dark?: boolean): boolean {
+  if (win.isDestroyed()) return false;
+  const active = setMacNativeGlass(win, enabled, dark);
+  const prev = Boolean(windowNativeGlassState.get(win));
+  windowNativeGlassState.set(win, active);
+  const workbench = workbenchViews.get(win);
+  if (active) {
+    win.setBackgroundColor('#00000000');
+    if (workbench && !workbench.webContents.isDestroyed()) {
+      workbench.setBackgroundColor('#00000000');
+    }
+  } else if (prev) {
+    const surface = resolveWorkbenchSurface(win);
+    win.setBackgroundColor(surface);
+    if (workbench && !workbench.webContents.isDestroyed() && !workbenchTransparentState.get(win)) {
+      workbench.setBackgroundColor(surface);
+    }
+  }
+  return active;
 }
 
 /** 盖在 workbench 之上铺满窗口的层（远程节点界面）；null 撤掉 */
@@ -361,6 +391,9 @@ export function createAppWindow(options: CreateWindowOptions): BaseWindow {
   const icon = resolveWindowIcon();
   const dark = nativeTheme.shouldUseDarkColors;
   const surfaceColor = defaultWindowSurfaceColor(dark);
+  // macOS 26+ 主窗口需以 transparent:true 初始化合成管线，底层挂载 NSGlassEffectView 才能透出桌面而非黑底
+  const allowMacNativeGlass =
+    pinnedWorkbench && isMac && supportsNativeLiquidGlass(process.platform, release());
   const baseOptions = {
     width: state.width,
     height: state.height,
@@ -370,6 +403,7 @@ export function createAppWindow(options: CreateWindowOptions): BaseWindow {
     minHeight: options.minHeight,
     parent: options.parent,
     ...windowChromeOptions(process.platform, pinnedWorkbench, dark),
+    ...(allowMacNativeGlass ? { transparent: true, backgroundColor: '#00000000' } : {}),
     ...(isMac && { trafficLightPosition: TRAFFIC_LIGHT_POSITION }),
     show: false,
     ...(icon ? { icon } : {}),

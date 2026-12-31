@@ -757,6 +757,19 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
     "row": "appearance.uiStyle.liquidGlass",
   },
   {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "nativeLiquidGlass": false,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.uiStyle.nativeLiquidGlass",
+  },
+  {
     "current": "false",
     "effects": [
       {
@@ -2236,6 +2249,19 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
     "row": "appearance.uiStyle.liquidGlass",
   },
   {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "nativeLiquidGlass": false,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.uiStyle.nativeLiquidGlass",
+  },
+  {
     "current": "false",
     "effects": [
       {
@@ -2645,6 +2671,7 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "appearance.themeGallery",
   "appearance.uiStyle.ensoSumi",
   "appearance.uiStyle.liquidGlass",
+  "appearance.uiStyle.nativeLiquidGlass",
   "appearance.uiStyles",
   "appearance.userCss",
   "conversation.root",

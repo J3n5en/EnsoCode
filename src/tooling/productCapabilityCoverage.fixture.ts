@@ -28,6 +28,9 @@ export const SETTINGS_DATA_COVERAGE = {
   accentColor: surfaces('appearance.accent'),
   themeId: excluded('Theme gallery choice may reference a device-local plugin theme.'),
   uiStyle: excluded('Experimental desktop UI style toggle in Settings → Appearance.'),
+  nativeLiquidGlass: excluded(
+    'Device-local macOS native Liquid Glass toggle in Settings → Appearance.'
+  ),
   userCssEnabled: excluded('User CSS injects a device-local user.css file.'),
   language: surfaces('general.language'),
   terminalTheme: surfaces('appearance.terminal-theme'),
@@ -300,6 +303,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setThemeId: excluded('Theme gallery choice may reference a device-local plugin theme.'),
   setAccentColor: surfaces('appearance.accent'),
   setUiStyle: excluded('Experimental desktop UI style toggle in Settings → Appearance.'),
+  setNativeLiquidGlass: excluded(
+    'Device-local macOS native Liquid Glass toggle in Settings → Appearance.'
+  ),
   setUserCssEnabled: excluded('User CSS injects a device-local user.css file.'),
   setLanguage: surfaces('general.language'),
   setTerminalTheme: surfaces('appearance.terminal-theme'),

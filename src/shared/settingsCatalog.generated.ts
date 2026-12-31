@@ -215,6 +215,11 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'Separate glass panels for sessions, chat and tools. Your wallpaper replaces the built-in gradient.',
   },
   {
+    id: 'appearance.uiStyle.nativeLiquidGlass',
+    category: 'appearance',
+    title: 'Native Liquid Glass',
+  },
+  {
     id: 'appearance.uiStyles',
     category: 'appearance',
     title: 'Interface style',

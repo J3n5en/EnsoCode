@@ -30,6 +30,7 @@ export const CLI_FIELD_POLICY = {
   themeId: 'default',
   accentColor: 'default',
   uiStyle: 'default',
+  nativeLiquidGlass: 'default',
   userCssEnabled: 'default',
   language: 'default',
   terminalTheme: 'default',
