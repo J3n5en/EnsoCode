@@ -23,7 +23,7 @@ import { ContextMenuOpeningSettings } from './ContextMenuOpeningSettings';
 import { SettingsButton, SettingsRow, SettingsSection } from './kit';
 
 type Target = FileOpenRule['target'];
-const TARGETS: Target[] = ['internal', 'reveal', 'system', 'application'];
+const TARGETS: Target[] = ['internal', 'reveal', 'system', 'winc', 'application'];
 
 function TargetPicker({
   extension,
@@ -41,6 +41,7 @@ function TargetPicker({
     internal: t('Open inside EnsoCode'),
     reveal: t('Reveal in file manager'),
     system: t('System default application'),
+    winc: t('Winc'),
     application: t('Selected application'),
   };
   const blocked = isExternalFileOpenBlocked(`file${extension}`);
@@ -49,7 +50,9 @@ function TargetPicker({
     ? ((supported ? ['internal', 'reveal'] : ['reveal']) as Target[])
     : TARGETS;
   const effectiveTarget =
-    blocked && (!supported || value === 'system' || value === 'application') ? 'reveal' : value;
+    blocked && (!supported || value === 'system' || value === 'application' || value === 'winc')
+      ? 'reveal'
+      : value;
   return (
     <Select
       items={Object.fromEntries(targets.map((target) => [target, labels[target]]))}
@@ -149,7 +152,8 @@ export function FileOpeningSettings() {
     const blocked = isExternalFileOpenBlocked(`file${normalizedExtension}`);
     const supported = fileOpenViewer(`file${normalizedExtension}`) !== null;
     const nextTarget =
-      blocked && (!supported || target === 'system' || target === 'application')
+      blocked &&
+      (!supported || target === 'system' || target === 'application' || target === 'winc')
         ? 'reveal'
         : target;
     if (nextTarget === 'internal' && !fileOpenViewer(`file${normalizedExtension}`)) {

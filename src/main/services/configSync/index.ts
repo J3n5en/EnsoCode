@@ -164,6 +164,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   },
   customCaCertPath: { mode: 'excluded', reason: 'device-local certificate file path' },
   gitExecutablePath: { mode: 'excluded', reason: 'device-local git executable path' },
+  wincExecutablePath: { mode: 'excluded', reason: 'device-local Winc executable path' },
   sshTimeoutSeconds: { mode: 'excluded', reason: 'device network configuration' },
   openChangesOnFileEdit: { mode: 'portable' },
   filesShowHiddenEntries: { mode: 'portable' },

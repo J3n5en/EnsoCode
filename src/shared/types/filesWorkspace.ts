@@ -15,6 +15,8 @@ export interface FilesOpenRequest {
   conversationId: string;
   projectId: string;
   rel: string;
+  line?: number;
+  column?: number;
 }
 
 export interface FilesOpenContextRequest extends FilesOpenRequest {

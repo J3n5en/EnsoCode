@@ -1,12 +1,13 @@
 export interface FileOpenRule {
   extension: string;
-  target: 'internal' | 'reveal' | 'system' | 'application';
+  target: 'internal' | 'reveal' | 'system' | 'application' | 'winc';
   applicationPath?: string;
 }
 
 export type ContextMenuOpenTarget =
   | { target: 'reveal' }
   | { target: 'vscode' }
+  | { target: 'winc' }
   | { target: 'application'; applicationPath: string };
 
 export type ContextMenuOpenItem = ContextMenuOpenTarget & { id: string; enabled: boolean };
@@ -35,7 +36,12 @@ export function parseContextMenuOpen(value: unknown): ContextMenuOpen | null {
     if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || ids.has(id)) return null;
     if (typeof enabled !== 'boolean') return null;
     if (target === 'application') {
-      if (id === 'reveal' || id === 'vscode' || !isFileOpenApplicationPath(config.applicationPath))
+      if (
+        id === 'reveal' ||
+        id === 'vscode' ||
+        id === 'winc' ||
+        !isFileOpenApplicationPath(config.applicationPath)
+      )
         return null;
       const applicationPath = config.applicationPath;
       const identity = contextMenuApplicationIdentity(applicationPath);
@@ -44,7 +50,7 @@ export function parseContextMenuOpen(value: unknown): ContextMenuOpen | null {
       items.push({ id, enabled, target, applicationPath });
     } else {
       if (
-        (target !== 'reveal' && target !== 'vscode') ||
+        (target !== 'reveal' && target !== 'vscode' && target !== 'winc') ||
         id !== target ||
         'applicationPath' in config
       )
@@ -144,7 +150,8 @@ export function parseFileOpenRules(value: unknown): FileOpenRule[] | null {
       target !== 'internal' &&
       target !== 'reveal' &&
       target !== 'system' &&
-      target !== 'application'
+      target !== 'application' &&
+      target !== 'winc'
     )
       return null;
     if (target === 'application') {
@@ -196,7 +203,7 @@ export function resolveFileOpenTarget(rel: string, rules: unknown): FileOpenRule
   const rule = normalizeFileOpenRules(rules).find((item) => item.extension === `.${extension}`);
   if (rule) {
     if (
-      (rule.target === 'system' || rule.target === 'application') &&
+      (rule.target === 'system' || rule.target === 'application' || rule.target === 'winc') &&
       isExternalFileOpenBlocked(rel)
     )
       return 'reveal';

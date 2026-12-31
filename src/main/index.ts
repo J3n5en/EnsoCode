@@ -127,6 +127,7 @@ import {
   stopTrayToggleShortcut,
   syncTrayToggleShortcut,
 } from './services/trayToggleShortcut';
+import { setWincExecutablePath } from './services/winc';
 import { createMainWindow, getMainWindow } from './windows/MainWindow';
 import { isVerifyLaunch } from './windows/verifyLaunch';
 import { applyWindowsChromiumSwitches } from './windows/win32Restore';
@@ -429,6 +430,7 @@ if (!gotTheLock) {
             customProxyUrl?: unknown;
             customCaCertPath?: unknown;
             gitExecutablePath?: unknown;
+            wincExecutablePath?: unknown;
             autoUpdate?: boolean;
           };
         }
@@ -436,6 +438,7 @@ if (!gotTheLock) {
     getProxyConfig().initFromConfig(persisted?.state?.proxyMode, persisted?.state?.customProxyUrl);
     getCaCertConfig().initFromConfig(persisted?.state?.customCaCertPath);
     setGitExecutablePath(persisted?.state?.gitExecutablePath);
+    setWincExecutablePath(persisted?.state?.wincExecutablePath);
     // 覆盖路径要等设置读出来才知道，读到了再种一次 PATH（去重，可重复调用）
     if (app.isPackaged) seedProcessPath();
     startProviderModelRefresh();

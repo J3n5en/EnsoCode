@@ -147,6 +147,7 @@ export const SETTINGS_DATA_COVERAGE = {
   ),
   customCaCertPath: excluded('Device-local CA certificate file path for TLS trust.'),
   gitExecutablePath: excluded('Device-local git executable path; not an Enso capability.'),
+  wincExecutablePath: excluded('Device-local Winc executable path; not an Enso capability.'),
   openChangesOnFileEdit: excluded('Renderer side-panel preference; not an Enso capability.'),
   filesShowHiddenEntries: excluded(
     'Device-local file tree and search visibility preference; not an Enso capability.'
@@ -424,6 +425,7 @@ export const SETTINGS_ACTION_COVERAGE = {
   ),
   setCustomCaCertPath: excluded('Device-local CA certificate file path for TLS trust.'),
   setGitExecutablePath: excluded('Device-local git executable path; not an Enso capability.'),
+  setWincExecutablePath: excluded('Device-local Winc executable path; not an Enso capability.'),
   setOpenChangesOnFileEdit: excluded('Renderer side-panel preference; not an Enso capability.'),
   setFileOpenRules: excluded('Device-local user file opening preferences; not an Enso capability.'),
   setContextMenuOpen: excluded('Device-local preference for right-clicking chat file links.'),

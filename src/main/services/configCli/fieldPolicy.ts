@@ -73,6 +73,7 @@ export const CLI_FIELD_POLICY = {
   networkResilience: 'default',
   customCaCertPath: 'default',
   gitExecutablePath: 'default',
+  wincExecutablePath: 'default',
   openChangesOnFileEdit: 'default',
   filesShowHiddenEntries: 'default',
   fileOpenRules: 'read-only',

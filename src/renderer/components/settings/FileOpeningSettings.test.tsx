@@ -18,6 +18,8 @@ vi.mock('@/stores/settings', () => ({
       setFileOpenRules: harness.setRules,
       contextMenuOpen: [],
       setContextMenuOpen: vi.fn(),
+      wincExecutablePath: 'winc',
+      setWincExecutablePath: vi.fn(),
     }),
 }));
 vi.mock('@/components/ui/toast', () => ({ addToast: harness.toast }));
@@ -175,6 +177,17 @@ describe('FileOpeningSettings', () => {
     await click('Add');
     expect(harness.rules).toHaveLength(1);
     expect(container.textContent).toContain('This extension already has an opening rule.');
+  });
+
+  it('按扩展名选择 Winc 作为打开方式', async () => {
+    await enter('.rs');
+    await click('Winc');
+    await click('Add');
+    expect(harness.rules).toEqual([{ extension: '.rs', target: 'winc' }]);
+    await render();
+    expect(container.querySelector('[data-target-value]')?.getAttribute('data-target-value')).toBe(
+      'winc'
+    );
   });
 
   it('源码扩展名支持 internal，禁止外部执行不等于禁止内部阅读', async () => {

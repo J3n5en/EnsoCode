@@ -12,6 +12,7 @@ describe('文件链接右键打开配置', () => {
   it('保留多项启用状态和顺序，支持多个指定应用及全部关闭', () => {
     const config = [
       { id: 'vscode', target: 'vscode', enabled: true },
+      { id: 'winc', target: 'winc', enabled: true },
       { id: 'reveal', target: 'reveal', enabled: false },
       {
         id: 'editor-1',
@@ -33,6 +34,8 @@ describe('文件链接右键打开配置', () => {
     [{ id: 'custom', target: 'application', enabled: true }],
     [{ id: 'custom', target: 'application', enabled: true, applicationPath: 'editor.exe' }],
     [{ id: 'vscode', target: 'vscode', enabled: true, applicationPath: '/bin/editor' }],
+    [{ id: 'winc', target: 'winc', enabled: true, applicationPath: '/bin/winc' }],
+    [{ id: 'custom', target: 'winc', enabled: true }],
     [{ id: 'reveal', target: 'reveal', enabled: true, command: 'bad' }],
     [{ id: 'vscode', target: 'vscode', enabled: 'yes' }],
     [
@@ -56,11 +59,13 @@ describe('文件打开规则', () => {
         { extension: ' MD ', target: 'internal' },
         { extension: '*.PDF', target: 'system' },
         { extension: 'csv', target: 'application', applicationPath: '/Applications/Reader.app' },
+        { extension: 'ts', target: 'winc' },
       ])
     ).toEqual([
       { extension: '.md', target: 'internal' },
       { extension: '.pdf', target: 'system' },
       { extension: '.csv', target: 'application', applicationPath: '/Applications/Reader.app' },
+      { extension: '.ts', target: 'winc' },
     ]);
   });
 
@@ -130,7 +135,7 @@ describe('文件打开规则', () => {
   it.each(['exe', 'msi', 'com', 'app', 'lnk', 'bat', 'cmd', 'ps1', 'sh', 'py', 'js', 'jar', 'url'])(
     '外部规则不能执行 %s',
     (extension) => {
-      for (const target of ['system', 'application'] as const) {
+      for (const target of ['system', 'application', 'winc'] as const) {
         expect(
           resolveFileOpenTarget(`file.${extension}`, [
             {

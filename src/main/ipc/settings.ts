@@ -31,6 +31,7 @@ import { collectPresetPromptIds } from '@shared/presetPrompts';
 import { normalizeSshTimeoutSeconds } from '@shared/sshTimeout';
 import { isEditMode, resolveEditMode } from '@shared/types/editMode';
 import { IPC_CHANNELS } from '@shared/types/ipc';
+import { parseWincExecutablePath } from '@shared/winc';
 import { setGitExecutablePath } from '../../shared/gitExecutable';
 import { appDesktop } from '../services/desktopHooks';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
@@ -63,6 +64,7 @@ import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
 import { deleteSkillConfig } from '../services/skillConfigStore';
 import { deleteSystemPrompt } from '../services/systemPromptStore';
 import { localUi } from '../services/uiHost';
+import { setWincExecutablePath } from '../services/winc';
 import type { ConversationsMovePorts, ImportProjectSessionsPorts } from './conversationsMove';
 
 function getSettingsPath(): string {
@@ -134,6 +136,7 @@ export const SETTINGS_STATE_FIELDS = [
   'networkResilience',
   'customCaCertPath',
   'gitExecutablePath',
+  'wincExecutablePath',
   'openChangesOnFileEdit',
   'fileOpenRules',
   'contextMenuOpen',
@@ -305,6 +308,7 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'customCaCertPath',
   // 本机 git 安装位置：同一台机器上的绝对路径，跨机同步没有意义
   'gitExecutablePath',
+  'wincExecutablePath',
   'sshTimeoutSeconds',
   'backgroundImageEnabled',
   'backgroundSourceType',
@@ -589,6 +593,9 @@ function scheduleWrite(
         const config = parseContextMenuOpen(state.contextMenuOpen);
         if (!config) return false;
         normalized = { ...normalized, contextMenuOpen: config };
+      }
+      if ('wincExecutablePath' in state) {
+        if (parseWincExecutablePath(state.wincExecutablePath) === null) return false;
       }
       data = { ...data, 'enso-settings': { ...store, state: normalized } };
     }
@@ -917,6 +924,10 @@ export function patchSettingsState(
     if (typeof value !== 'string') return { ok: false, error: 'Invalid git executable path' };
     // 留空 = 自动探测；有值就是个命令路径，解析见 shared/gitExecutable
     targetValue = value.trim();
+  } else if (targetField === 'wincExecutablePath') {
+    const path = parseWincExecutablePath(value);
+    if (path === null) return { ok: false, error: 'Invalid Winc executable path' };
+    targetValue = path;
   } else if (targetField === 'backgroundCompaction') {
     const settings = parseBackgroundCompaction(value);
     if (!settings) return { ok: false, error: 'Invalid background compaction' };
@@ -972,6 +983,7 @@ export function patchSettingsState(
   }
   // 路径改了立刻生效：git 调用点每次都用当前的解析结果，用户不用重启 App
   if (targetField === 'gitExecutablePath') setGitExecutablePath(targetValue);
+  if (targetField === 'wincExecutablePath') setWincExecutablePath(targetValue);
   return { ok: true, previous, value: targetValue };
 }
 
@@ -1056,6 +1068,12 @@ function syncGitExecutablePath(settingsValue: unknown): void {
   const state = objectRecord(objectRecord(settingsValue)?.state);
   if (!state || !('gitExecutablePath' in state)) return;
   setGitExecutablePath(state.gitExecutablePath);
+}
+
+function syncWincExecutablePath(settingsValue: unknown): void {
+  const state = objectRecord(objectRecord(settingsValue)?.state);
+  if (!state || !('wincExecutablePath' in state)) return;
+  setWincExecutablePath(state.wincExecutablePath);
 }
 
 function notifyRemoteScreenFlags(
@@ -1644,6 +1662,7 @@ export function registerSettingsHandlers(): void {
       }
       if (name === SETTINGS_KEY) {
         syncGitExecutablePath(kept ?? merged);
+        syncWincExecutablePath(kept ?? merged);
       }
       // 补回了后台模型或触发了并发三路合并时 sender 也要重读，否则它的旧快照下次又会写回
       const written = scheduleWrite(
@@ -1678,6 +1697,7 @@ export function registerSettingsHandlers(): void {
       }
     }
     syncGitExecutablePath(nextRecord[SETTINGS_KEY]);
+    syncWincExecutablePath(nextRecord[SETTINGS_KEY]);
     const kept = withRefreshedProviderModels(readSettings(), nextRecord[SETTINGS_KEY]);
     return kept
       ? scheduleWrite({ ...nextRecord, [SETTINGS_KEY]: kept }, event.sender, 'all-renderers')

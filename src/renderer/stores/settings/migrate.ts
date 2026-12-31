@@ -17,6 +17,7 @@ import {
 import { resolveEditMode } from '@shared/types/editMode';
 import { resolveAutoRestartMode } from '@shared/updater/idleRestart';
 import { normalizeExaApiKey, parseWebSearchChain } from '@shared/webSearchChain';
+import { normalizeWincExecutablePath } from '@shared/winc';
 
 /**
  * 持久化数据的版本迁移。
@@ -83,6 +84,10 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     'contextMenuOpen' in source || 'contextMenuOpen' in current
       ? { contextMenuOpen: normalizeContextMenuOpen(source.contextMenuOpen) }
       : {};
+  const wincExecutablePath =
+    'wincExecutablePath' in source
+      ? { wincExecutablePath: normalizeWincExecutablePath(source.wincExecutablePath) }
+      : {};
   const chatTypography =
     'chatTypography' in source || 'chatTypography' in current
       ? { chatTypography: normalizeChatTypography(source.chatTypography) }
@@ -123,6 +128,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...exaApiKey,
     ...fileOpening,
     ...contextMenuOpening,
+    ...wincExecutablePath,
     ...chatTypography,
     ...reminderBar,
     ...pastedText,

@@ -12,6 +12,7 @@ import {
   resolveFileOpenTarget,
 } from '@shared/fileOpening';
 import type { FilesMutateResult, FilesOpenResult } from '@shared/types/filesWorkspace';
+import type { WincPosition } from '@shared/winc';
 import { fileDesktop } from './desktopHooks';
 import { resolveLocalUnderCwd } from './filesWorkspace';
 import { openInApps } from './openInApps';
@@ -22,6 +23,24 @@ export interface WorkspaceFileOpeningDependencies {
   showItemInFolder: (file: string) => void;
   previewPdf: (file: string) => Promise<void>;
   launchApplication: (application: string, file: string) => Promise<void>;
+  openWinc?: (
+    file: string,
+    cwd: string,
+    position?: WincPosition
+  ) => Promise<{ ok: boolean; error?: string }>;
+}
+
+async function defaultOpenWinc(
+  file: string,
+  cwd: string,
+  position?: WincPosition
+): Promise<{ ok: boolean; error?: string }> {
+  const result = await openInApps.open('winc', file, cwd, position);
+  if (result.ok) return { ok: true };
+  return {
+    ok: false,
+    error: result.error === 'unavailable' ? 'winc-not-found' : (result.error ?? 'winc-not-found'),
+  };
 }
 
 /**
@@ -108,12 +127,13 @@ function defaultDependencies(): WorkspaceFileOpeningDependencies {
     showItemInFolder: (file) => shell.showItemInFolder(file),
     previewPdf: openWorkspacePdfWindow,
     launchApplication: launchWorkspaceFileApplication,
+    openWinc: defaultOpenWinc,
   };
 }
 
 type ContextOpeningDependencies = Pick<
   WorkspaceFileOpeningDependencies,
-  'platform' | 'openPath' | 'showItemInFolder' | 'launchApplication'
+  'platform' | 'openPath' | 'showItemInFolder' | 'launchApplication' | 'openWinc'
 > & {
   openVSCode: (file: string, cwd: string) => Promise<{ ok: boolean; error?: string }>;
 };
@@ -125,7 +145,8 @@ export async function openLocalWorkspaceFileContext(
   dependencies: ContextOpeningDependencies = {
     ...defaultDependencies(),
     openVSCode: (file, directory) => openInApps.open('vscode', file, directory),
-  }
+  },
+  position?: WincPosition
 ): Promise<FilesMutateResult> {
   if (/[\p{Cc}:]/u.test(rel)) return { ok: false, error: 'invalid-path' };
   const abs = resolveLocalUnderCwd(cwd, rel);
@@ -155,6 +176,15 @@ export async function openLocalWorkspaceFileContext(
       const error = result.error ?? 'unavailable';
       return { ok: false, error: error === 'unavailable' ? 'application-unavailable' : error };
     }
+    if (config.target === 'winc') {
+      const result = await (dependencies.openWinc ?? defaultOpenWinc)(
+        real,
+        stat.isDirectory() ? real : path.dirname(real),
+        stat.isDirectory() ? undefined : position
+      );
+      if (result.ok) return { ok: true };
+      return { ok: false, error: result.error ?? 'winc-not-found' };
+    }
     const application = resolveApplication(config.applicationPath, dependencies.platform);
     if (!application) return { ok: false, error: 'invalid-application' };
     await dependencies.launchApplication(application, real);
@@ -172,7 +202,8 @@ export async function openLocalWorkspaceFile(
   cwd: string,
   rel: string,
   rules: FileOpenRule[],
-  dependencies: WorkspaceFileOpeningDependencies = defaultDependencies()
+  dependencies: WorkspaceFileOpeningDependencies = defaultDependencies(),
+  position?: WincPosition
 ): Promise<FilesOpenResult> {
   if (/[\p{Cc}:]/u.test(rel)) return { ok: false, error: 'invalid-path' };
   const abs = resolveLocalUnderCwd(cwd, rel);
@@ -189,7 +220,7 @@ export async function openLocalWorkspaceFile(
     if (dangerousReal || stat.isDirectory()) target = 'reveal';
     if (!stat.isFile() && !stat.isDirectory()) return { ok: false, error: 'unavailable' };
     if (
-      (target === 'system' || target === 'application') &&
+      (target === 'system' || target === 'application' || target === 'winc') &&
       (!canOpenWorkspaceFileExternally(canonicalRel, stat.mode, dependencies.platform) ||
         !canOpenWorkspaceFileExternally(
           real.split(path.sep).join('/'),
@@ -220,6 +251,16 @@ export async function openLocalWorkspaceFile(
     if (target === 'system') {
       const error = await dependencies.openPath(real);
       return error ? { ok: false, error } : { ok: true, target: 'handled' };
+    }
+    if (target === 'winc') {
+      const result = await (dependencies.openWinc ?? defaultOpenWinc)(
+        real,
+        path.dirname(real),
+        position
+      );
+      return result.ok
+        ? { ok: true, target: 'handled' }
+        : { ok: false, error: result.error ?? 'winc-not-found' };
     }
     const application = resolveApplication(rule?.applicationPath, dependencies.platform);
     if (!application) return { ok: false, error: 'invalid-application' };

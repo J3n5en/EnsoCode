@@ -52,6 +52,7 @@ describe('configCli 字段策略', () => {
         'updateChannel',
         'windowsLocalShell',
         'worktreeRoot',
+        'wincExecutablePath',
       ].sort()
     );
     expect(schema.keys.filter((key) => key.requiresRestart).map((key) => key.path)).toEqual(

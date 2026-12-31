@@ -159,9 +159,66 @@ describe('文件链接右键打开', () => {
     expect(context.openVSCode).not.toHaveBeenCalled();
     expect(context.launchApplication).not.toHaveBeenCalled();
   });
+
+  it('Winc 目标把真实路径、工作目录与行列交给打开器，目录不带行列', async () => {
+    const abs = file('source.ts');
+    const openWinc = vi.fn(async () => ({ ok: true }));
+    const context = { ...dependencies, openVSCode: vi.fn(), openWinc };
+    expect(
+      await openLocalWorkspaceFileContext(root, 'source.ts', { target: 'winc' }, context, {
+        line: 12,
+        column: 5,
+      })
+    ).toEqual({ ok: true });
+    expect(openWinc).toHaveBeenCalledWith(abs, root, { line: 12, column: 5 });
+
+    openWinc.mockClear();
+    const dir = path.join(root, 'my folder');
+    mkdirSync(dir);
+    expect(
+      await openLocalWorkspaceFileContext(root, 'my folder', { target: 'winc' }, context, {
+        line: 12,
+      })
+    ).toEqual({ ok: true });
+    expect(openWinc).toHaveBeenCalledWith(dir, dir, undefined);
+  });
+
+  it('Winc 缺失时返回错误码，可执行文件仍仅定位', async () => {
+    const exe = file('payload.exe');
+    file('source.ts');
+    const openWinc = vi.fn(async () => ({ ok: false, error: 'winc-not-found' }));
+    const context = { ...dependencies, openVSCode: vi.fn(), openWinc };
+    expect(
+      await openLocalWorkspaceFileContext(root, 'payload.exe', { target: 'winc' }, context)
+    ).toEqual({ ok: true });
+    expect(dependencies.showItemInFolder).toHaveBeenCalledWith(exe);
+    expect(openWinc).not.toHaveBeenCalled();
+
+    expect(
+      await openLocalWorkspaceFileContext(root, 'source.ts', { target: 'winc' }, context)
+    ).toEqual({ ok: false, error: 'winc-not-found' });
+  });
 });
 
 describe('本地工作区文件按类型打开', () => {
+  it('扩展名规则选择 Winc 时用 Winc 打开，脚本仍只定位', async () => {
+    const abs = file('source.rs');
+    const openWinc = vi.fn(async () => ({ ok: true }));
+    const deps = { ...dependencies, openWinc };
+    expect(
+      await openLocalWorkspaceFile(root, 'source.rs', [{ extension: '.rs', target: 'winc' }], deps)
+    ).toEqual({ ok: true, target: 'handled' });
+    expect(openWinc).toHaveBeenCalledWith(abs, root, undefined);
+
+    openWinc.mockClear();
+    const script = file('run.sh');
+    expect(
+      await openLocalWorkspaceFile(root, 'run.sh', [{ extension: '.sh', target: 'winc' }], deps)
+    ).toEqual({ ok: true, target: 'handled' });
+    expect(openWinc).not.toHaveBeenCalled();
+    expect(dependencies.showItemInFolder).toHaveBeenCalledWith(script);
+  });
+
   it('PDF 仅由安全内部预览处理', async () => {
     const abs = file('中文 报告.pdf');
     expect(await openLocalWorkspaceFile(root, '中文 报告.pdf', [], dependencies)).toEqual({

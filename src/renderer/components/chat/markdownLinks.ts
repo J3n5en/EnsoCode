@@ -23,11 +23,21 @@ export function parseWebUrl(raw: string | undefined): URL | null {
 }
 
 /** 拆开 `path:line` / `path:start-end` 形式的文件引用，行号取起始行 */
-export function splitFileLineRef(value: string): { path: string; line?: number } {
-  const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(value);
+export function splitFileLineRef(value: string): {
+  path: string;
+  line?: number;
+  column?: number;
+} {
+  const match = /^(.*?):(\d+)(?::(\d+))?(?:-\d+)?$/.exec(value);
   if (!match) return { path: value };
   const line = Number(match[2]);
-  return line > 0 ? { path: match[1], line } : { path: match[1] };
+  if (!(line > 0)) return { path: match[1] };
+  const column = match[3] ? Number(match[3]) : undefined;
+  return {
+    path: match[1],
+    line,
+    ...(column !== undefined && column > 0 ? { column } : {}),
+  };
 }
 
 function decodePath(value: string): string | null {

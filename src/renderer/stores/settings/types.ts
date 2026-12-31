@@ -269,6 +269,11 @@ export interface SettingsState {
    * Windows 上自动探测会看常见安装目录与注册表，改完不用重启 App。
    */
   gitExecutablePath: string;
+  /**
+   * Winc 可执行文件路径（默认 `winc` 走 PATH；portable ZIP 可填绝对路径）。
+   * 设备本地，不跨机同步；改完立即生效。
+   */
+  wincExecutablePath: string;
 
   /** agent 新完成文件改动时打开右侧 Changes；缺省 false */
   openChangesOnFileEdit: boolean;
@@ -550,6 +555,7 @@ export interface SettingsState {
   setNetworkResilience: (value: boolean) => void;
   setCustomCaCertPath: (path: string) => void;
   setGitExecutablePath: (path: string) => void;
+  setWincExecutablePath: (path: string) => void;
   setOpenChangesOnFileEdit: (value: boolean) => void;
   setCompactReadOnlyTools: (value: boolean) => void;
   setExpandLiveEdits: (value: boolean) => void;
