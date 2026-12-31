@@ -98,6 +98,7 @@ export function NavRail({ items, activeKey, onJump }: NavRailProps) {
 
         {hoverIndex !== null && visible[hoverIndex] && (
           <div
+            data-ui-slot="nav-rail-preview"
             className={cn(
               'pointer-events-none absolute z-30 w-72 -translate-y-1/2 rounded-xl border border-border/70 bg-popover p-3 shadow-lg',
               right ? 'right-10' : 'left-10'

@@ -2200,6 +2200,7 @@
   [data-slot="context-menu-sub-popup"],
   [data-slot="popover-popup"],
   [data-ui-slot="task-log-popover"],
+  [data-ui-slot="nav-rail-preview"],
   [data-slot="select-popup"] > span
 ) {
   isolation: isolate;
@@ -2212,11 +2213,13 @@
   box-shadow: var(--lg-slab3-shadow);
 }
 
-:root[data-ui-style="liquid-glass"] [data-ui-slot="task-log-popover"] {
+:root[data-ui-style="liquid-glass"] [data-ui-slot="task-log-popover"],
+:root[data-ui-style="liquid-glass"] [data-ui-slot="nav-rail-preview"] {
   background: rgba(250, 250, 253, 0.95);
 }
 
-:root.dark[data-ui-style="liquid-glass"] [data-ui-slot="task-log-popover"] {
+:root.dark[data-ui-style="liquid-glass"] [data-ui-slot="task-log-popover"],
+:root.dark[data-ui-style="liquid-glass"] [data-ui-slot="nav-rail-preview"] {
   background: rgba(24, 26, 38, 0.95);
 }
 
