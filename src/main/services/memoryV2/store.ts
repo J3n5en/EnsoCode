@@ -1486,6 +1486,8 @@ export class MemoryV2Store {
       rawBody,
       input.title ?? '',
       input.abstract ?? '',
+      input.relPath,
+      input.supersededBy ?? '',
       ...(input.keywords ?? []),
       ...(input.aliases ?? []),
     ];

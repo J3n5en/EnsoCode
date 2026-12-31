@@ -36,6 +36,12 @@ export function normalizeMemoryQuoteText(text: string): string {
 
 function quoteVariants(normalizedQuote: string): string[] {
   const variants = new Set<string>([normalizedQuote]);
+  const content = quoteContent(normalizedQuote);
+  if (content !== normalizedQuote) variants.add(content);
+  return [...variants];
+}
+
+function quoteContent(normalizedQuote: string): string {
   const first = normalizedQuote[0];
   const last = normalizedQuote.at(-1);
   const wrapped =
@@ -46,9 +52,18 @@ function quoteVariants(normalizedQuote: string): string[] {
       (first === '『' && last === '』'));
   if (wrapped) {
     const inner = normalizedQuote.slice(1, -1).trim();
-    if (inner) variants.add(inner);
+    if (inner) return inner;
   }
-  return [...variants];
+  return normalizedQuote;
+}
+
+const compactLength = (text: string): number => text.replace(/\s+/g, '').length;
+
+/** 去掉外层引号后仍需至少 4 个非空白字符，避免借引号凑长度 */
+export function memoryQuoteHasMinimumLength(quote: string): boolean {
+  const normalizedQuote = normalizeMemoryQuoteText(quote);
+  if (!normalizedQuote) return false;
+  return compactLength(quoteContent(normalizedQuote)) >= MEMORY_QUOTE_MIN_CHARS;
 }
 
 /**
@@ -61,8 +76,7 @@ export function memoryQuoteMatchesAnyUserMessage(
 ): boolean {
   const normalizedQuote = normalizeMemoryQuoteText(quote);
   if (!normalizedQuote) return false;
-  const compactLength = normalizedQuote.replace(/\s+/g, '').length;
-  if (compactLength < MEMORY_QUOTE_MIN_CHARS) return false;
+  if (compactLength(quoteContent(normalizedQuote)) < MEMORY_QUOTE_MIN_CHARS) return false;
   const variants = quoteVariants(normalizedQuote);
 
   for (const rawMessage of userMessages) {

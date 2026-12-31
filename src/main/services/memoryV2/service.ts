@@ -14,8 +14,8 @@ import type {
 import { lintMemoryWorkspace, stripBrokenMemoryLinks } from '@shared/memory/lint';
 import {
   MEMORY_QUOTE_MIN_CHARS,
+  memoryQuoteHasMinimumLength,
   memoryQuoteMatchesAnyUserMessage,
-  normalizeMemoryQuoteText,
 } from '@shared/memory/quoteVerification';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import type {
@@ -545,6 +545,9 @@ export class MemoryV2Service {
   ): Promise<boolean> {
     const candidateFiles: string[] = [];
     const seen = new Set<string>();
+    const hidden = this.deps.memoryHiddenSessionKeys?.();
+    const isHiddenKey = (key: string): boolean =>
+      Boolean(hidden?.has(key) || hidden?.has(path.resolve(key)));
     const addFile = (file: string | null | undefined) => {
       if (!file) return;
       const resolved = path.resolve(file);
@@ -553,8 +556,9 @@ export class MemoryV2Service {
       candidateFiles.push(resolved);
     };
 
-    if (authoritativeSessionId) {
+    if (authoritativeSessionId && !isHiddenKey(authoritativeSessionId)) {
       for (const file of this.deps.sessionFilesResolver?.(authoritativeSessionId) ?? []) {
+        if (isHiddenKey(file)) continue;
         addFile(file);
       }
     }
@@ -852,7 +856,7 @@ export class MemoryV2Service {
               '(or a visible session transcript). Memory was not saved.',
           };
         }
-        if (normalizeMemoryQuoteText(quote).replace(/\s+/g, '').length < MEMORY_QUOTE_MIN_CHARS) {
+        if (!memoryQuoteHasMinimumLength(quote)) {
           return {
             status: 'rejected',
             error:

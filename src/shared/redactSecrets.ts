@@ -7,10 +7,25 @@ export interface RedactSecretsOptions {
 }
 
 const DEFAULT_MASK = '[REDACTED]';
-const NON_SECRET_LITERALS = new Set(['true', 'false', 'null', 'undefined']);
+const NON_SECRET_LITERALS = new Set([
+  'true',
+  'false',
+  'null',
+  'undefined',
+  'none',
+  'on',
+  'off',
+  'enabled',
+  'disabled',
+  'required',
+  'optional',
+]);
 
-const SECRET_NAME =
-  '(?<![\\w-])[\\w-]*(?:key|token|secret|password|passwd|pwd|passphrase|authorization|auth|cookie|credentials?|signature)';
+const SECRET_WORD =
+  '(?:token|secret|password|passwd|pwd|passphrase|authorization|auth|cookie|credentials?|signature)';
+const SECRET_KEY_PREFIX =
+  '(?:api|access|secret|private|public|signing|master|encryption|license|ssh|session|auth|client|service|account)';
+const SECRET_NAME = `(?<![\\w-])(?:[\\w-]*(?:${SECRET_WORD}|[_-]key)|(?:${SECRET_WORD}|${SECRET_KEY_PREFIX})?key)`;
 
 const PEM_PRIVATE_KEY =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
@@ -58,6 +73,42 @@ const BARE_KV = new RegExp(`(${SECRET_NAME}["']?\\s*[:=](?![=>])\\s*)([^\\s"'&,;
  */
 const CODE_VALUE =
   /^(?:(?:await|new|typeof|string|number|boolean|unknown|any|never|void|object|bigint|symbol)\)*$|(?:this|self|process\.env|import\.meta\.env|os\.environ|env|config|settings|options|opts|ctx|props|args|params|req|request|headers)(?:\.[A-Za-z_$][\w$]*)+\)*$|[a-z][\w$]*(?:\.[A-Za-z_$][\w$]*)*\()/;
+const MEMBER_ACCESS_VALUE = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+[!?]?$/;
+const SECRET_REF_TAIL =
+  /\.(?:key|token|secret|password|passwd|pwd|passphrase|authorization|auth|cookie|credentials?|signature)[!?]?$/i;
+const SIMPLE_IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+const NUMERIC_VALUE = /^\d+$/;
+const LIMIT_NAME_PREFIX =
+  /^(?:max|min|limit|budget|count|size|len|length|ttl|timeout)[\w-]*["']?\s*[:=]\s*$/i;
+const DECLARATION_BEFORE = /(?:^|[^\w$])(?:const|let|var)\s+$/;
+const CAPITALIZED_IDENTIFIER = /^[A-Z][A-Za-z0-9_$]*$/;
+
+function isCodeLikeValue(
+  value: string,
+  prefix: string,
+  offset: number,
+  src: string,
+  full: string
+): boolean {
+  const restOfLine = src.slice(offset + full.length).split('\n', 1)[0] ?? '';
+  if (CODE_VALUE.test(value)) return true;
+  if (
+    (value.startsWith('(') || value.startsWith('<')) &&
+    (value.includes(':') || restOfLine.includes('=>'))
+  ) {
+    return true;
+  }
+  if (MEMBER_ACCESS_VALUE.test(value) && SECRET_REF_TAIL.test(value)) return true;
+  if (SIMPLE_IDENTIFIER.test(value)) {
+    const before = src.slice(Math.max(0, offset - 32), offset);
+    if (DECLARATION_BEFORE.test(before) || /\.\s*$/.test(before)) return true;
+  }
+  if (NUMERIC_VALUE.test(value) && LIMIT_NAME_PREFIX.test(prefix)) return true;
+  if (CAPITALIZED_IDENTIFIER.test(value)) {
+    if (/^[;,})=]/.test(restOfLine.trimStart())) return true;
+  }
+  return false;
+}
 
 const POSIX_USER_DIR = /(^|[^\w])(\/(?:Users|home)\/)[^/\s"'`<>|]+(?=\/|\\|$|[\s"'`<>|])/g;
 const WIN_USER_DIR_ESCAPED =
@@ -88,7 +139,7 @@ export function redactSecrets(text: string, options: RedactSecretsOptions = {}):
       value === mask ||
       src.startsWith(mask, offset + prefix.length) ||
       NON_SECRET_LITERALS.has(value.toLowerCase()) ||
-      CODE_VALUE.test(value)
+      isCodeLikeValue(value, prefix, offset, src, full)
     ) {
       return full;
     }
