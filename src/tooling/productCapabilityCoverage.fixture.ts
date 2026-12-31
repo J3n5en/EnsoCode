@@ -173,6 +173,8 @@ export const SETTINGS_DATA_COVERAGE = {
   autoCollapseOldTurnsHours: excluded(
     'Renderer timeline collapse preference; not an Enso capability.'
   ),
+  pureModeEnabled: excluded('Renderer timeline density preference; not an Enso capability.'),
+  pureModeKeepTurns: excluded('Renderer timeline density preference; not an Enso capability.'),
   planApprovalFullText: excluded(
     'Renderer plan review display preference; not an Enso capability.'
   ),
@@ -460,6 +462,8 @@ export const SETTINGS_ACTION_COVERAGE = {
   setAutoCollapseOldTurnsHours: excluded(
     'Renderer timeline collapse preference; not an Enso capability.'
   ),
+  setPureModeEnabled: excluded('Renderer timeline density preference; not an Enso capability.'),
+  setPureModeKeepTurns: excluded('Renderer timeline density preference; not an Enso capability.'),
   setPlanApprovalFullText: excluded(
     'Renderer plan review display preference; not an Enso capability.'
   ),

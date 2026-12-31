@@ -28,6 +28,7 @@ import {
 import { type Locale, normalizeLocale } from '@shared/i18n';
 import { normalizePastedTextFileMinChars } from '@shared/pastedText';
 import { collectPresetPromptIds } from '@shared/presetPrompts';
+import { isPureModeKeepTurns } from '@shared/pureMode';
 import { normalizeSshTimeoutSeconds } from '@shared/sshTimeout';
 import { isEditMode, resolveEditMode } from '@shared/types/editMode';
 import { IPC_CHANNELS } from '@shared/types/ipc';
@@ -150,6 +151,8 @@ export const SETTINGS_STATE_FIELDS = [
   'autoCollapseTurns',
   'autoCollapseOldTurns',
   'autoCollapseOldTurnsHours',
+  'pureModeEnabled',
+  'pureModeKeepTurns',
   'planApprovalFullText',
   'quoteSelectionButton',
   'reminderBarVisible',
@@ -946,6 +949,12 @@ export function patchSettingsState(
   } else if (targetField === 'autoCollapseOldTurnsHours') {
     if (!isAutoCollapseOldTurnsHours(value)) {
       return { ok: false, error: 'Invalid old turn collapse age' };
+    }
+  } else if (targetField === 'pureModeEnabled') {
+    if (typeof value !== 'boolean') return { ok: false, error: 'Invalid pure mode switch' };
+  } else if (targetField === 'pureModeKeepTurns') {
+    if (!isPureModeKeepTurns(value)) {
+      return { ok: false, error: 'Invalid pure mode keep turns' };
     }
   } else if (targetField === 'planApprovalFullText') {
     if (typeof value !== 'boolean') {

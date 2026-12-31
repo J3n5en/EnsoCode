@@ -100,6 +100,8 @@ describe('config sync portable preference contract', () => {
       'autoCollapseTurns',
       'autoCollapseOldTurns',
       'autoCollapseOldTurnsHours',
+      'pureModeEnabled',
+      'pureModeKeepTurns',
       'planApprovalFullText',
       'collapseCompletedActivity',
       'collapseLiveActivity',
@@ -188,6 +190,8 @@ describe('config sync portable preference contract', () => {
       autoCollapseTurns: true,
       autoCollapseOldTurns: true,
       autoCollapseOldTurnsHours: 168,
+      pureModeEnabled: true,
+      pureModeKeepTurns: 10,
       planApprovalFullText: true,
       collapseCompletedActivity: true,
       collapseLiveActivity: true,
@@ -288,6 +292,8 @@ describe('config sync portable preference contract', () => {
       ['autoCollapseOldTurns', 'yes'],
       ['autoCollapseOldTurnsHours', 2],
       ['autoCollapseOldTurnsHours', 24.5],
+      ['pureModeEnabled', 'yes'],
+      ['pureModeKeepTurns', 4],
       ['planApprovalFullText', 'yes'],
       ['liveActivityFoldDelaySec', -1],
       ['liveActivityFoldDelaySec', 61],
@@ -335,18 +341,36 @@ describe('config sync portable preference contract', () => {
 
   it('导入旧轮次默认折叠开关和时限时写进状态', () => {
     const result = planImport(
-      { ...baseState(), autoCollapseOldTurns: false, autoCollapseOldTurnsHours: 24 },
-      bundle({ autoCollapseOldTurns: true, autoCollapseOldTurnsHours: 720 }),
+      {
+        ...baseState(),
+        autoCollapseOldTurns: false,
+        autoCollapseOldTurnsHours: 24,
+        pureModeEnabled: false,
+        pureModeKeepTurns: 5,
+      },
+      bundle({
+        autoCollapseOldTurns: true,
+        autoCollapseOldTurnsHours: 720,
+        pureModeEnabled: true,
+        pureModeKeepTurns: 10,
+      }),
       'merge'
     );
     expect(result.state).toMatchObject({
       autoCollapseOldTurns: true,
       autoCollapseOldTurnsHours: 720,
+      pureModeEnabled: true,
+      pureModeKeepTurns: 10,
     });
     expect(result.summary).toContainEqual(
       expect.objectContaining({
         category: 'settings',
-        fields: expect.arrayContaining(['autoCollapseOldTurns', 'autoCollapseOldTurnsHours']),
+        fields: expect.arrayContaining([
+          'autoCollapseOldTurns',
+          'autoCollapseOldTurnsHours',
+          'pureModeEnabled',
+          'pureModeKeepTurns',
+        ]),
       })
     );
   });

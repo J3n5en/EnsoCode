@@ -5,6 +5,7 @@ import { resolveCompactStrategy } from '@shared/compactStrategy';
 import { normalizeContextMenuOpen, normalizeFileOpenRules } from '@shared/fileOpening';
 import { extractModelOverrides, referencedModelIds } from '@shared/modelDirectory';
 import { normalizePastedTextFileMinChars } from '@shared/pastedText';
+import { normalizePureModeKeepTurns } from '@shared/pureMode';
 import { STATUS_LINE_PRESETS, STATUS_LINE_SEGMENT_IDS } from '@shared/statusLine';
 import { DEFAULT_THEME_KEY } from '@shared/theme/builtinThemes';
 import { parseThemeKey } from '@shared/theme/themeKey';
@@ -119,6 +120,12 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
           ),
         }
       : {};
+  const pureMode = {
+    ...('pureModeEnabled' in source ? { pureModeEnabled: source.pureModeEnabled === true } : {}),
+    ...('pureModeKeepTurns' in source
+      ? { pureModeKeepTurns: normalizePureModeKeepTurns(source.pureModeKeepTurns) }
+      : {}),
+  };
   const planApprovalFullText =
     'planApprovalFullText' in source
       ? { planApprovalFullText: source.planApprovalFullText === true }
@@ -140,6 +147,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...pastedText,
     ...autoCollapseOldTurns,
     ...autoCollapseOldTurnsHours,
+    ...pureMode,
     ...planApprovalFullText,
     ...filesShowHiddenEntries,
     ...theme,

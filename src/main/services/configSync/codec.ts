@@ -20,6 +20,7 @@ import {
 import { parseOauthAccountPool } from '@shared/oauthAccountPool';
 import { PASTED_TEXT_FILE_MIN_CHARS_MAX, PASTED_TEXT_FILE_MIN_CHARS_MIN } from '@shared/pastedText';
 import { parseProviderHeaders } from '@shared/providers/providerHeaders';
+import { isPureModeKeepTurns } from '@shared/pureMode';
 import { parseSmartCompactMode } from '@shared/smartCompactMode';
 import { STATUS_LINE_SEGMENT_IDS } from '@shared/statusLine';
 import { parseSubagentRequestBudget } from '@shared/subagentRequestBudget';
@@ -136,6 +137,8 @@ const STATE_KEYS = [
   'autoCollapseTurns',
   'autoCollapseOldTurns',
   'autoCollapseOldTurnsHours',
+  'pureModeEnabled',
+  'pureModeKeepTurns',
   'planApprovalFullText',
   'quoteSelectionButton',
   'reminderBarVisible',
@@ -1193,6 +1196,7 @@ export function validateBundle(
     'autoExpandImageViews',
     'autoCollapseTurns',
     'autoCollapseOldTurns',
+    'pureModeEnabled',
     'planApprovalFullText',
     'quoteSelectionButton',
     'reminderBarVisible',
@@ -1209,6 +1213,9 @@ export function validateBundle(
     !isAutoCollapseOldTurnsHours(state.autoCollapseOldTurnsHours)
   ) {
     throw new Error('Invalid state.autoCollapseOldTurnsHours');
+  }
+  if (state.pureModeKeepTurns !== undefined && !isPureModeKeepTurns(state.pureModeKeepTurns)) {
+    throw new Error('Invalid state.pureModeKeepTurns');
   }
   if (
     state.navRailSide !== undefined &&

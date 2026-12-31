@@ -7,6 +7,7 @@ import {
   formatSessionErrorMessage,
   matchGoogleAiUltraMonthlyQuotaError,
 } from '@shared/providers/googleAiUltra';
+import { normalizePureModeKeepTurns } from '@shared/pureMode';
 import { withoutQuoteBlocks } from '@shared/quoteBlock';
 import { ArrowDown, LoaderCircle } from 'lucide-react';
 import type { CSSProperties, KeyboardEvent, ReactNode, Ref } from 'react';
@@ -22,6 +23,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
   type IndexLocationWithAlign,
   type ListProps,
@@ -48,6 +50,7 @@ import { useSettingsStore } from '@/stores/settings';
 import {
   readAutoCollapseFirstPaint,
   readAutoCollapseOldTurnsFirstPaint,
+  readPureModeFirstPaint,
   type TurnCollapseMap,
   turnOverridesFor,
   useTurnCollapseStore,
@@ -75,6 +78,7 @@ import {
   TurnCollapseFooter,
 } from './TimelineRow';
 import {
+  notifyScrollerScroll,
   settleThinkingCollapseAnchor,
   type ThinkingCollapseAnchor,
   ThinkingCollapseProvider,
@@ -372,6 +376,20 @@ export function MessageTimeline({
     relocate?: () => HTMLElement | null;
   } | null>(null);
   const compactionSettleStopRef = useRef<(() => void) | null>(null);
+  /** 纯净模式开关/阈值变化时同样暂停贴底并按旧锚点补偿布局变化 */
+  const pureModeSignatureRef = useRef<string | null>(null);
+  const pendingPureModeSettleRef = useRef<{
+    signature: string;
+    scroller: HTMLElement;
+    candidates: { key: string; offset: number }[];
+    pinned: boolean;
+  } | null>(null);
+  /** 会话内按钮点击时先记下被点行的锚点，供提交前捕获阶段优先采用 */
+  const pendingPureModeAnchorRef = useRef<Omit<
+    NonNullable<typeof pendingPureModeSettleRef.current>,
+    'signature'
+  > | null>(null);
+  const pureModeSettleStopRef = useRef<(() => void) | null>(null);
   /** 面板宽度动画期间被压下的「非用户离底」：动画结束后补一次单次贴底 */
   const layoutDriftRef = useRef(false);
   const [activeNavKey, setActiveNavKey] = useState<string | null>(null);
@@ -466,6 +484,33 @@ export function MessageTimeline({
     settingsHydrated || oldTurnsFirstPaint === null
       ? autoCollapseOldTurnsHoursSetting
       : oldTurnsFirstPaint.hours;
+  /*
+   * 纯净模式开关与保留轮次同样走 settings 异步水合：首帧先按 localStorage 镜像值渲染，
+   * 否则重开会话会先展开全部历史轮次、等设置回包再裁剪闪一下。
+   */
+  const pureModeEnabledSetting = useSettingsStore((s) => s.pureModeEnabled === true);
+  const pureModeKeepTurnsSetting = normalizePureModeKeepTurns(
+    useSettingsStore((s) => s.pureModeKeepTurns)
+  );
+  const [pureModeFirstPaint, setPureModeFirstPaint] = useState(readPureModeFirstPaint);
+  if (settingsHydrated && pureModeFirstPaint !== null) setPureModeFirstPaint(null);
+  const pureModeEnabled =
+    settingsHydrated || pureModeFirstPaint === null
+      ? pureModeEnabledSetting
+      : pureModeFirstPaint.enabled;
+  const pureModeKeepTurns =
+    settingsHydrated || pureModeFirstPaint === null
+      ? pureModeKeepTurnsSetting
+      : pureModeFirstPaint.keepTurns;
+  const storedPureModeOverride = useTurnCollapseStore(
+    (s) => s.pureModeByConversation[conversationId ?? '']
+  );
+  const [localPureModeOverride, setLocalPureModeOverride] = useState<boolean | null>(null);
+  const pureModeOverride = conversationId
+    ? storedPureModeOverride
+    : (localPureModeOverride ?? undefined);
+  const pureModeActive = pureModeEnabled && (pureModeOverride ?? true);
+  const pureModeSignature = pureModeActive ? `on:${pureModeKeepTurns}` : 'off';
   // 挂载 / 切会话 / 改开关或时限时算一次快照；之后不随新消息重算，也不起实时计时器
   // biome-ignore lint/correctness/useExhaustiveDependencies: conversationId 是切会话时重算快照的信号
   const oldTurnCutoff = useMemo(
@@ -488,6 +533,7 @@ export function MessageTimeline({
     compact,
     autoCollapseCompletedTurns: collapseCompletedTurns,
     oldTurnCutoff,
+    pureModeKeepTurns: pureModeActive ? pureModeKeepTurns : undefined,
     pendingPlanKey: planPendingKey,
     collapseCompletedActivity,
     collapseLiveActivity,
@@ -531,8 +577,43 @@ export function MessageTimeline({
         : null;
     }
   }
+  // 提交前读旧 DOM：纯净模式开关/阈值变化时记下锚点，外部设置切换和会话内按钮共用
+  if (pureModeSignatureRef.current === null) {
+    pureModeSignatureRef.current = pureModeSignature;
+  } else if (pureModeSignatureRef.current !== pureModeSignature) {
+    pureModeSignatureRef.current = pureModeSignature;
+    const explicit = pendingPureModeAnchorRef.current;
+    pendingPureModeAnchorRef.current = null;
+    let captured = explicit;
+    if (!captured) {
+      const scroller = scrollerRef.current;
+      if (scroller && !restorePendingRef.current) {
+        const pinned = atBottomRef.current || isScrolledToEnd(scroller);
+        if (pinned) {
+          captured = { scroller, candidates: [], pinned: true };
+        } else {
+          const viewTop = scroller.getBoundingClientRect().top;
+          const candidates: { key: string; offset: number }[] = [];
+          for (const row of scroller.querySelectorAll<HTMLElement>('[data-nav-key]')) {
+            const rect = row.getBoundingClientRect();
+            if (rect.bottom <= viewTop) continue;
+            const key = row.getAttribute('data-nav-key');
+            if (!key) continue;
+            candidates.push({ key, offset: rect.top - viewTop });
+            if (candidates.length >= 8) break;
+          }
+          if (candidates.length > 0) captured = { scroller, candidates, pinned: false };
+        }
+      }
+    }
+    pendingPureModeSettleRef.current = captured
+      ? { ...captured, signature: pureModeSignature }
+      : null;
+  } else {
+    pendingPureModeAnchorRef.current = null;
+  }
   const collapsibleTurns = useMemo(() => {
-    if (!turnCollapseEnabled) return [];
+    if (!turnCollapseEnabled && !pureModeEnabled) return [];
     // 与 prepareTimeline 的折叠边界保持一致：跳过待投递气泡与 running 中的最后一轮，
     // 避免瞬态 canCollapse=true 时把进行中轮次写入持久化
     const lastUserIndex = running
@@ -546,7 +627,7 @@ export function MessageTimeline({
       turns.push(item);
     }
     return turns;
-  }, [turnCollapseEnabled, folded, running]);
+  }, [turnCollapseEnabled, pureModeEnabled, folded, running]);
   const collapsibleTurnKeys = useMemo(
     () => collapsibleTurns.map((item) => item.key),
     [collapsibleTurns]
@@ -711,8 +792,9 @@ export function MessageTimeline({
     [conversationId]
   );
   const turnSpans = useMemo(
-    () => (turnCollapseEnabled ? expandedCollapsibleTurns(folded) : NO_TURN_SPANS),
-    [turnCollapseEnabled, folded]
+    () =>
+      turnCollapseEnabled || pureModeEnabled ? expandedCollapsibleTurns(folded) : NO_TURN_SPANS,
+    [turnCollapseEnabled, pureModeEnabled, folded]
   );
   /** 从轮次末尾或 Esc 收起后，待把该轮用户行拉回视口 */
   const restoreTurnRef = useRef<{ key: string; align: 'nearest' | 'start' } | null>(null);
@@ -973,6 +1055,62 @@ export function MessageTimeline({
       pending.relocate
     );
   }, [compactionChromeSignature, holdPosition]);
+  useLayoutEffect(() => {
+    const pending = pendingPureModeSettleRef.current;
+    if (!pending || pending.signature !== pureModeSignature) return;
+    pendingPureModeSettleRef.current = null;
+    pureModeSettleStopRef.current?.();
+    const scroller = scrollerRef.current ?? pending.scroller;
+    if (pending.pinned) {
+      holdPosition();
+      pureModeSettleStopRef.current = settleThinkingCollapseAnchor(
+        { scroller, offset: 0, pinned: true },
+        scroller
+      );
+      return;
+    }
+    holdPosition();
+    if (virtualize) {
+      for (const candidate of pending.candidates) {
+        const index = folded.findIndex((item) => item.key === candidate.key);
+        if (index < 0) continue;
+        virtuosoRef.current?.scrollToIndex({
+          index: virtuosoScrollIndex(firstItemIndex, index),
+          align: 'start',
+          offset: -candidate.offset,
+        });
+        // scrollToIndex 首次按估算行高落点，Virtuoso 量完真实行高后还会再校一次；
+        // 用同一套锚点补偿观察器在行出现/高度变化时把它钉回原视口偏移。
+        const findRow = () =>
+          [...scroller.querySelectorAll<HTMLElement>('[data-nav-key]')].find(
+            (row) => row.getAttribute('data-nav-key') === candidate.key
+          ) ?? null;
+        pureModeSettleStopRef.current = settleThinkingCollapseAnchor(
+          { scroller, offset: candidate.offset, pinned: false, clampOffscreen: false },
+          scroller.ownerDocument.createElement('div'),
+          findRow
+        );
+        // 程序滚动后立刻通知 Virtuoso 重算可见范围，别等下一帧原生的 scroll 事件
+        notifyScrollerScroll(scroller);
+        return;
+      }
+      return;
+    }
+    for (const candidate of pending.candidates) {
+      const findRow = () =>
+        [...scroller.querySelectorAll<HTMLElement>('[data-nav-key]')].find(
+          (row) => row.getAttribute('data-nav-key') === candidate.key
+        ) ?? null;
+      const row = findRow();
+      if (!row) continue;
+      pureModeSettleStopRef.current = settleThinkingCollapseAnchor(
+        { scroller, offset: candidate.offset, pinned: false, clampOffscreen: false },
+        row,
+        findRow
+      );
+      return;
+    }
+  }, [pureModeSignature, holdPosition, folded, virtualize, firstItemIndex]);
   const toggleAllTurns = () => {
     const { keys, allCollapsed, lastKey } = turnCollapseAllRef.current;
     if (keys.length === 0) return;
@@ -982,6 +1120,42 @@ export function MessageTimeline({
       ? { key: lastKey, align: allCollapsed ? 'start' : 'nearest' }
       : null;
     setTurnsCollapsed(keys, !allCollapsed);
+  };
+  const setPureModeOverride = useCallback(
+    (enabled: boolean) => {
+      if (conversationId) {
+        useTurnCollapseStore.getState().setPureMode(conversationId, enabled);
+        return;
+      }
+      setLocalPureModeOverride(enabled);
+    },
+    [conversationId]
+  );
+  /**
+   * 会话内即时切换纯净模式：沿用行内展开收起那套锚点补偿（暂停贴底 + flushSync + 帧内补齐），
+   * 切完把被点按钮留在视口原位，不把上方裁剪/恢复掉的高度直接推给用户。
+   */
+  const togglePureMode = (head: HTMLElement) => {
+    const row = (head.closest('[data-nav-key]') as HTMLElement | null) ?? head;
+    const rowKey = row.getAttribute('data-nav-key');
+    const scroller = scrollerRef.current;
+    const pinned = !!scroller && (atBottomRef.current || isScrolledToEnd(scroller));
+    if (scroller && pinned) {
+      pendingPureModeAnchorRef.current = { scroller, candidates: [], pinned: true };
+    } else if (scroller && rowKey) {
+      pendingPureModeAnchorRef.current = {
+        scroller,
+        candidates: [
+          {
+            key: rowKey,
+            offset: row.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+          },
+        ],
+        pinned: false,
+      };
+    }
+    markUserScroll();
+    flushSync(() => setPureModeOverride(!pureModeActive));
   };
 
   /*
@@ -1372,6 +1546,9 @@ export function MessageTimeline({
                 allTurnsCollapsed={showTurnCollapseAll ? allTurnsCollapsed : undefined}
                 onToggleAllTurns={toggleAllTurns}
                 onCollapseGroups={collapseAllGroups}
+                pureModeEnabled={pureModeEnabled}
+                pureModeActive={pureModeActive}
+                onTogglePureMode={togglePureMode}
               />
             </ImageViewBulkContext.Provider>
             {imagesCollapsed !== undefined && (
@@ -1394,6 +1571,9 @@ export function MessageTimeline({
             onToggleAllTurns={toggleAllTurns}
             conversationId={conversationId}
             onCollapseGroups={collapseAllGroups}
+            pureModeEnabled={pureModeEnabled}
+            pureModeActive={pureModeActive}
+            onTogglePureMode={togglePureMode}
           />
         )}
       </div>

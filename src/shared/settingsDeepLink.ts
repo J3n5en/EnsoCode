@@ -82,6 +82,8 @@ const ROW_RELOCATIONS: Readonly<Record<string, SettingsCategory>> = {
   'appearance.autoCollapseTurns': 'conversation',
   'appearance.autoCollapseOldTurns': 'conversation',
   'appearance.autoCollapseOldTurnsHours': 'conversation',
+  'appearance.pureMode': 'conversation',
+  'appearance.pureModeKeepTurns': 'conversation',
   'appearance.planApprovalFullText': 'conversation',
   'appearance.quoteSelectionButton': 'conversation',
   'appearance.pastedTextFileMinChars': 'conversation',

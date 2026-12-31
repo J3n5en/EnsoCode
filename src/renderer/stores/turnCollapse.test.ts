@@ -22,18 +22,25 @@ import {
   EMPTY_TURN_OVERRIDES,
   readAutoCollapseFirstPaint,
   readAutoCollapseOldTurnsFirstPaint,
+  readPureModeFirstPaint,
   TURN_COLLAPSE_LIMIT,
   turnOverridesFor,
   useTurnCollapseStore,
   writeAutoCollapseFirstPaint,
   writeAutoCollapseOldTurnsFirstPaint,
+  writePureModeFirstPaint,
 } from './turnCollapse';
 
 const store = () => useTurnCollapseStore.getState();
 
 beforeEach(() => {
   storage.clear();
-  useTurnCollapseStore.setState({ byConversation: {}, toolRowsByConversation: {}, recent: [] });
+  useTurnCollapseStore.setState({
+    byConversation: {},
+    toolRowsByConversation: {},
+    pureModeByConversation: {},
+    recent: [],
+  });
 });
 
 function persisted(): {
@@ -187,6 +194,46 @@ describe('轮次折叠默认值的首帧快照', () => {
     expect(readAutoCollapseOldTurnsFirstPaint()).toBeNull();
     storage.set('enso-auto-collapse-old-turns', JSON.stringify({ enabled: 'yes', hours: 6 }));
     expect(readAutoCollapseOldTurnsFirstPaint()).toBeNull();
+  });
+
+  it('纯净模式开关与保留轮次数一起镜像，坏值安全回落', () => {
+    expect(readPureModeFirstPaint()).toBeNull();
+
+    writePureModeFirstPaint(true, 10);
+    expect(readPureModeFirstPaint()).toEqual({ enabled: true, keepTurns: 10 });
+
+    writePureModeFirstPaint(false, 2);
+    expect(readPureModeFirstPaint()).toEqual({ enabled: false, keepTurns: 2 });
+
+    writePureModeFirstPaint(true, 999);
+    expect(readPureModeFirstPaint()).toEqual({ enabled: true, keepTurns: 5 });
+
+    storage.set('enso-pure-mode', '{bad json');
+    expect(readPureModeFirstPaint()).toBeNull();
+    storage.set('enso-pure-mode', JSON.stringify({ enabled: 'yes', keepTurns: 10 }));
+    expect(readPureModeFirstPaint()).toBeNull();
+  });
+});
+
+describe('会话级纯净模式覆盖', () => {
+  it('按会话记录并落盘，重复设置不换引用', () => {
+    store().setPureMode('c1', false);
+    expect(store().pureModeByConversation.c1).toBe(false);
+    const before = store().pureModeByConversation;
+    store().setPureMode('c1', false);
+    expect(store().pureModeByConversation).toBe(before);
+
+    store().setPureMode('c2', true);
+    expect(store().pureModeByConversation).toEqual({ c1: false, c2: true });
+    expect(JSON.parse(String(storage.get('enso-turn-collapse')))).toMatchObject({
+      state: { pureModeByConversation: { c1: false, c2: true } },
+    });
+  });
+
+  it('删会话时一并清掉纯净模式覆盖', () => {
+    store().setPureMode('c1', false);
+    store().forgetConversation('c1');
+    expect(store().pureModeByConversation.c1).toBeUndefined();
   });
 });
 

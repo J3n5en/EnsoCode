@@ -16,6 +16,7 @@ import {
   PASTED_TEXT_FILE_MIN_CHARS_MIN,
   parsePastedTextFileMinCharsDraft,
 } from '@shared/pastedText';
+import { PURE_MODE_KEEP_TURNS } from '@shared/pureMode';
 import * as React from 'react';
 import { Input } from '@/components/ui/input';
 import {
@@ -64,6 +65,15 @@ const OLD_TURNS_HOURS_LABELS = {
   168: '7 days',
   720: '30 days',
 } as const satisfies Record<(typeof AUTO_COLLAPSE_OLD_TURNS_HOURS)[number], string>;
+
+const PURE_MODE_KEEP_TURNS_LABELS = {
+  1: '1 turn',
+  2: '2 turns',
+  3: '3 turns',
+  5: '5 turns',
+  10: '10 turns',
+  20: '20 turns',
+} as const satisfies Record<(typeof PURE_MODE_KEEP_TURNS)[number], string>;
 
 function ChatTypographySection() {
   const { t } = useI18n();
@@ -340,6 +350,10 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
   const setAutoCollapseOldTurns = useSettingsStore((s) => s.setAutoCollapseOldTurns);
   const autoCollapseOldTurnsHours = useSettingsStore((s) => s.autoCollapseOldTurnsHours);
   const setAutoCollapseOldTurnsHours = useSettingsStore((s) => s.setAutoCollapseOldTurnsHours);
+  const pureModeEnabled = useSettingsStore((s) => s.pureModeEnabled);
+  const setPureModeEnabled = useSettingsStore((s) => s.setPureModeEnabled);
+  const pureModeKeepTurns = useSettingsStore((s) => s.pureModeKeepTurns);
+  const setPureModeKeepTurns = useSettingsStore((s) => s.setPureModeKeepTurns);
   const planApprovalFullText = useSettingsStore((s) => s.planApprovalFullText);
   const setPlanApprovalFullText = useSettingsStore((s) => s.setPlanApprovalFullText);
   const quoteSelectionButton = useSettingsStore((s) => s.quoteSelectionButton);
@@ -477,6 +491,50 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
                 {AUTO_COLLAPSE_OLD_TURNS_HOURS.map((value) => (
                   <SelectItem key={value} value={String(value)}>
                     {t(OLD_TURNS_HOURS_LABELS[value])}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </SettingsRow>
+        ) : null}
+        <Toggle
+          rowId="appearance.pureMode"
+          label={t('Pure mode')}
+          description={t(
+            'Pure mode trims older turns to the question, final answer, deliverables and pending actions; the most recent turns stay complete'
+          )}
+          checked={pureModeEnabled}
+          onChange={setPureModeEnabled}
+        />
+        {pureModeEnabled || revealRowId === 'appearance.pureModeKeepTurns' ? (
+          <SettingsRow
+            rowId="appearance.pureModeKeepTurns"
+            label={t('Keep recent turns complete')}
+            description={t(
+              'Only turns older than this limit are trimmed; the latest turn and running work stay complete'
+            )}
+          >
+            <Select
+              items={Object.fromEntries(
+                PURE_MODE_KEEP_TURNS.map((value) => [
+                  String(value),
+                  t(PURE_MODE_KEEP_TURNS_LABELS[value]),
+                ])
+              )}
+              value={String(pureModeKeepTurns)}
+              onValueChange={(value) => setPureModeKeepTurns(Number(value))}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-28 max-w-full"
+                aria-label={t('Keep recent turns complete')}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {PURE_MODE_KEEP_TURNS.map((value) => (
+                  <SelectItem key={value} value={String(value)}>
+                    {t(PURE_MODE_KEEP_TURNS_LABELS[value])}
                   </SelectItem>
                 ))}
               </SelectPopup>
