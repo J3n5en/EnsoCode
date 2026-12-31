@@ -22,6 +22,7 @@ export function useFoldedTimeline(
   const compact = prep.compact;
   const autoCollapseCompletedTurns = prep.autoCollapseCompletedTurns;
   const oldTurnCutoff = prep.oldTurnCutoff;
+  const pureModeKeepTurns = prep.pureModeKeepTurns;
   const collapse = prep.collapseCompletedActivity === true;
   const live = prep.collapseLiveActivity === true;
   const turnOverrides = prep.turnOverrides;
@@ -30,6 +31,7 @@ export function useFoldedTimeline(
     compact,
     autoCollapseCompletedTurns,
     oldTurnCutoff,
+    pureModeKeepTurns,
     pendingPlanKey: prep.pendingPlanKey,
     turnOverrides,
   };

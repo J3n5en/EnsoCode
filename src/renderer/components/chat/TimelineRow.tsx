@@ -296,6 +296,9 @@ interface TimelineRowProps {
   allTurnsCollapsed?: boolean;
   onToggleAllTurns?: () => void;
   onCollapseGroups?: () => void;
+  pureModeEnabled?: boolean;
+  pureModeActive?: boolean;
+  onTogglePureMode?: (head: HTMLElement) => void;
 }
 
 /**
@@ -309,6 +312,8 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
   if (prev.planPending !== next.planPending) return false;
   if (prev.showTurnCollapseAll !== next.showTurnCollapseAll) return false;
   if (next.showTurnCollapseAll && prev.allTurnsCollapsed !== next.allTurnsCollapsed) return false;
+  if (prev.pureModeEnabled !== next.pureModeEnabled) return false;
+  if (prev.pureModeActive !== next.pureModeActive) return false;
   const a = prev.item;
   const b = next.item;
   if (a === b) return true;
@@ -1819,6 +1824,9 @@ export const TimelineRow = memo(function TimelineRow({
   allTurnsCollapsed,
   onToggleAllTurns,
   onCollapseGroups,
+  pureModeEnabled,
+  pureModeActive,
+  onTogglePureMode,
 }: TimelineRowProps) {
   const search = useChatSearchHighlight();
   const searchQuery = search.query;
@@ -1886,6 +1894,9 @@ export const TimelineRow = memo(function TimelineRow({
               onToggleAllTurns={onToggleAllTurns}
               conversationId={conversationId}
               onCollapseGroups={onCollapseGroups}
+              pureModeEnabled={pureModeEnabled}
+              pureModeActive={pureModeActive}
+              onTogglePureMode={onTogglePureMode}
             />
           ) : (
             <UserMeta
@@ -2720,6 +2731,34 @@ export function TurnCollapseAllButton({
   );
 }
 
+/** 会话内即时切换纯净模式：并入现有收起/全部收起按钮行 */
+function PureModeToggleButton({
+  active,
+  onToggle,
+  className,
+}: {
+  active: boolean;
+  onToggle?: (head: HTMLElement) => void;
+  className: string;
+}) {
+  const { t } = useI18n();
+  const label = active ? t('Exit pure mode') : t('Pure mode');
+  return (
+    <button
+      type="button"
+      data-enso="pure-mode-toggle"
+      data-quote-skip=""
+      aria-pressed={active}
+      onClick={(event) => onToggle?.(event.currentTarget)}
+      className={cn(className, active && 'text-foreground')}
+      title={label}
+    >
+      <Sparkles className="h-3 w-3 shrink-0" />
+      <span>{label}</span>
+    </button>
+  );
+}
+
 function CollapsedTurnBar({
   turnKey,
   text,
@@ -2732,6 +2771,9 @@ function CollapsedTurnBar({
   onToggleAllTurns,
   conversationId,
   onCollapseGroups,
+  pureModeEnabled,
+  pureModeActive,
+  onTogglePureMode,
 }: {
   turnKey: string;
   text: string;
@@ -2744,6 +2786,9 @@ function CollapsedTurnBar({
   onToggleAllTurns?: () => void;
   conversationId?: string;
   onCollapseGroups?: () => void;
+  pureModeEnabled?: boolean;
+  pureModeActive?: boolean;
+  onTogglePureMode?: (head: HTMLElement) => void;
 }) {
   const { t } = useI18n();
   const anchoredToggle = useAnchoredToggle();
@@ -2777,6 +2822,13 @@ function CollapsedTurnBar({
           onToggleAllTurns={onToggleAllTurns}
           conversationId={conversationId}
           onCollapseGroups={onCollapseGroups}
+          className={COLLAPSED_TURN_BUTTON_CLASS}
+        />
+      )}
+      {showCollapseAll && pureModeEnabled === true && onTogglePureMode && (
+        <PureModeToggleButton
+          active={pureModeActive === true}
+          onToggle={onTogglePureMode}
           className={COLLAPSED_TURN_BUTTON_CLASS}
         />
       )}
@@ -2880,6 +2932,9 @@ export function TurnCollapseFooter({
   onToggleAllTurns,
   conversationId,
   onCollapseGroups,
+  pureModeEnabled,
+  pureModeActive,
+  onTogglePureMode,
 }: {
   turnKey: string;
   canCollapse?: boolean;
@@ -2890,28 +2945,43 @@ export function TurnCollapseFooter({
   onToggleAllTurns?: () => void;
   conversationId?: string;
   onCollapseGroups?: () => void;
+  pureModeEnabled?: boolean;
+  pureModeActive?: boolean;
+  onTogglePureMode?: (head: HTMLElement) => void;
 }) {
   const { t } = useI18n();
   const autoCollapseTurns = useSettingsStore((s) => s.autoCollapseTurns || s.autoCollapseOldTurns);
-  if (!autoCollapseTurns || !canCollapse || !onToggleTurn || collapsed) return null;
+  const showCollapse = autoCollapseTurns && canCollapse && onToggleTurn && collapsed !== true;
+  const showPureMode =
+    pureModeEnabled === true && showCollapseAll === true && onTogglePureMode !== undefined;
+  if (!showCollapse && !showPureMode) return null;
   return (
     <div data-quote-skip="" className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-      <button
-        type="button"
-        data-enso="turn-collapse"
-        data-quote-skip=""
-        onClick={() => onToggleTurn(turnKey, true)}
-        className={cn(TURN_COLLAPSE_FOOTER_BUTTON_CLASS, SUBTLE_TEXT)}
-      >
-        <ChevronUp className="h-3 w-3" />
-        <span>{t('Collapse')}</span>
-      </button>
-      {showCollapseAll && onToggleAllTurns && (
+      {showCollapse && (
+        <button
+          type="button"
+          data-enso="turn-collapse"
+          data-quote-skip=""
+          onClick={() => onToggleTurn(turnKey, true)}
+          className={cn(TURN_COLLAPSE_FOOTER_BUTTON_CLASS, SUBTLE_TEXT)}
+        >
+          <ChevronUp className="h-3 w-3" />
+          <span>{t('Collapse')}</span>
+        </button>
+      )}
+      {showCollapse && showCollapseAll && onToggleAllTurns && (
         <TurnCollapseAllButton
           allCollapsed={allTurnsCollapsed === true}
           onToggleAllTurns={onToggleAllTurns}
           conversationId={conversationId}
           onCollapseGroups={onCollapseGroups}
+          className={cn(TURN_COLLAPSE_FOOTER_BUTTON_CLASS, SUBTLE_TEXT)}
+        />
+      )}
+      {showPureMode && (
+        <PureModeToggleButton
+          active={pureModeActive === true}
+          onToggle={onTogglePureMode}
           className={cn(TURN_COLLAPSE_FOOTER_BUTTON_CLASS, SUBTLE_TEXT)}
         />
       )}

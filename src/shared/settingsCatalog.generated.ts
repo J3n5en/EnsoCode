@@ -184,6 +184,20 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'When a plan is awaiting approval, minimize the approval bar and show the complete plan in the chat timeline; approval actions stay available and other approvals are unchanged',
   },
   {
+    id: 'appearance.pureMode',
+    category: 'conversation',
+    title: 'Pure mode',
+    description:
+      'Pure mode trims older turns to the question, final answer, deliverables and pending actions; the most recent turns stay complete',
+  },
+  {
+    id: 'appearance.pureModeKeepTurns',
+    category: 'conversation',
+    title: 'Keep recent turns complete',
+    description:
+      'Only turns older than this limit are trimmed; the latest turn and running work stay complete',
+  },
+  {
     id: 'appearance.quoteSelectionButton',
     category: 'conversation',
     title: 'Quote button on text selection',

@@ -175,6 +175,8 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   autoCollapseTurns: { mode: 'portable' },
   autoCollapseOldTurns: { mode: 'portable' },
   autoCollapseOldTurnsHours: { mode: 'portable' },
+  pureModeEnabled: { mode: 'portable' },
+  pureModeKeepTurns: { mode: 'portable' },
   planApprovalFullText: { mode: 'portable' },
   quoteSelectionButton: { mode: 'portable' },
   reminderBarVisible: { mode: 'portable' },

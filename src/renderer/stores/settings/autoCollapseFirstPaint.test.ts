@@ -59,4 +59,18 @@ describe('localStorage 写不进去时的「自动折叠轮次」', () => {
     store.setAutoCollapseOldTurnsHours(2);
     expect(settings.useSettingsStore.getState().autoCollapseOldTurnsHours).toBe(24);
   });
+
+  it('纯净模式默认关闭，开关和保留轮次数照常生效，非法保留轮次回落 5', () => {
+    const store = settings.useSettingsStore.getState();
+    expect(store.pureModeEnabled).toBe(false);
+    expect(store.pureModeKeepTurns).toBe(5);
+
+    store.setPureModeEnabled(true);
+    store.setPureModeKeepTurns(10);
+    expect(settings.useSettingsStore.getState().pureModeEnabled).toBe(true);
+    expect(settings.useSettingsStore.getState().pureModeKeepTurns).toBe(10);
+
+    store.setPureModeKeepTurns(999);
+    expect(settings.useSettingsStore.getState().pureModeKeepTurns).toBe(5);
+  });
 });

@@ -2188,6 +2188,99 @@ function isTurnSwallowable(item: TimelineItem): boolean {
   }
 }
 
+/** 纯净模式可保留的交付物/待交互/失败工具行；与自动折叠的 isTurnSwallowable 分开判断 */
+function isPureKeptTool(
+  item: Extract<TimelineItem, { kind: 'tool' }>,
+  pendingPlanKey: string | null
+): boolean {
+  return Boolean(
+    item.artifactCard ||
+      item.plan ||
+      item.ask ||
+      item.name === 'ask_user' ||
+      item.name === 'submit_plan' ||
+      item.name.startsWith('goal_') ||
+      item.generatedImages?.length ||
+      item.pluginArtifacts?.length ||
+      item.dcgWarning ||
+      item.state === 'running' ||
+      item.state === 'reviewing' ||
+      item.state === 'error' ||
+      item.nestedPending ||
+      (pendingPlanKey !== null && item.key === pendingPlanKey)
+  );
+}
+
+/** 本轮最后一条非流式、非静默标记的正文作为最终结论 */
+function pureFinalTextKey(rows: readonly TimelineItem[]): string | null {
+  let key: string | null = null;
+  for (const row of rows) {
+    if (row.kind === 'text' && !row.streaming && isSubstantialReply(row)) key = row.key;
+  }
+  return key;
+}
+
+/** 纯净模式保留谓词：会话状态行、用户行、本轮最后结论、交付物与待交互行 */
+function isPureKeptRow(
+  item: TimelineItem,
+  pendingPlanKey: string | null,
+  finalTextKey: string | null
+): boolean {
+  if (!isTurnSwallowable(item)) return true;
+  if (item.kind === 'user') return true;
+  if (item.kind === 'text') return item.key === finalTextKey;
+  if (item.kind === 'tool') return isPureKeptTool(item, pendingPlanKey);
+  return false;
+}
+
+/**
+ * 纯净裁剪：只作用于阈值之外的完整历史轮次。
+ * 已由现有轮次折叠收起的轮次原样保留；最近 N 轮原样保留；开关关闭时不调用。
+ */
+function trimPureTurns(
+  items: TimelineItem[],
+  keepTurns: number,
+  pendingPlanKey: string | null
+): { items: TimelineItem[]; keptKeys: ReadonlySet<string> } | null {
+  let turnCount = 0;
+  for (const item of items) {
+    if (item.kind === 'user' && !item.deliveryState) turnCount += 1;
+  }
+  const keep = Math.max(1, Math.floor(keepTurns));
+  if (turnCount <= keep) return null;
+  const trimBefore = turnCount - keep;
+  const out: TimelineItem[] = [];
+  const keptKeys = new Set<string>();
+  let turnOrdinal = -1;
+  let index = 0;
+  while (index < items.length) {
+    const item = items[index];
+    if (item.kind !== 'user' || item.deliveryState) {
+      out.push(item);
+      index += 1;
+      continue;
+    }
+    turnOrdinal += 1;
+    let end = index + 1;
+    while (end < items.length && !isTurnBoundary(items[end])) end += 1;
+    if (turnOrdinal >= trimBefore || item.collapsed === true) {
+      out.push(...items.slice(index, end));
+      index = end;
+      continue;
+    }
+    const turnRows = items.slice(index + 1, end);
+    const finalTextKey = pureFinalTextKey(turnRows);
+    out.push(item);
+    for (const row of turnRows) {
+      if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) continue;
+      if (row.kind === 'tool') keptKeys.add(row.key);
+      out.push(row);
+    }
+    index = end;
+  }
+  return { items: out, keptKeys };
+}
+
 const SEARCH_TOOLS = new Set(['grep', 'find', 'glob', 'ls']);
 
 function classifyTool(
@@ -2427,6 +2520,8 @@ export interface TimelinePrep {
   autoCollapseCompletedTurns?: boolean;
   /** 早于这个时间戳（毫秒）的轮次默认折叠；页签打开/切会话时算一次快照，不做实时计时 */
   oldTurnCutoff?: number;
+  /** 纯净模式：最近 N 轮保持完整，更早的轮次只留问题、结论、交付物与待交互行；缺省不裁剪 */
+  pureModeKeepTurns?: number;
   /** 待审批计划对应行 key：含该行的轮次不自动折叠，避免审批框最小化后正文被吞；手动覆盖仍优先 */
   pendingPlanKey?: string | null;
   collapseCompletedActivity?: boolean;
@@ -2498,11 +2593,16 @@ function usesImmediateActivitySummary(prep: TimelinePrep): boolean {
 }
 
 /** 工具之间的进度说明跟随下一步折叠，流式正文、最后一条答复与纯文字对话始终可见。 */
-function isSummaryRow(rows: TimelineItem[], index: number): boolean {
+function isSummaryRow(
+  rows: TimelineItem[],
+  index: number,
+  isPureKept?: (row: TimelineItem) => boolean
+): boolean {
   const item = rows[index];
+  if (isPureKept?.(item)) return false;
   if (item.kind !== 'text') return isWorkStep(item);
   const next = rows[index + 1];
-  return !item.streaming && !item.turnEnd && !!next && isWorkStep(next);
+  return !item.streaming && !item.turnEnd && !!next && !isPureKept?.(next) && isWorkStep(next);
 }
 
 /** 整条消息都是 worker 拼的到点注入（没有别的正文，也没和别的通知合批）才算提醒轮次 */
@@ -2622,7 +2722,12 @@ function prepareTimeline(
   running: boolean,
   expandedKeys: ReadonlySet<string>,
   prep: TimelinePrep
-): { sourceItems: TimelineItem[]; lastUserIndex: number; liveFrom: number } {
+): {
+  sourceItems: TimelineItem[];
+  lastUserIndex: number;
+  liveFrom: number;
+  pureKeptKeys: ReadonlySet<string> | null;
+} {
   // 先于轮次折叠配对：折叠会吞掉 turn_discard 而留下投递行
   const items = pairTurnDiscards(rawItems, expandedKeys);
   const autoCollapse = prep.autoCollapseCompletedTurns === true;
@@ -2683,6 +2788,14 @@ function prepareTimeline(
     }
     sourceItems = nextItems;
   }
+  let pureKeptKeys: ReadonlySet<string> | null = null;
+  if (prep.pureModeKeepTurns !== undefined && prep.pureModeKeepTurns > 0) {
+    const trimmed = trimPureTurns(sourceItems, prep.pureModeKeepTurns, pendingPlanKey);
+    if (trimmed) {
+      sourceItems = trimmed.items;
+      pureKeptKeys = trimmed.keptKeys;
+    }
+  }
   sourceItems = pairExploreFolds(sourceItems, expandedKeys, prep.compact === true);
   const lastUserIndex = sourceItems.findLastIndex(
     (item) => item.kind === 'user' && !item.deliveryState
@@ -2692,7 +2805,7 @@ function prepareTimeline(
     lastUserIndex,
     sourceItems.findLastIndex((item) => item.kind === 'text')
   );
-  return { sourceItems, lastUserIndex, liveFrom };
+  return { sourceItems, lastUserIndex, liveFrom, pureKeptKeys };
 }
 
 /**
@@ -2803,8 +2916,10 @@ function foldPrepared(
   liveFrom: number,
   heldOpenTools: ReadonlySet<string> | null,
   readableCards: boolean,
-  immediate: boolean
+  immediate: boolean,
+  pureKeptKeys: ReadonlySet<string> | null = null
 ): TimelineItem[] {
+  const pureKept = pureKeptKeys ? (row: TimelineItem): boolean => pureKeptKeys.has(row.key) : null;
   const heldOpen = (row: TimelineItem): boolean =>
     row.kind === 'tool' && heldOpenTools?.has(row.key) === true;
   const cardTool = (row: TimelineItem): boolean =>
@@ -2836,6 +2951,7 @@ function foldPrepared(
     return end - index >= 2 ? end : index;
   };
   const inSegment = (s: TimelineItem, index: number): boolean =>
+    !pureKept?.(s) &&
     !cardTool(s) &&
     !heldOpen(s) &&
     !showsImageInline(s) &&
@@ -2854,14 +2970,15 @@ function foldPrepared(
   while (i < sourceItems.length) {
     const item = sourceItems[i];
     if (summarizeAt(i)) {
-      if (!isSummaryRow(sourceItems, i)) {
+      if (!isSummaryRow(sourceItems, i, pureKept ?? undefined)) {
         result.push(...withExploreChildren(item));
         i += 1;
         continue;
       }
       // 同一个组从第一步保持到回答完成。点击组内工具只展开详情，不改变组边界。
       let end = i + 1;
-      while (end < sourceItems.length && isSummaryRow(sourceItems, end)) end += 1;
+      while (end < sourceItems.length && isSummaryRow(sourceItems, end, pureKept ?? undefined))
+        end += 1;
       const segment = mergeAdjacentThinking(sourceItems.slice(i, end));
       result.push(...activitySegment(segment, expandedKeys, running && end - 1 > liveFrom, true));
       i = end;
@@ -2902,6 +3019,7 @@ function foldPrepared(
     // edit / write / 图片 / todo 是产物，钉在组外。compact 下 running 的只读行仍进组，避免完成后抽动。
     const pinned = (s: TimelineItem): boolean => {
       if (s.kind !== 'tool') return false;
+      if (pureKept?.(s)) return true;
       if (
         s.edits !== null ||
         s.writeContent ||
@@ -3177,7 +3295,7 @@ export function foldTimeline(
     expandedKeys,
     options.foldToolOnlyTurns === true
   );
-  const { sourceItems, lastUserIndex, liveFrom } = prepareTimeline(
+  const { sourceItems, lastUserIndex, liveFrom, pureKeptKeys } = prepareTimeline(
     surfaced,
     running,
     expandedKeys,
@@ -3220,6 +3338,7 @@ export function foldTimeline(
     liveFrom,
     options.heldOpenTools ?? null,
     readableCards,
-    usesImmediateActivitySummary(options)
+    usesImmediateActivitySummary(options),
+    pureKeptKeys
   );
 }

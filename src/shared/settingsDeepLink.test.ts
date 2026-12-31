@@ -141,6 +141,8 @@ describe('拆分后的旧深链', () => {
     ['appearance.autoCollapseTurns', 'conversation'],
     ['appearance.autoCollapseOldTurns', 'conversation'],
     ['appearance.autoCollapseOldTurnsHours', 'conversation'],
+    ['appearance.pureMode', 'conversation'],
+    ['appearance.pureModeKeepTurns', 'conversation'],
     ['appearance.planApprovalFullText', 'conversation'],
     ['appearance.quoteSelectionButton', 'conversation'],
     ['appearance.collapseCompletedActivity', 'conversation'],

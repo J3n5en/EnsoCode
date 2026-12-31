@@ -66,6 +66,7 @@ import { applyProjectGroupPatch } from '@shared/projectGroups';
 import { projectNameFromPath } from '@shared/projectName';
 import { applyIncomingProviders } from '@shared/providerIdentity';
 import { normalizeProxyMode, type ProxyMode } from '@shared/proxy';
+import { DEFAULT_PURE_MODE_KEEP_TURNS, normalizePureModeKeepTurns } from '@shared/pureMode';
 import { parseRecentModels, pushRecentModel, removeRecentModel } from '@shared/recentModels';
 import { parseSmartCompactMode } from '@shared/smartCompactMode';
 import { DEFAULT_SSH_TIMEOUT_SECONDS, normalizeSshTimeoutSeconds } from '@shared/sshTimeout';
@@ -132,6 +133,7 @@ import {
 import {
   writeAutoCollapseFirstPaint,
   writeAutoCollapseOldTurnsFirstPaint,
+  writePureModeFirstPaint,
 } from '@/stores/turnCollapse';
 import {
   DEFAULT_ACTIVE_RETENTION_MINUTES,
@@ -343,6 +345,8 @@ const initialState = {
   autoCollapseTurns: false,
   autoCollapseOldTurns: false,
   autoCollapseOldTurnsHours: DEFAULT_AUTO_COLLAPSE_OLD_TURNS_HOURS,
+  pureModeEnabled: false,
+  pureModeKeepTurns: DEFAULT_PURE_MODE_KEEP_TURNS,
   planApprovalFullText: false,
   quoteSelectionButton: true,
   reminderBarVisible: true,
@@ -686,6 +690,17 @@ export const useSettingsStore = create<SettingsState>()(
         const enabled = useSettingsStore.getState().autoCollapseOldTurns;
         writeAutoCollapseOldTurnsFirstPaint(enabled, next);
         set({ autoCollapseOldTurnsHours: next });
+      },
+      setPureModeEnabled: (pureModeEnabled) => {
+        const keepTurns = normalizePureModeKeepTurns(useSettingsStore.getState().pureModeKeepTurns);
+        writePureModeFirstPaint(pureModeEnabled, keepTurns);
+        set({ pureModeEnabled });
+      },
+      setPureModeKeepTurns: (keepTurns) => {
+        const next = normalizePureModeKeepTurns(keepTurns);
+        const enabled = useSettingsStore.getState().pureModeEnabled;
+        writePureModeFirstPaint(enabled, next);
+        set({ pureModeKeepTurns: next });
       },
       setPlanApprovalFullText: (planApprovalFullText) =>
         set({ planApprovalFullText: planApprovalFullText === true }),
@@ -1491,6 +1506,7 @@ export const useSettingsStore = create<SettingsState>()(
         if (!error) {
           writeAutoCollapseOldTurnsFirstPaint(s.autoCollapseOldTurns, s.autoCollapseOldTurnsHours);
         }
+        if (!error) writePureModeFirstPaint(s.pureModeEnabled, s.pureModeKeepTurns);
         const fileOpenRules = normalizeFileOpenRules(s.fileOpenRules);
         if (JSON.stringify(fileOpenRules) !== JSON.stringify(s.fileOpenRules)) {
           useSettingsStore.setState({ fileOpenRules });

@@ -1,4 +1,5 @@
 import { normalizeAutoCollapseOldTurnsHours } from '@shared/autoCollapseOldTurns';
+import { normalizePureModeKeepTurns, type PureModeKeepTurns } from '@shared/pureMode';
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 
@@ -31,6 +32,7 @@ export const TURN_COLLAPSE_CONVERSATION_LIMIT = 100;
 const STORE_NAME = 'enso-turn-collapse';
 const AUTO_COLLAPSE_FIRST_PAINT_KEY = 'enso-auto-collapse-turns';
 const AUTO_COLLAPSE_OLD_TURNS_FIRST_PAINT_KEY = 'enso-auto-collapse-old-turns';
+const PURE_MODE_FIRST_PAINT_KEY = 'enso-pure-mode';
 
 export const EMPTY_TURN_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 
@@ -38,6 +40,8 @@ interface TurnCollapseState {
   byConversation: Record<string, TurnCollapseMap>;
   /** 带图工具行/卡片显式覆盖的收起态：会话 → 工具调用 id → 是否收起 */
   toolRowsByConversation: Record<string, Record<string, boolean>>;
+  /** 会话级纯净模式覆盖：会话 → 是否开启；缺省跟随全局开关 */
+  pureModeByConversation: Record<string, boolean>;
   /** 最近改过折叠记录的会话 id，最近的在末尾。老数据里没有的会话视为最久未用。 */
   recent: string[];
   setTurnCollapsed: (conversationId: string, turnId: string, collapsed: boolean) => void;
@@ -52,6 +56,7 @@ interface TurnCollapseState {
     rowIds: readonly string[],
     collapsed: boolean | null
   ) => void;
+  setPureMode: (conversationId: string, enabled: boolean) => void;
   /** 把该会话里所有长消息的显式展开覆盖清掉，回到默认收起 */
   clearMessageCollapses: (conversationId: string) => void;
   forgetConversation: (conversationId: string) => void;
@@ -68,11 +73,15 @@ function capOldest<T extends Record<string, unknown>>(map: T): T {
 
 function liveConversationIds(
   byConversation: Record<string, unknown>,
-  toolRowsByConversation: Record<string, unknown>
+  toolRowsByConversation: Record<string, unknown>,
+  pureModeByConversation: Record<string, unknown>
 ): string[] {
   const ids = Object.keys(byConversation);
   for (const id of Object.keys(toolRowsByConversation)) {
     if (!(id in byConversation)) ids.push(id);
+  }
+  for (const id of Object.keys(pureModeByConversation)) {
+    if (!ids.includes(id)) ids.push(id);
   }
   return ids;
 }
@@ -84,10 +93,18 @@ function liveConversationIds(
 function boundConversations(
   byConversation: Record<string, TurnCollapseMap>,
   toolRowsByConversation: Record<string, Record<string, boolean>>,
+  pureModeByConversation: Record<string, boolean>,
   recent: string[] | undefined,
   touched: string
-): Pick<TurnCollapseState, 'byConversation' | 'toolRowsByConversation' | 'recent'> {
-  const liveList = liveConversationIds(byConversation, toolRowsByConversation);
+): Pick<
+  TurnCollapseState,
+  'byConversation' | 'toolRowsByConversation' | 'pureModeByConversation' | 'recent'
+> {
+  const liveList = liveConversationIds(
+    byConversation,
+    toolRowsByConversation,
+    pureModeByConversation
+  );
   const live = new Set(liveList);
   const seen = new Set<string>();
   const nextRecent: string[] = [];
@@ -101,18 +118,22 @@ function boundConversations(
   const ranked = new Set(nextRecent);
   const oldestFirst = [...liveList.filter((id) => !ranked.has(id)), ...nextRecent];
   const overflow = oldestFirst.length - TURN_COLLAPSE_CONVERSATION_LIMIT;
-  if (overflow <= 0) return { byConversation, toolRowsByConversation, recent: nextRecent };
+  if (overflow <= 0)
+    return { byConversation, toolRowsByConversation, pureModeByConversation, recent: nextRecent };
 
   const drop = new Set(oldestFirst.slice(0, overflow));
   const keptBy = { ...byConversation };
   const keptRows = { ...toolRowsByConversation };
+  const keptPureMode = { ...pureModeByConversation };
   for (const id of drop) {
     delete keptBy[id];
     delete keptRows[id];
+    delete keptPureMode[id];
   }
   return {
     byConversation: keptBy,
     toolRowsByConversation: keptRows,
+    pureModeByConversation: keptPureMode,
     recent: nextRecent.filter((id) => !drop.has(id)),
   };
 }
@@ -140,6 +161,7 @@ function applyToolRowOverrides(
   return boundConversations(
     state.byConversation,
     toolRowsByConversation,
+    state.pureModeByConversation,
     state.recent,
     conversationId
   );
@@ -204,6 +226,7 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
     (set) => ({
       byConversation: {},
       toolRowsByConversation: {},
+      pureModeByConversation: {},
       recent: [],
 
       setTurnCollapsed: (conversationId, turnId, collapsed) =>
@@ -214,6 +237,7 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
           return boundConversations(
             { ...state.byConversation, [conversationId]: next },
             state.toolRowsByConversation,
+            state.pureModeByConversation,
             state.recent,
             conversationId
           );
@@ -240,6 +264,7 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
           return boundConversations(
             { ...state.byConversation, [conversationId]: capOldest(next) },
             state.toolRowsByConversation,
+            state.pureModeByConversation,
             state.recent,
             conversationId
           );
@@ -257,6 +282,18 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
           return applyToolRowOverrides(state, conversationId, changes);
         });
       },
+
+      setPureMode: (conversationId, enabled) =>
+        set((state) => {
+          if (state.pureModeByConversation[conversationId] === enabled) return state;
+          return boundConversations(
+            state.byConversation,
+            state.toolRowsByConversation,
+            { ...state.pureModeByConversation, [conversationId]: enabled },
+            state.recent,
+            conversationId
+          );
+        }),
 
       clearMessageCollapses: (conversationId) => {
         set((state) => {
@@ -277,6 +314,7 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
         if (
           !(conversationId in current.byConversation) &&
           !(conversationId in current.toolRowsByConversation) &&
+          !(conversationId in current.pureModeByConversation) &&
           !current.recent.includes(conversationId)
         )
           return;
@@ -284,9 +322,12 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
           const { [conversationId]: _forgotten, ...byConversation } = state.byConversation;
           const { [conversationId]: _rows, ...toolRowsByConversation } =
             state.toolRowsByConversation;
+          const { [conversationId]: _pureMode, ...pureModeByConversation } =
+            state.pureModeByConversation;
           return {
             byConversation,
             toolRowsByConversation,
+            pureModeByConversation,
             recent: state.recent.filter((id) => id !== conversationId),
           };
         });
@@ -298,6 +339,7 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
       partialize: (state) => ({
         byConversation: state.byConversation,
         toolRowsByConversation: state.toolRowsByConversation,
+        pureModeByConversation: state.pureModeByConversation,
         recent: state.recent,
       }),
     }
@@ -358,5 +400,33 @@ export function writeAutoCollapseOldTurnsFirstPaint(enabled: boolean, hours: num
   quietStorage.setItem(
     AUTO_COLLAPSE_OLD_TURNS_FIRST_PAINT_KEY,
     JSON.stringify({ enabled, hours: normalizeAutoCollapseOldTurnsHours(hours) })
+  );
+}
+
+export interface PureModeFirstPaint {
+  enabled: boolean;
+  keepTurns: PureModeKeepTurns;
+}
+
+/** 「纯净模式」开关与保留轮次数量的首帧快照，避免 settings 异步水合前先展开再裁剪闪一下 */
+export function readPureModeFirstPaint(): PureModeFirstPaint | null {
+  const raw = safeLocalStorage().getItem(PURE_MODE_FIRST_PAINT_KEY);
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const { enabled, keepTurns } = parsed as { enabled?: unknown; keepTurns?: unknown };
+    return typeof enabled === 'boolean'
+      ? { enabled, keepTurns: normalizePureModeKeepTurns(keepTurns) }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePureModeFirstPaint(enabled: boolean, keepTurns: number): void {
+  quietStorage.setItem(
+    PURE_MODE_FIRST_PAINT_KEY,
+    JSON.stringify({ enabled, keepTurns: normalizePureModeKeepTurns(keepTurns) })
   );
 }

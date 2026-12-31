@@ -62,6 +62,17 @@ const SETTLE_FRAMES = 12;
 /** 贴底判定（px）：离底这么多以内仍算贴底 */
 const PIN_THRESHOLD = 40;
 
+/** 程序改 scrollTop 后同步通知滚动容器；测试渲染器（linkedom）事件不兼容时静默跳过 */
+export function notifyScrollerScroll(scroller: HTMLElement): void {
+  try {
+    const win = scroller.ownerDocument?.defaultView;
+    const EventCtor = win?.Event ?? Event;
+    scroller.dispatchEvent(new EventCtor('scroll'));
+  } catch {
+    // 只影响虚拟列表刷新可见范围的时机，不影响纯函数定位逻辑
+  }
+}
+
 /** 最近的滚动容器；Virtuoso 的滚动容器优先 */
 export function findScrollContainer(element: HTMLElement): HTMLElement | null {
   let current = element.parentElement;
@@ -144,7 +155,11 @@ export function settleThinkingCollapseAnchor(
       clientHeight: scroller.clientHeight,
     });
     const moved = Math.abs(target - scroller.scrollTop) >= 1;
-    if (moved) scroller.scrollTop = target;
+    if (moved) {
+      scroller.scrollTop = target;
+      // 同步通知虚拟列表刷新可见范围，避免程序改 scrollTop 后要等下一帧 scroll 事件才重算 range
+      notifyScrollerScroll(scroller);
+    }
     return true;
   };
   const pump = () => {

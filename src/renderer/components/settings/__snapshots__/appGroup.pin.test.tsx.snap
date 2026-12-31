@@ -683,6 +683,19 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
     "row": "appearance.planApprovalFullText",
   },
   {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "pureModeEnabled": true,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.pureMode",
+  },
+  {
     "current": "true",
     "effects": [
       {
@@ -2198,6 +2211,19 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
     "row": "appearance.planApprovalFullText",
   },
   {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "pureModeEnabled": true,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.pureMode",
+  },
+  {
     "current": "true",
     "effects": [
       {
@@ -2665,6 +2691,7 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "appearance.personalization",
   "appearance.pinUnfinishedTodos",
   "appearance.planApprovalFullText",
+  "appearance.pureMode",
   "appearance.quoteSelectionButton",
   "appearance.root",
   "appearance.theme",
