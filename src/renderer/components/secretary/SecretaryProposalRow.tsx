@@ -3,7 +3,7 @@ import type { CleanupItem, ProposalStatus, SecretaryProposal } from '@shared/typ
 import { ChevronRight } from 'lucide-react';
 import * as React from 'react';
 import { lazy, Suspense, useEffect } from 'react';
-import { EnsoCard, type EnsoStatusTone } from '@/components/ui/enso-card';
+import { EnsoCard, EnsoDisclosure, type EnsoStatusTone } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { modelLabel } from '@/lib/modelLabel';
 import { cn } from '@/lib/utils';
@@ -215,14 +215,14 @@ export function SecretaryProposalRow({
           >
             {promptOpen ? t('Collapse') : t('Show the content')}
           </button>
-          {promptOpen && (
+          <EnsoDisclosure open={promptOpen}>
             <pre
               data-enso="secretary-proposal-prompt"
               className="mt-1 max-h-48 overflow-auto rounded border border-border/60 bg-background/40 px-2 py-1.5 whitespace-pre-wrap text-[11.5px] text-muted-foreground"
             >
               {fullPrompt}
             </pre>
-          )}
+          </EnsoDisclosure>
         </div>
       )}
       <div className="mt-1.5 flex items-center gap-1.5">

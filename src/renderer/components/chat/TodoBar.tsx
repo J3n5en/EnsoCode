@@ -1,7 +1,7 @@
 import type { TodoItem } from '@shared/types/agent';
 import { Check, ChevronDown, ChevronRight, Circle, CircleDot, ListTodo, X } from 'lucide-react';
 import { type CSSProperties, useMemo, useState } from 'react';
-import { EnsoCard, EnsoStatusPill } from '@/components/ui/enso-card';
+import { EnsoCard, EnsoDisclosure, EnsoStatusPill } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { latestUnfinishedTodos } from '@/lib/pinnedTodos';
 import { cn } from '@/lib/utils';
@@ -204,12 +204,12 @@ export function TodoBar({ conversationId }: { conversationId: string }) {
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
-      {expanded && (
+      <EnsoDisclosure open={expanded}>
         <div className="mt-1.5 max-h-48 overflow-y-auto pb-0.5">
           <TodoProgress done={done} total={list.todos.length} className="mb-2" />
           <TodoList todos={list.todos} />
         </div>
-      )}
+      </EnsoDisclosure>
     </EnsoCard>
   );
 }

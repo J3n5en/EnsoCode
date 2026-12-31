@@ -2,7 +2,7 @@ import type { TaskWrapUpItem } from '@shared/turnNotes';
 import type { BackgroundTaskInfo } from '@shared/types/agent';
 import { ArrowUpRight, Hourglass } from 'lucide-react';
 import { useState } from 'react';
-import { EnsoCard, EnsoStatusPill } from '@/components/ui/enso-card';
+import { EnsoCard, EnsoDisclosure, EnsoStatusPill } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { NOTICE_ICON } from './injectedVisual';
@@ -52,7 +52,7 @@ export function TaskWrapUpCard({
           className="px-1.5 py-px text-[10.5px]"
         />
       </button>
-      {open && (
+      <EnsoDisclosure open={open}>
         <ul className="mt-2 space-y-1.5 border-t border-border/50 pt-2">
           {items.map((item) => {
             const task = live.find((candidate) => candidate.taskId === item.taskId);
@@ -66,7 +66,7 @@ export function TaskWrapUpCard({
             );
           })}
         </ul>
-      )}
+      </EnsoDisclosure>
     </EnsoCard>
   );
 }

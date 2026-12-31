@@ -1,6 +1,11 @@
 import { ChevronRight } from 'lucide-react';
 import { type CSSProperties, useCallback, useEffect, useState } from 'react';
-import { EnsoCard, EnsoStatusPill, type EnsoStatusTone } from '@/components/ui/enso-card';
+import {
+  EnsoCard,
+  EnsoDisclosure,
+  EnsoStatusPill,
+  type EnsoStatusTone,
+} from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import {
   aggregateState,
@@ -212,8 +217,9 @@ export function ToolCallCards({
           <ImageViewPlaceholder {...imageViewCardPlaceholderInfo(single)} onExpand={toggleOpen} />
         </div>
       ) : null}
-      {open && present.grouped
-        ? present.cards.map((card, index) => (
+      <EnsoDisclosure open={open}>
+        {present.grouped ? (
+          present.cards.map((card, index) => (
             <NestedCard
               // biome-ignore lint/suspicious/noArrayIndexKey: 卡片顺序随这一次调用快照整体替换
               key={`${card.title}-${index}`}
@@ -225,15 +231,15 @@ export function ToolCallCards({
               rowId={`${rowId}#${index}`}
             />
           ))
-        : null}
-      {open && single ? (
-        <CardDetails
-          card={single}
-          known={knownSessions}
-          onOpen={openSessionFromSecretary}
-          framed={framed}
-        />
-      ) : null}
+        ) : single ? (
+          <CardDetails
+            card={single}
+            known={knownSessions}
+            onOpen={openSessionFromSecretary}
+            framed={framed}
+          />
+        ) : null}
+      </EnsoDisclosure>
     </div>
   );
 }
@@ -296,9 +302,10 @@ function NestedCard({
           />
         </button>
       </ImageViewBulkMenu>
-      {open ? (
+      <EnsoDisclosure open={open}>
         <CardDetails card={card} known={known} onOpen={onOpen} framed={framed} nested />
-      ) : isViewedImage(card) ? (
+      </EnsoDisclosure>
+      {!open && isViewedImage(card) ? (
         <div className="mt-1 mb-1.5">
           <ImageViewPlaceholder {...imageViewCardPlaceholderInfo(card)} onExpand={toggleOpen} />
         </div>
@@ -333,20 +340,22 @@ function CardDetails({
       {t('View raw data')}
     </button>
   );
-  const rawBody = raw ? (
-    <div className={cn('mt-1 space-y-1', framed && 'max-h-60 overflow-auto')}>
-      {card.rawArgs && (
-        <pre className="overflow-auto font-mono text-[10px] leading-relaxed text-muted-foreground whitespace-pre-wrap">
-          {card.rawArgs}
-        </pre>
-      )}
-      {card.rawOutput && (
-        <pre className="overflow-auto font-mono text-[10px] leading-relaxed text-muted-foreground whitespace-pre-wrap">
-          {card.rawOutput}
-        </pre>
-      )}
-    </div>
-  ) : null;
+  const rawBody = (
+    <EnsoDisclosure open={raw}>
+      <div className={cn('mt-1 space-y-1', framed && 'max-h-60 overflow-auto')}>
+        {card.rawArgs && (
+          <pre className="overflow-auto font-mono text-[10px] leading-relaxed text-muted-foreground whitespace-pre-wrap">
+            {card.rawArgs}
+          </pre>
+        )}
+        {card.rawOutput && (
+          <pre className="overflow-auto font-mono text-[10px] leading-relaxed text-muted-foreground whitespace-pre-wrap">
+            {card.rawOutput}
+          </pre>
+        )}
+      </div>
+    </EnsoDisclosure>
+  );
   const renderBlock = (block: ToolCardBlock, index: number) => (
     <Block key={`${block.kind}-${index}`} block={block} known={known} onOpen={onOpen} />
   );
