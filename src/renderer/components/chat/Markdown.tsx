@@ -134,7 +134,7 @@ function remarkGithubAlerts() {
  * 显示成普通代码，点击复制原文。
  */
 const FILE_PATH_RE =
-  /^(?:[\w.@-]+\/)+[\w.@-]+\.\w{1,8}(?::\d+(?:-\d+)?)?$|^[\w.-]+\.\w{1,8}:\d+(?:-\d+)?$/;
+  /^(?:[\w.@-]+\/)+[\w.@-]+\.\w{1,8}(?::\d+(?::\d+)?(?:-\d+)?)?$|^[\w.-]+\.\w{1,8}:\d+(?::\d+)?(?:-\d+)?$/;
 const DIR_PATH_RE = /^(?!(?:\.+\/)+$)(?:[\w.@-]+\/)+$/;
 const CODE_CLASS =
   'rounded-[5px] border border-border/70 bg-muted/70 px-1 py-px font-mono text-(length:--chat-inline-code-size) [font-weight:var(--chat-inline-code-weight)]';

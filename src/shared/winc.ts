@@ -22,7 +22,7 @@ export function parseWincExecutablePath(value: unknown): string | null {
     if (trimmed.split(/[/\\]/).some((part) => part === '..' || part === '.')) return null;
     return trimmed;
   }
-  return /^[A-Za-z0-9._-]+$/.test(trimmed) ? trimmed : null;
+  return /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(trimmed) ? trimmed : null;
 }
 
 export function normalizeWincExecutablePath(value: unknown): string {

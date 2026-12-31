@@ -368,7 +368,15 @@ export function createOpenInApps({
         (entry) => entry.definition.id === appId
       );
       if (!target) {
-        return { ok: false, error: appId === 'winc' ? 'winc-not-found' : 'unavailable' };
+        if (appId === 'winc') {
+          const resolved = resolveWincExecutable({
+            platform,
+            env,
+            configured: wincExecutablePath(),
+          });
+          return { ok: false, error: resolved.error ?? 'winc-not-found' };
+        }
+        return { ok: false, error: 'unavailable' };
       }
       try {
         await launch(platform, target, dir, cwd, position);

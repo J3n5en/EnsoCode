@@ -595,7 +595,9 @@ function scheduleWrite(
         normalized = { ...normalized, contextMenuOpen: config };
       }
       if ('wincExecutablePath' in state) {
-        if (parseWincExecutablePath(state.wincExecutablePath) === null) return false;
+        const wincPath = parseWincExecutablePath(state.wincExecutablePath);
+        if (wincPath === null) return false;
+        normalized = { ...normalized, wincExecutablePath: wincPath };
       }
       data = { ...data, 'enso-settings': { ...store, state: normalized } };
     }
@@ -622,6 +624,7 @@ function scheduleWrite(
     cachedSettings = data;
     settingsRev++;
     syncCurrentSettings(data[SETTINGS_KEY]);
+    syncWincExecutablePath(data[SETTINGS_KEY]);
     isDirty = true;
     providerModelRefresh?.sync();
     notifyMemoryEmbeddingSettings(data);
@@ -983,7 +986,6 @@ export function patchSettingsState(
   }
   // 路径改了立刻生效：git 调用点每次都用当前的解析结果，用户不用重启 App
   if (targetField === 'gitExecutablePath') setGitExecutablePath(targetValue);
-  if (targetField === 'wincExecutablePath') setWincExecutablePath(targetValue);
   return { ok: true, previous, value: targetValue };
 }
 
@@ -1662,7 +1664,6 @@ export function registerSettingsHandlers(): void {
       }
       if (name === SETTINGS_KEY) {
         syncGitExecutablePath(kept ?? merged);
-        syncWincExecutablePath(kept ?? merged);
       }
       // 补回了后台模型或触发了并发三路合并时 sender 也要重读，否则它的旧快照下次又会写回
       const written = scheduleWrite(
@@ -1697,7 +1698,6 @@ export function registerSettingsHandlers(): void {
       }
     }
     syncGitExecutablePath(nextRecord[SETTINGS_KEY]);
-    syncWincExecutablePath(nextRecord[SETTINGS_KEY]);
     const kept = withRefreshedProviderModels(readSettings(), nextRecord[SETTINGS_KEY]);
     return kept
       ? scheduleWrite({ ...nextRecord, [SETTINGS_KEY]: kept }, event.sender, 'all-renderers')

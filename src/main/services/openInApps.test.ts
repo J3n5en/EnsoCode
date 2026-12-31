@@ -266,4 +266,32 @@ describe('createOpenInApps', () => {
     });
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
+
+  it('配置的 Winc 路径存在但不可执行时返回 winc-not-executable，改路径立即刷新缓存', async () => {
+    const nonExec = path.join(binDir, 'winc-noexec');
+    writeFileSync(nonExec, '');
+    chmodSync(nonExec, 0o644);
+    const valid = path.join(binDir, 'winc-exec');
+    writeFileSync(valid, '');
+    chmodSync(valid, 0o755);
+    let configured = nonExec;
+    mockSpawn();
+    const openInApps = createOpenInApps({
+      platform: 'linux',
+      env: { PATH: '/missing' },
+      wincExecutablePath: () => configured,
+    });
+    await expect(openInApps.list()).resolves.toEqual([]);
+    await expect(openInApps.open('winc', '/repo')).resolves.toEqual({
+      ok: false,
+      error: 'winc-not-executable',
+    });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+
+    configured = valid;
+    await expect(openInApps.list()).resolves.toEqual([
+      { id: 'winc', name: 'Winc', kind: 'editor' },
+    ]);
+    await expect(openInApps.open('winc', '/repo')).resolves.toEqual({ ok: true });
+  });
 });

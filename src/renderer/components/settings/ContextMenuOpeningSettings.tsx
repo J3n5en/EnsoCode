@@ -198,7 +198,7 @@ export function ContextMenuOpeningSettings() {
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="space-y-2">
-            <div className="space-y-2 rounded-lg border border-border p-3">
+            <div className="space-y-2 border-border border-b py-3">
               <label className="flex cursor-pointer items-center gap-3">
                 <Checkbox
                   checked={wincEnabled}

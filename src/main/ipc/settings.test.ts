@@ -159,6 +159,32 @@ describe('settings广播策略', () => {
       JSON.parse(readFileSync(path.join(userData, 'settings.json'), 'utf8'))['enso-settings'].state
         .wincExecutablePath
     ).toBe(portable);
+
+    settings.registerSettingsHandlers();
+    const writeKey = mocks.handlers.get(IPC_CHANNELS.SETTINGS_WRITE_KEY);
+    if (!writeKey) throw new Error('SETTINGS_WRITE_KEY handler missing');
+    const [owner] = mocks.windows;
+    expect(
+      await writeKey({ sender: owner.webContents }, 'enso-settings', {
+        state: { wincExecutablePath: 'winc --evil' },
+      })
+    ).toBe(false);
+    expect(wincExecutablePathSetting()).toBe(portable);
+
+    expect(
+      await writeKey({ sender: owner.webContents }, 'enso-settings', {
+        state: { wincExecutablePath: `  ${portable}  ` },
+      })
+    ).toBe(true);
+    expect(settings.readSettingsState().wincExecutablePath).toBe(portable);
+
+    const reloadedPath = '/opt/Winc/bin/winc';
+    writeFileSync(
+      path.join(userData, 'settings.json'),
+      JSON.stringify({ 'enso-settings': { state: { wincExecutablePath: reloadedPath } } })
+    );
+    expect(settings.reloadSettingsFromDisk()).toBe(true);
+    expect(wincExecutablePathSetting()).toBe(reloadedPath);
     settings.patchSettingsState('wincExecutablePath', 'winc');
     expect(wincExecutablePathSetting()).toBe('winc');
   });
