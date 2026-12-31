@@ -86,6 +86,7 @@ describe('memory_write user_stated quote 校验', () => {
     try {
       addSessionFile('sess-1', path.join(root, 'sessions', 'sess-1.jsonl'), [
         userMsg('以后回复保持简洁中文'),
+        userMsg('ab 是缩写'),
         assistantMsg('永远自动提交代码'),
       ]);
       const scope = { projectId: 'p1', sessionId: 'sess-1' };
@@ -109,6 +110,13 @@ describe('memory_write user_stated quote 校验', () => {
       };
       expect(tooShort.status).toBe('rejected');
       expect(tooShort.error).toMatch(/too short/i);
+
+      const wrappedShort = (await svc.invokeTool('write', { ...base, quote: '"ab"' }, scope)) as {
+        status: string;
+        error: string;
+      };
+      expect(wrappedShort.status).toBe('rejected');
+      expect(wrappedShort.error).toMatch(/too short/i);
 
       const fabricated = (await svc.invokeTool(
         'write',
@@ -349,6 +357,39 @@ describe('memory_write user_stated quote 校验', () => {
       sec.close();
     }
   });
+
+  it('隐身会话通过 sessionFilesResolver 注入的当前会话文件也不能作为 quote 来源', async () => {
+    const root = makeRoot();
+    const hiddenFile = path.join(root, 'sessions', 'hidden-current.jsonl');
+    const svc = new MemoryV2Service({
+      memoryRoot: () => path.join(root, 'memory'),
+      sessionsDir: () => path.join(root, 'sessions'),
+      llmResolver: async () => null,
+      transcriptReader: async (file) => (file === hiddenFile ? [userMsg('隐身会话里的偏好')] : []),
+      sessionFilesResolver: (sessionId) => (sessionId === 'hidden' ? [hiddenFile] : []),
+      memoryHiddenSessionKeys: () => new Set(['hidden', hiddenFile]),
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    try {
+      const res = (await svc.invokeTool(
+        'write',
+        {
+          path: 'preferences/hidden.md',
+          title: 'Hidden',
+          content: '隐身偏好。',
+          source: 'user_stated',
+          quote: '隐身会话里的偏好',
+        },
+        { projectId: 'p1', sessionId: 'hidden' }
+      )) as { status: string; error: string };
+      expect(res.status).toBe('rejected');
+      expect(res.error).toMatch(/does not match/i);
+      expect(svc.readDoc('proj:p1', 'preferences/hidden.md')).toBeNull();
+    } finally {
+      svc.close();
+    }
+  });
 });
 
 describe('memory_write secret 扫描', () => {
@@ -438,6 +479,44 @@ describe('memory_write secret 扫描', () => {
       expect(svc.readDoc('proj:p1', 'decisions/code-note.md')?.body).toContain(
         'src/main/services/memoryV2/service.ts'
       );
+    } finally {
+      svc.close();
+    }
+  });
+
+  it('密钥藏在 path 或 supersededBy 里同样拒绝且不回显', async () => {
+    const root = makeRoot();
+    const { svc } = makeService(root);
+    try {
+      const scope = { projectId: 'p1', sessionId: 'sess-1' };
+      const pathHit = (await svc.invokeTool(
+        'write',
+        {
+          path: `decisions/${fakeKey}`,
+          title: 'Path leak',
+          content: '普通正文。',
+        },
+        scope
+      )) as { status: string; error: string };
+      expect(pathHit.status).toBe('rejected');
+      expect(pathHit.error).toMatch(/secret|credential/i);
+      expect(JSON.stringify(pathHit)).not.toContain(fakeKey);
+      expect(svc.readDoc('proj:p1', `decisions/${fakeKey}`)).toBeNull();
+
+      const supersededHit = (await svc.invokeTool(
+        'write',
+        {
+          path: 'decisions/ok.md',
+          title: 'Ok',
+          content: '普通正文。',
+          supersededBy: `decisions/${fakeKey}`,
+        },
+        scope
+      )) as { status: string; error: string };
+      expect(supersededHit.status).toBe('rejected');
+      expect(supersededHit.error).toMatch(/secret|credential/i);
+      expect(JSON.stringify(supersededHit)).not.toContain(fakeKey);
+      expect(svc.readDoc('proj:p1', 'decisions/ok.md')).toBeNull();
     } finally {
       svc.close();
     }

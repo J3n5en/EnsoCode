@@ -35,6 +35,14 @@ describe('memoryQuoteMatchesAnyUserMessage', () => {
     expect('以后'.length).toBeLessThan(MEMORY_QUOTE_MIN_CHARS);
   });
 
+  it('拒绝借外层引号凑长度的短 quote', () => {
+    const messages = ['ab 是缩写', 'x abcd y'];
+    expect(memoryQuoteMatchesAnyUserMessage('"ab"', messages)).toBe(false);
+    expect(memoryQuoteMatchesAnyUserMessage("'ab'", messages)).toBe(false);
+    expect(memoryQuoteMatchesAnyUserMessage('「ab」', messages)).toBe(false);
+    expect(memoryQuoteMatchesAnyUserMessage('"abcd"', messages)).toBe(true);
+  });
+
   it('不把宿主注入的合成块当成用户原话', () => {
     const flush =
       '<secretary-flush>\n把本代中尚未落盘的口头指示、偏好和纠正写进记忆\n</secretary-flush>';
