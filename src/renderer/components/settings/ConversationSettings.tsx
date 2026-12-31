@@ -6,7 +6,11 @@ import {
   type ChatTypographyRole,
   type ChatTypographyWeight,
 } from '@shared/chatTypography';
-import { liveActivityFoldDelaySec as normalizeLiveActivityFoldDelaySec } from '@shared/liveActivityFoldDelay';
+import {
+  LIVE_ACTIVITY_FOLD_DELAY_SEC_MAX,
+  LIVE_ACTIVITY_FOLD_DELAY_SEC_MIN,
+  liveActivityFoldDelaySec as normalizeLiveActivityFoldDelaySec,
+} from '@shared/liveActivityFoldDelay';
 import {
   PASTED_TEXT_FILE_MIN_CHARS_MAX,
   PASTED_TEXT_FILE_MIN_CHARS_MIN,
@@ -196,7 +200,7 @@ function LiveFoldDelayRow({
   React.useEffect(() => setDraft(String(seconds)), [seconds]);
   const commit = () => {
     const value = Number(draft);
-    if (!Number.isInteger(value)) {
+    if (!draft.trim() || !Number.isInteger(value)) {
       setDraft(String(seconds));
       return;
     }
@@ -208,12 +212,15 @@ function LiveFoldDelayRow({
     <SettingsRow
       rowId="appearance.liveActivityFoldDelaySec"
       label={t('Wait before folding')}
-      description={t('Seconds to wait after tools and thinking finish')}
+      description={t(
+        'Use 0 to show only the summary from the first step. With 1–60 seconds, completed steps fold after the delay.'
+      )}
     >
       <Input
         type="number"
-        min={1}
-        max={60}
+        min={LIVE_ACTIVITY_FOLD_DELAY_SEC_MIN}
+        max={LIVE_ACTIVITY_FOLD_DELAY_SEC_MAX}
+        aria-label={t('Wait before folding')}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
@@ -509,16 +516,16 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
           rowId="appearance.collapseCompletedActivity"
           label={t('Collapse activity after reply')}
           description={t(
-            'When a reply finishes, fold consecutive thinking and tool calls (including edits and commands) into one summary row; failed calls stay visible'
+            'Keep the answer visible and group thinking and tool calls into a clickable summary.'
           )}
           checked={collapseCompletedActivity}
           onChange={setCollapseCompletedActivity}
         />
         <Toggle
           rowId="appearance.collapseLiveActivity"
-          label={t('Collapse finished activity while replying')}
+          label={t('Collapse activity while replying')}
           description={t(
-            'While a reply is still running, wait a moment after tools and thinking finish, then fold that stretch into one row. Calls still running stay visible, and failed calls stay visible'
+            'Click the summary to see the steps while a reply is in progress. Approval requests stay visible.'
           )}
           checked={collapseLiveActivity}
           onChange={setCollapseLiveActivity}

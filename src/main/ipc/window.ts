@@ -18,6 +18,7 @@ import {
 import { shouldRefreshDragRegions } from '../windows/dragRegionRefresh';
 import { focusMainWindow, getMainWindow } from '../windows/MainWindow';
 import { openSettingsInMainWindow, takeSettingsOpenRequest } from '../windows/mainSettings';
+import { setGlassWindowFrame } from '../windows/win32GlassFrame';
 import { readLocale } from './settings';
 
 const pendingOpenFolders: string[] = [];
@@ -128,13 +129,17 @@ export function registerWindowHandlers(): void {
       return { ok: false, error: 'Only the window renderer may update its title bar' };
     }
     try {
+      let glassRadius: number | undefined;
       if (process.platform === 'win32') {
         win.setTitleBarOverlay({ color: appearance.color, symbolColor: appearance.symbolColor });
+        if (appearance.liquidGlass !== undefined && win === getMainWindow()) {
+          glassRadius = setGlassWindowFrame(win, appearance.liquidGlass);
+        }
       }
       // 宿主窗口保持不透明；半透明标题栏没有可用底色时保留原值
       const surface = windowSurfaceColor(appearance);
       if (surface) setWindowSurfaceColor(win, surface);
-      return { ok: true };
+      return { ok: true, ...(glassRadius && { glassRadius }) };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }

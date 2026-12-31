@@ -186,6 +186,16 @@ describe('settleThinkingCollapseAnchor', () => {
     expect(writes).toEqual([400]);
   });
 
+  it('整条时间线卸载后不再查找已不存在的行', () => {
+    const { document } = parseHTML('<html><body><div><button>head</button></div></body></html>');
+    const scroller = document.querySelector('div') as HTMLElement;
+    const head = document.querySelector('button') as HTMLElement;
+    const relocate = vi.fn(() => null);
+    scroller.remove();
+    settleThinkingCollapseAnchor({ scroller, offset: 0, pinned: false }, head, relocate);
+    expect(relocate).not.toHaveBeenCalled();
+  });
+
   it('被点的行被虚拟化收走又重建：找到新节点后仍放回原位', async () => {
     const { window } = parseHTML(
       '<html><body><div data-virtuoso-scroller><div id="row"><button>head</button></div></div></body></html>'

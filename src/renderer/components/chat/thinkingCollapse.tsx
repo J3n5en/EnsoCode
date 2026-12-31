@@ -122,6 +122,11 @@ export function settleThinkingCollapseAnchor(
   /** 落一次值；返回「还要不要继续跟」 */
   const apply = (): boolean => {
     if (finished) return false;
+    // 切换会话后整条时间线已经卸载，不能再按旧 key 在新会话里找回锚点。
+    if (!scroller.isConnected) {
+      stop();
+      return false;
+    }
     const current = head.isConnected ? head : (relocate?.() ?? null);
     // 被点的行可能已经被虚拟化收走：行头没了又找不回来就无从校准，收手交回给 Virtuoso
     if ((!current && !relocate) || Date.now() > deadline) {

@@ -7,7 +7,12 @@ import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { MessageTimeline, type MessageTimelineHandle } from './MessageTimeline';
 import type { NavRailItem } from './NavRail';
 
-const settings = { autoCollapseTurns: false };
+const settings = {
+  autoCollapseTurns: false,
+  collapseLiveActivity: false,
+  collapseCompletedActivity: false,
+  liveActivityFoldDelaySec: 0,
+};
 const memoryStorage = new Map<string, string>();
 let navItems: NavRailItem[] = [];
 let navJump: (key: string) => void = () => {};
@@ -89,13 +94,13 @@ let timelineRef: React.RefObject<MessageTimelineHandle | null>;
 const row = (key: string) => container.querySelector(`[data-nav-key="${key}"]`);
 const rowCount = () => container.querySelectorAll('[data-nav-key]').length;
 
-async function mount() {
+async function mount(rows = items) {
   timelineRef = createRef<MessageTimelineHandle>();
   await act(async () =>
     root.render(
       createElement(MessageTimeline, {
         ref: timelineRef,
-        items,
+        items: rows,
         busy: false,
         running: false,
         emptyTitle: 'Project',
@@ -126,6 +131,8 @@ beforeEach(() => {
     }
   );
   settings.autoCollapseTurns = false;
+  settings.collapseLiveActivity = false;
+  settings.collapseCompletedActivity = false;
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
     value: {
@@ -157,6 +164,24 @@ afterEach(async () => {
 });
 
 describe('导航条/搜索跳进提醒聚合行', () => {
+  it('搜索命中收起的过程说明时展开并定位到原文，再次跳转不关闭摘要', async () => {
+    settings.collapseLiveActivity = true;
+    settings.collapseCompletedActivity = true;
+    const rows: TimelineItem[] = [
+      { kind: 'user', key: 'q', text: 'question', images: [] },
+      { kind: 'thinking', key: 'step-1', text: 'first', streaming: false, durationMs: null },
+      { kind: 'text', key: 'progress', text: 'progress', streaming: false },
+      { kind: 'thinking', key: 'step-2', text: 'next', streaming: false, durationMs: null },
+      { kind: 'text', key: 'final', text: 'answer', streaming: false, turnEnd: true },
+    ];
+    await mount(rows);
+    expect(row('progress')).toBeNull();
+    expect(row('final')).not.toBeNull();
+    await jump('progress');
+    expect(row('progress')).not.toBeNull();
+    await jump('step-1');
+    expect(scrolled).toEqual(['progress', 'step-1']);
+  });
   it('聚合行默认收起：三次触发只露一行，各次触发的行不在时间线上', async () => {
     await mount();
     expect(navItems.map((item) => item.key)).toEqual(['0', '2', '4', '6']);

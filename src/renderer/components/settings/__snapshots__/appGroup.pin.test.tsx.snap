@@ -519,12 +519,12 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
     "row": "appearance.collapseCompletedActivity",
   },
   {
-    "current": "false",
+    "current": "true",
     "effects": [
       {
         "api": [],
         "store": {
-          "collapseLiveActivity": true,
+          "collapseLiveActivity": false,
         },
       },
     ],
@@ -613,6 +613,12 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
     ],
     "kind": "switch",
     "row": "appearance.headerSessionTabs",
+  },
+  {
+    "current": "0",
+    "effects": [],
+    "kind": "input",
+    "row": "appearance.liveActivityFoldDelaySec",
   },
   {
     "current": {
@@ -723,6 +729,32 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
     ],
     "kind": "choice",
     "row": "appearance.theme",
+  },
+  {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "uiStyle": "enso-sumi",
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.uiStyle.ensoSumi",
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "uiStyle": "default",
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.uiStyle.liquidGlass",
   },
   {
     "current": "false",
@@ -1990,12 +2022,12 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
     "row": "appearance.collapseCompletedActivity",
   },
   {
-    "current": "false",
+    "current": "true",
     "effects": [
       {
         "api": [],
         "store": {
-          "collapseLiveActivity": true,
+          "collapseLiveActivity": false,
         },
       },
     ],
@@ -2085,6 +2117,12 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
     "row": "appearance.headerSessionTabs",
   },
   {
+    "current": "0",
+    "effects": [],
+    "kind": "input",
+    "row": "appearance.liveActivityFoldDelaySec",
+  },
+  {
     "current": {
       "navRailSide": "left",
     },
@@ -2170,6 +2208,32 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
     ],
     "kind": "choice",
     "row": "appearance.theme",
+  },
+  {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "uiStyle": "enso-sumi",
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.uiStyle.ensoSumi",
+  },
+  {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "uiStyle": "default",
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.uiStyle.liquidGlass",
   },
   {
     "current": "false",
@@ -2568,6 +2632,7 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "appearance.expandLiveReasoning",
   "appearance.fileOpening",
   "appearance.headerSessionTabs",
+  "appearance.liveActivityFoldDelaySec",
   "appearance.navRailSide",
   "appearance.openChangesOnFileEdit",
   "appearance.pastedTextFileMinChars",
@@ -2578,6 +2643,9 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "appearance.root",
   "appearance.theme",
   "appearance.themeGallery",
+  "appearance.uiStyle.ensoSumi",
+  "appearance.uiStyle.liquidGlass",
+  "appearance.uiStyles",
   "appearance.userCss",
   "conversation.root",
   "general.activeRetentionMinutes",

@@ -36,7 +36,10 @@ import {
   normalizeFileOpenRules,
 } from '@shared/fileOpening';
 import { type Locale, normalizeLocale } from '@shared/i18n';
-import { liveActivityFoldDelaySec as normalizeLiveActivityFoldDelaySec } from '@shared/liveActivityFoldDelay';
+import {
+  DEFAULT_LIVE_ACTIVITY_FOLD_DELAY_SEC,
+  liveActivityFoldDelaySec as normalizeLiveActivityFoldDelaySec,
+} from '@shared/liveActivityFoldDelay';
 import {
   DEFAULT_MAX_ACTIVE_COWORKERS,
   normalizeMaxActiveCoworkers,
@@ -80,6 +83,7 @@ import { DEFAULT_THEME_KEY } from '@shared/theme/builtinThemes';
 import type { ThemeKey } from '@shared/theme/types';
 import type { AgentMode, ModelRef, SourceAuthorityProjection } from '@shared/types/agent';
 import { DEFAULT_DISABLED_BUILTIN_TOOLS } from '@shared/types/builtinTools';
+import { DEFAULT_UI_STYLE, resolveUiStyle, type UiStyle } from '@shared/uiStyle';
 import { DEFAULT_UPDATE_CHANNEL } from '@shared/updater/channel';
 import type { AutoRestartMode } from '@shared/updater/idleRestart';
 import { parseUsageModelPricing } from '@shared/usage/pricing';
@@ -168,6 +172,18 @@ function applyChatTypography(typography: ChatTypography): void {
   }
 }
 
+export function applyUiStyle(uiStyle: UiStyle): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (!root?.dataset) return;
+  const resolved = resolveUiStyle(uiStyle);
+  if (resolved === 'default') {
+    delete root.dataset.uiStyle;
+  } else {
+    root.dataset.uiStyle = resolved;
+  }
+}
+
 // 应用界面主题（深色/浅色模式）
 function applyAppTheme(theme: Theme, terminalTheme: string): void {
   const isDark =
@@ -181,6 +197,7 @@ function applyAppTheme(theme: Theme, terminalTheme: string): void {
 // Apply settings side effects (theme / font / lang) — 初次加载与多窗口同步时调用
 function applySettings(state: {
   theme: Theme;
+  uiStyle?: UiStyle;
   terminalTheme: string;
   terminalFontFamily: string;
   terminalFontSize: number;
@@ -195,6 +212,7 @@ function applySettings(state: {
     clearTerminalThemeFromApp();
     applyAppTheme(state.theme, state.terminalTheme);
   }
+  applyUiStyle(state.uiStyle ?? DEFAULT_UI_STYLE);
   applyTerminalFont(state.terminalFontFamily, state.terminalFontSize);
   document.documentElement.style.setProperty(
     '--ui-border-opacity',
@@ -219,6 +237,7 @@ const initialState = {
   theme: 'system' as Theme,
   themeId: DEFAULT_THEME_KEY as ThemeKey,
   accentColor: DEFAULT_ACCENT_COLOR,
+  uiStyle: DEFAULT_UI_STYLE as UiStyle,
   userCssEnabled: false,
   language: getDefaultLocale(),
   fileOpenRules: [] as FileOpenRule[],
@@ -314,8 +333,8 @@ const initialState = {
   composerToolbar: normalizeComposerToolbar(undefined),
   pastedTextFileMinChars: PASTED_TEXT_FILE_MIN_CHARS,
   collapseCompletedActivity: true,
-  collapseLiveActivity: false,
-  liveActivityFoldDelaySec: 5,
+  collapseLiveActivity: true,
+  liveActivityFoldDelaySec: DEFAULT_LIVE_ACTIVITY_FOLD_DELAY_SEC,
   pinUnfinishedTodos: true,
   headerSessionTabs: false,
   headerRecentMinutes: DEFAULT_HEADER_RECENT_MINUTES,
@@ -452,6 +471,12 @@ export const useSettingsStore = create<SettingsState>()(
 
       setAccentColor: (accentColor) => {
         set({ accentColor });
+      },
+
+      setUiStyle: (uiStyle) => {
+        const next = resolveUiStyle(uiStyle);
+        applyUiStyle(next);
+        set({ uiStyle: next });
       },
 
       setThemeId: (themeId) => {
@@ -1484,6 +1509,10 @@ export const useSettingsStore = create<SettingsState>()(
         const accentColor = resolveAccentColor(s.accentColor);
         if (accentColor !== s.accentColor) {
           useSettingsStore.setState({ accentColor });
+        }
+        const uiStyle = resolveUiStyle(s.uiStyle);
+        if (uiStyle !== s.uiStyle) {
+          useSettingsStore.setState({ uiStyle });
         }
         const pastedTextFileMinChars = normalizePastedTextFileMinChars(s.pastedTextFileMinChars);
         if (pastedTextFileMinChars !== s.pastedTextFileMinChars) {

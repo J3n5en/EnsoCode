@@ -28,6 +28,16 @@ export function useNativeWindowControls(ref: RefObject<HTMLElement | null>): voi
     };
     let frame = 0;
     let previous = '';
+    const root = document.documentElement;
+    const syncRim = (radius?: number) => {
+      if (radius) {
+        root.style.setProperty('--lg-r-window', `${radius}px`);
+        root.setAttribute('data-glass-frame', '');
+      } else {
+        root.style.removeProperty('--lg-r-window');
+        root.removeAttribute('data-glass-frame');
+      }
+    };
     const sync = () => {
       frame = 0;
       const style = getComputedStyle(header);
@@ -38,12 +48,17 @@ export function useNativeWindowControls(ref: RefObject<HTMLElement | null>): voi
         color: hex(style.backgroundColor, false),
         symbolColor: hex(style.color, true),
         ...(canvasColor ? { surface: hex(canvasColor, true) } : {}),
+        ...(header.dataset.enso === 'title-bar' && {
+          liquidGlass: document.documentElement.dataset.uiStyle === 'liquid-glass',
+        }),
       };
       const key = JSON.stringify(appearance);
       if (key === previous) return;
       previous = key;
       void window.electronAPI.window.setTitleBarAppearance(appearance).then(
         (result) => {
+          if (previous !== key) return;
+          if (appearance.liquidGlass !== undefined) syncRim(result.glassRadius);
           if (!result.ok) console.error('[window] title bar appearance:', result.error);
         },
         (error: unknown) => console.error('[window] title bar appearance:', error)
@@ -55,7 +70,7 @@ export function useNativeWindowControls(ref: RefObject<HTMLElement | null>): voi
     const observer = new MutationObserver(schedule);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['class', 'style', 'data-theme'],
+      attributeFilter: ['class', 'style', 'data-theme', 'data-ui-style'],
     });
     observer.observe(header, { attributes: true, attributeFilter: ['class'] });
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -63,6 +78,8 @@ export function useNativeWindowControls(ref: RefObject<HTMLElement | null>): voi
     schedule();
     return () => {
       observer.disconnect();
+      previous = '';
+      if (header.dataset.enso === 'title-bar') syncRim();
       media.removeEventListener('change', schedule);
       if (frame) cancelAnimationFrame(frame);
     };

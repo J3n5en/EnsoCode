@@ -214,6 +214,15 @@ export const zhTranslations: Record<string, string> = {
   'Get more themes': '获取更多主题',
   Personalization: '个性化',
   'Applied on top of any theme': '在任意主题之上覆盖',
+  'Interface style': '界面风格',
+  'Choose one style for this device. Turn off the active style to return to the classic interface.':
+    '只在当前设备生效。关闭正在使用的风格即可恢复经典界面。',
+  'Liquid Glass': '液态玻璃',
+  'Separate glass panels for sessions, chat and tools. Your wallpaper replaces the built-in gradient.':
+    '会话、对话和工具各用一块玻璃面板。开启壁纸后，壁纸会取代内置渐变。',
+  'Ensō Sumi Ink': '圆相·墨',
+  'Warm rice-paper canvas, sumi-ink typography, hairline dividers, vermilion seal accents, and an ensō brush progress ring.':
+    '温润宣纸底色、墨韵衬线排版、极细墨线分隔、朱印点缀与圆相水墨进度环。',
   'Used for running state, checkmarks and plan mode': '用于运行状态、勾选与计划模式',
   'Custom CSS': '自定义 CSS',
   'Inject user.css into every window; saved changes apply immediately':
@@ -297,6 +306,10 @@ export const zhTranslations: Record<string, string> = {
   'Choose an application before saving this rule.': '保存此规则前请选择应用。',
   'This extension already has an opening rule.': '此扩展名已有打开规则。',
   'Image preview': '图片预览',
+  'Generate image': '生成图片',
+  'Read file': '读取文件',
+  'Write file': '写入文件',
+  'Select a default image generation model in Settings first.': '请先在设置中选择默认生图模型。',
   'Unable to preview this image.': '无法预览此图片。',
   'Open in code editor': '用代码编辑器打开',
   'Image is too large. Click to load.': '图片过大，点击加载',
@@ -946,9 +959,10 @@ export const zhTranslations: Record<string, string> = {
   '7 days': '7 天',
   '30 days': '30 天',
   'Collapse activity after reply': '回答完成后折叠过程',
-  'Collapse finished activity while replying': '过程中折叠已完成的调用',
+  'Collapse activity while replying': '回答时折叠工作过程',
   'Wait before folding': '折叠前等待',
-  'Seconds to wait after tools and thinking finish': '工具和思考都结束后再等这么多秒',
+  'Use 0 to show only the summary from the first step. With 1–60 seconds, completed steps fold after the delay.':
+    '设为 0，从第一步起只显示摘要。设为 1–60 秒，步骤完成后再等待相应时间折叠。',
   sec: '秒',
   'Pin unfinished todos': '固定显示未完成待办',
   'Show active sessions in the title bar': '在顶栏显示活跃会话',
@@ -966,10 +980,11 @@ export const zhTranslations: Record<string, string> = {
   'Keep the latest todo list above the input while it has unfinished items, so it does not scroll away with the timeline':
     '最新任务清单还有未完成项时，固定显示在输入框上方，不随时间线滚走',
   'Hide until the todo list updates': '隐藏，清单更新后再显示',
-  'When a reply finishes, fold consecutive thinking and tool calls (including edits and commands) into one summary row; failed calls stay visible':
-    '回答结束后，把连续的思考和工具调用（包括编辑、命令）折成一行摘要；失败的调用仍单独显示',
-  'While a reply is still running, wait a moment after tools and thinking finish, then fold that stretch into one row. Calls still running stay visible, and failed calls stay visible':
-    '回答还在进行时，工具和思考都结束后稍等片刻，把这一段折成一行。正在跑的调用不收，失败的调用仍单独显示',
+  'Keep the answer visible and group thinking and tool calls into a clickable summary.':
+    '保留回答正文，把思考和工具调用收成一行，点击摘要查看详情。',
+  'Click the summary to see the steps while a reply is in progress. Approval requests stay visible.':
+    '回答期间点击摘要可展开工作步骤，需要你确认的操作始终可见。',
+  'Work summary': '工作过程',
   'Worked for {{duration}}': '已工作 {{duration}}',
   'Patrol clear': '巡检正常',
   'Update seen': '已查看',

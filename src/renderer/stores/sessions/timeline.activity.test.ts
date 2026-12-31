@@ -161,6 +161,108 @@ describe('foldTimeline 回答完成后折叠过程（collapseCompletedActivity�
   });
 });
 
+describe('工作过程从第一步起默认折叠', () => {
+  const prep = {
+    collapseCompletedActivity: true,
+    collapseLiveActivity: true,
+    liveActivityFoldDelaySec: 0,
+  };
+  const kinds = (items: TimelineItem[]) => items.map((item) => item.kind);
+  const task = (key: string, extra: object = {}) =>
+    ({ ...toolItem(key), ...extra }) as TimelineItem;
+  const folded = (rows: TimelineItem[], running = false, key?: string) =>
+    foldTimeline(rows, running, new Set(key ? [key] : []), prep);
+
+  it('第一段流式思考、执行中的工具、工具返回、最终答复之间保持同一摘要和点击状态', () => {
+    const start = [userItem('u'), { ...thinkingItem('t'), streaming: true } as TimelineItem];
+    const first = folded(start, true);
+    expect(kinds(first)).toEqual(['user', 'tool-group']);
+    expect(first[1]).toMatchObject({ live: true, expanded: false });
+    const key = first[1].key;
+    const active = [start[0], thinkingItem('t'), task('cmd', { state: 'running' })];
+    expect(folded(active, true)[1]).toMatchObject({ key, count: 1, live: true });
+    expect(kinds(folded(active, true, key))).toEqual(['user', 'tool-group', 'thinking', 'tool']);
+    const done = [start[0], thinkingItem('t'), task('cmd'), textItem('answer')];
+    expect(kinds(folded(done))).toEqual(['user', 'tool-group', 'text']);
+    expect(folded(done)[1].key).toBe(key);
+    expect(folded(done, false, key).map((row) => row.key)).toEqual([
+      'u',
+      key,
+      't',
+      'cmd',
+      'answer',
+    ]);
+  });
+
+  it('单次调用、查看过的图片和失败详情收进摘要，错误次数仍可见，打开详情不拆组', () => {
+    const image = task('view', {
+      name: 'image_view',
+      image: { data: 'AA==', mimeType: 'image/png' },
+    });
+    const failed = task('bad', { state: 'error', output: 'failure' });
+    const answer = { ...textItem('answer'), turnEnd: true } as TimelineItem;
+    const rows = [userItem('u'), image, failed, answer, task('single')];
+    const result = folded(rows);
+    expect(kinds(result)).toEqual(['user', 'tool-group', 'text', 'tool-group']);
+    expect(result[1]).toMatchObject({
+      count: 2,
+      activity: { failed: 1 },
+      children: [image, failed],
+    });
+    const open = foldTimeline(rows, false, new Set([result[1].key]), {
+      ...prep,
+      heldOpenTools: new Set(['view']),
+    });
+    expect(open.slice(2, 4)).toEqual([image, failed]);
+    expect(open[1].key).toBe(result[1].key);
+  });
+
+  it('产物、审批、问题、计划和目标信号不隐藏，正文和轮次边界不合并', () => {
+    const visible = [
+      task('art', { generatedImages: ['result.png'] }),
+      task('review', { state: 'reviewing' }),
+      task('approval', { nestedPending: 1 }),
+      task('ask', { name: 'ask_user' }),
+      task('plan', { name: 'submit_plan' }),
+      task('goal', { name: 'goal_complete' }),
+      { kind: 'error', text: 'aborted', key: 'error' } as TimelineItem,
+      textItem('answer'),
+      userItem('next'),
+    ];
+    const rows = [userItem('u'), task('a'), ...visible, task('b')];
+    const result = folded(rows, true);
+    expect(result.slice(2, -1)).toEqual(visible);
+    expect(result.at(-1)).toMatchObject({ kind: 'tool-group', live: true });
+  });
+
+  it('单独关闭完成后折叠，已结束的调用仍按原来的设置展示', () => {
+    const rows = [userItem('u'), task('cmd'), textItem('answer')];
+    expect(
+      foldTimeline(rows, false, new Set(), { ...prep, collapseCompletedActivity: false })
+    ).toEqual(rows);
+  });
+
+  it('多个工具批次之间的进度合并，最终答复和新轮次保留，展开不丢进度正文', () => {
+    const rows = [
+      userItem('u'),
+      task('one'),
+      textItem('progress'),
+      thinkingItem('t'),
+      task('two'),
+      textItem('answer'),
+      userItem('v'),
+      textItem('plain'),
+    ];
+    const result = folded(rows);
+    expect(result.map((r) => r.key)).toEqual(['u', 'group-one', 'answer', 'v', 'plain']);
+    expect(folded(rows, false, result[1].key).slice(2)).toEqual(rows.slice(1));
+    const live = folded(rows.slice(0, 5), true);
+    expect(live[1]).toMatchObject({ key: 'group-one', live: true, count: 2 });
+    const streaming = { ...textItem('streaming'), streaming: true } as TimelineItem;
+    expect(folded([...rows.slice(0, 5), streaming], true).at(-1)).toBe(streaming);
+  });
+});
+
 describe('过程中折叠已完成的调用', () => {
   type Group = Extract<TimelineItem, { kind: 'tool-group' }>;
   const prep = { collapseLiveActivity: true as const, liveActivityFoldDelaySec: 2 };
@@ -194,7 +296,7 @@ describe('过程中折叠已完成的调用', () => {
     expect(kinds(folded(items, first.released))).toEqual(['user', 'bash', 'read']);
   });
 
-  it('没写等待秒数时默认等 5 秒', () => {
+  it('没写等待秒数时从第一步起折叠，不启动延迟定时器', () => {
     const items = [userItem('u'), toolItem('a', 'bash'), toolItem('b', 'read')];
     const first = nextActivityRelease(
       items,
@@ -203,7 +305,11 @@ describe('过程中折叠已完成的调用', () => {
       EMPTY_ACTIVITY_WITNESS,
       1_000
     );
-    expect(first.wakeAt).toBe(6_000);
+    expect(first.wakeAt).toBeNull();
+    expect(kinds(foldTimeline(items, true, new Set(), { collapseLiveActivity: true }))).toEqual([
+      'user',
+      'tool-group',
+    ]);
   });
 
   it('用户展开后点名留下的工具不进过程组，左右仍各自折', () => {
@@ -266,13 +372,13 @@ describe('过程中折叠已完成的调用', () => {
     expect((folded(items, due.released)[1] as Group).live).toBe(true);
     const settled = foldTimeline(items, false, new Set(), {
       collapseCompletedActivity: true,
-      collapseLiveActivity: true,
+      ...prep,
       releasedLiveActivity: due.released,
     });
     expect((settled[1] as Group).live).toBeUndefined();
     const answered = foldTimeline([...items, textItem('answer')], true, new Set(), {
       collapseCompletedActivity: true,
-      collapseLiveActivity: true,
+      ...prep,
       releasedLiveActivity: due.released,
     });
     expect((answered[1] as Group).live).toBeUndefined();
@@ -374,7 +480,7 @@ describe('过程中折叠已完成的调用', () => {
       kinds(
         foldTimeline(items, true, new Set(), {
           collapseCompletedActivity: true,
-          collapseLiveActivity: true,
+          ...prep,
           releasedLiveActivity: first.released,
         })
       )
@@ -391,7 +497,7 @@ describe('过程中折叠已完成的调用', () => {
       kinds(
         foldTimeline(closed, true, new Set(), {
           collapseCompletedActivity: true,
-          collapseLiveActivity: true,
+          ...prep,
           releasedLiveActivity: holding.released,
         })
       )
@@ -416,7 +522,7 @@ describe('过程中折叠已完成的调用', () => {
     );
     const rows = foldTimeline(items, true, new Set(), {
       compact: true,
-      collapseLiveActivity: true,
+      ...prep,
       releasedLiveActivity: first.released,
     });
     expect(kinds(rows)).toEqual(['user', 'tool-group', 'bash', 'edit']);

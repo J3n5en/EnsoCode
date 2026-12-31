@@ -40,6 +40,8 @@ export interface TitleBarAppearance {
   symbolColor: string;
   /** 可选的窗口宿主底色（不透明 `#rrggbb`）；标题栏半透明时由画布色提供 */
   surface?: string;
+  /** 仅用于选择主窗口的玻璃外框，几何与窗口样式由 Main 决定。 */
+  liquidGlass?: boolean;
 }
 
 const OPAQUE_HEX = /^#[\da-f]{6}$/i;
@@ -57,8 +59,15 @@ export function parseTitleBarAppearance(raw: unknown): TitleBarAppearance | null
   const matches = (pattern: RegExp, value: unknown): value is string =>
     typeof value === 'string' && pattern.test(value);
   if (!matches(ALPHA_HEX, color) || !matches(OPAQUE_HEX, symbolColor)) return null;
-  if (surface === undefined) return { color, symbolColor };
-  return matches(OPAQUE_HEX, surface) ? { color, symbolColor, surface } : null;
+  if (surface !== undefined && !matches(OPAQUE_HEX, surface)) return null;
+  const liquidGlass = 'liquidGlass' in raw ? raw.liquidGlass : undefined;
+  if (liquidGlass !== undefined && typeof liquidGlass !== 'boolean') return null;
+  return {
+    color,
+    symbolColor,
+    ...(surface !== undefined && { surface }),
+    ...(liquidGlass !== undefined && { liquidGlass }),
+  };
 }
 
 /** 画布像素 RGBA → 原生标题栏颜色；完全不透明时省掉 alpha 字节 */

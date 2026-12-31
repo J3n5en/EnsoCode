@@ -1073,14 +1073,22 @@ export function MessageTimeline({
     return () => window.clearTimeout(timer);
   }, [virtualize, hasItems]);
   useEffect(() => () => observerRef.current?.disconnect(), []);
-  /** 目标藏在收起的一行里也定位得到：滚到那一行，展开就由 jumpTo 负责 */
-  const foldedIndexOf = (key: string): number =>
-    folded.findIndex(
-      (item) =>
-        // 聚合行不算命中：它排在自己展开出来的那些行前面，命中它就会滚到组头而不是目标
-        item.kind !== 'reminder-turns' &&
-        (item.key === key || (item.kind === 'tool-group' && groupContainsKey(item, key)))
-    );
+  /** 展开后的子行优先命中自身。否则虚拟列表会停在前面几十行的工作摘要。 */
+  const foldedIndexOf = (key: string): number => {
+    const direct = folded.findIndex((item) => item.kind !== 'reminder-turns' && item.key === key);
+    return direct >= 0
+      ? direct
+      : folded.findIndex(
+          (item) => item.kind === 'tool-group' && !item.expanded && groupContainsKey(item, key)
+        );
+  };
+  const revealWorkStep = (key: string): boolean => {
+    const row = folded[foldedIndexOf(key)];
+    if (row?.kind !== 'tool-group' || !row.activity || row.key === key || row.expanded)
+      return false;
+    toggleGroup(row.key);
+    return true;
+  };
   const scrollToFoldedKey = (key: string): void => {
     if (!virtualize) {
       scrollerRef.current
@@ -1111,6 +1119,10 @@ export function MessageTimeline({
       toggleGroup(reminderGroup.key);
       return;
     }
+    if (revealWorkStep(key)) {
+      pendingJumpRef.current = key;
+      return;
+    }
     if (foldedIndexOf(key) >= 0) {
       pendingJumpRef.current = null;
       scrollToFoldedKey(key);
@@ -1132,7 +1144,7 @@ export function MessageTimeline({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在 folded 重算后消费待跳转 key
   useLayoutEffect(() => {
     const key = pendingJumpRef.current;
-    if (!key || foldedIndexOf(key) < 0) return;
+    if (!key || foldedIndexOf(key) < 0 || revealWorkStep(key)) return;
     pendingJumpRef.current = null;
     scrollToFoldedKey(key);
   }, [folded]);
@@ -1661,6 +1673,7 @@ export function MessageTimeline({
             {!atBottom && items.length > 0 && (
               <button
                 type="button"
+                data-ui-slot="scroll-to-bottom"
                 onClick={scrollToBottom}
                 className="absolute bottom-4 left-1/2 z-10 inline-flex h-7 -translate-x-1/2 items-center gap-1.5 rounded-full border bg-card px-3 text-xs text-muted-foreground shadow-float transition-colors hover:text-foreground"
               >

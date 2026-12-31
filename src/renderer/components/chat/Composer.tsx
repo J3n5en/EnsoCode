@@ -1279,7 +1279,10 @@ export function Composer({
           </div>
         </div>
         {agentRecipient && <p className="sr-only">{t('Send only to the selected Agent')}</p>}
-        <div className="flex items-center justify-between gap-1.5 px-3 pt-0.5 pb-2.5">
+        <div
+          data-ui-slot="composer-toolbar"
+          className="flex items-center justify-between gap-1.5 px-3 pt-0.5 pb-2.5"
+        >
           <div
             className={cn(
               'flex min-w-0 flex-1 items-center',
@@ -1343,6 +1346,7 @@ export function Composer({
             <Button
               variant="outline"
               size="icon"
+              data-ui-slot="composer-stop"
               className="size-8 shrink-0 rounded-full"
               onClick={onAbort}
               aria-label={t('Stop')}
@@ -1365,6 +1369,7 @@ export function Composer({
               )}
               <Button
                 size="icon"
+                data-ui-slot="composer-send"
                 className="size-8 shrink-0 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-35"
                 data-approval-action={inApprovalRedirectMode ? 'redirect' : undefined}
                 data-approval-guard={

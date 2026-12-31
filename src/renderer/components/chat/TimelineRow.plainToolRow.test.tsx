@@ -2,19 +2,24 @@ import { SHELL_READ_HINT, SHELL_TIMEOUT_HINT } from '@shared/shellHints';
 import type { ProjectedMessage } from '@shared/types/agent';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { TimelineRow } from './TimelineRow';
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale: 'en' }),
 }));
+const style = vi.hoisted(() => ({ uiStyle: 'default' }));
+afterEach(() => {
+  style.uiStyle = 'default';
+});
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: (select: (state: object) => unknown) =>
     select({
       projects: [{ id: 'p1', name: 'proj', alias: '', path: '/tmp/p', kind: 'local' }],
       compactReadOnlyTools: false,
       expandLiveEdits: false,
+      uiStyle: style.uiStyle,
     }),
 }));
 vi.mock('@/stores/sessions', () => ({
@@ -50,6 +55,37 @@ function tool(name: string, over: Record<string, unknown> = {}): TimelineItem {
 }
 
 describe('普通会话的工具行', () => {
+  it('玻璃工具行突出文件名与任务动作，保留完整参数', () => {
+    style.uiStyle = 'liquid-glass';
+    const path = 'D:/workspace/project/sources/renderer/components/app/BackgroundLayer.tsx';
+    const file = tool('write_file', { summary: path });
+    const html = renderToStaticMarkup(createElement(TimelineRow, { item: file }));
+    expect(html).toContain(`title="${path}"`);
+    expect(headline(file)).toBe('…/app/BackgroundLayer.tsx');
+    expect(
+      headline(tool('manage_task', { summary: '{"Action":"status","TaskId":"id/task-3"}' }))
+    ).toBe('status · task-3');
+    expect(headline(tool('manage_task', { summary: '{partial' }))).toBe('{partial');
+  });
+
+  it('液态玻璃显示图片操作和错误原因，默认主题保留工具原名与原始摘要', () => {
+    const output =
+      '{"items":[],"diagnostics":["Select a default image generation model in Settings first."]}';
+    const generation = tool('ImageGen', { state: 'error', output });
+    expect(headline(generation)).toContain('diagnostics');
+    const image = tool('image_view', { summary: 'docs/preview.png', output: '{}' });
+    expect(renderToStaticMarkup(createElement(TimelineRow, { item: image }))).toContain(
+      '>image_view<'
+    );
+    style.uiStyle = 'liquid-glass';
+    expect(headline(generation)).toBe('Select a default image generation model in Settings first.');
+    const html = renderToStaticMarkup(createElement(TimelineRow, { item: image }));
+    expect(html).toContain('data-ui-slot="tool-icon"');
+    expect(html).toContain('>Image preview<');
+    expect(html).toContain('title="docs/preview.png"');
+    expect(html).toContain('aria-expanded="false"');
+  });
+
   it('mcp 和 bash 都走原来的工具行，不画秘书可读卡片', () => {
     for (const name of ['mcp__fast_context__fast_context_search', 'bash']) {
       const markup = renderToStaticMarkup(createElement(TimelineRow, { item: tool(name) }));
@@ -62,7 +98,8 @@ describe('普通会话的工具行', () => {
 /** 卡片标题那一格（工具名后的 font-mono 文本） */
 function headline(item: TimelineItem): string {
   const markup = renderToStaticMarkup(createElement(TimelineRow, { item }));
-  const match = /<span class="min-w-0 flex-1 truncate font-mono[^"]*">([^<]*)<\/span>/.exec(markup);
+  const match =
+    /<span\b[^>]*class="min-w-0 flex-1 truncate font-mono[^"]*"[^>]*>([^<]*)<\/span>/.exec(markup);
   return match?.[1] ?? '';
 }
 

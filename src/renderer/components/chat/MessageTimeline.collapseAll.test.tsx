@@ -167,6 +167,7 @@ beforeEach(() => {
   settings.autoCollapseOldTurns = false;
   settings.autoCollapseOldTurnsHours = 24;
   settings.collapseCompletedActivity = false;
+  settings.collapseLiveActivity = false;
   virtualRange.start = 0;
   virtualRange.end = Number.POSITIVE_INFINITY;
   markdownRenders.clear();
@@ -269,6 +270,56 @@ const thinkingHeads = () =>
 const toolHead = () =>
   container.querySelector('[data-enso="tool-row"] button') as HTMLButtonElement | null;
 const storedTurnOverrides = () => useTurnCollapseStore.getState().byConversation.c1 ?? {};
+
+describe('点击工作过程', () => {
+  it.each([false, true])(
+    '默认只显示摘要，点击可查看步骤、失败详情并重新收起（虚拟化 %s）',
+    async (virtualize) => {
+      settings.autoCollapseTurns = false;
+      settings.collapseCompletedActivity = true;
+      settings.collapseLiveActivity = true;
+      const rows = buildTimeline(
+        [
+          { role: 'user', content: [{ type: 'text', text: '检查' }] },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', text: THINK_ONE },
+              { type: 'toolCall', id: 'cmd', name: 'bash', arguments: { command: 'ls' } },
+            ],
+          },
+          {
+            role: 'toolResult',
+            toolName: 'bash',
+            toolCallId: 'cmd',
+            isError: true,
+            content: [{ type: 'text', text: TOOL_OUTPUT }],
+          },
+          { role: 'assistant', content: [{ type: 'text', text: '最终回复' }], stopReason: 'stop' },
+        ] as ProjectedMessage[],
+        false
+      );
+      const summary = () =>
+        container.querySelector<HTMLButtonElement>('[data-ui-slot="work-summary"]');
+      await render({ rows, virtualize });
+      expect(summary()?.getAttribute('aria-expanded')).toBe('false');
+      expect(summary()?.textContent).toContain('1 failed');
+      expect(container.textContent).toContain('最终回复');
+      expect(container.textContent).not.toContain(TOOL_OUTPUT);
+      expect(thinkingHeads()).toHaveLength(0);
+      expect(toolHead()).toBeNull();
+      await act(async () => summary()?.click());
+      expect(summary()?.getAttribute('aria-expanded')).toBe('true');
+      expect(thinkingHeads()).toHaveLength(1);
+      expect(toolHead()).not.toBeNull();
+      expect(container.textContent).toContain(TOOL_OUTPUT);
+      await act(async () => summary()?.click());
+      expect(toolHead()).toBeNull();
+      expect(container.textContent).toContain('最终回复');
+      expect(container.textContent).not.toContain(TOOL_OUTPUT);
+    }
+  );
+});
 
 describe('轮次「全部收起」按钮', () => {
   it('只在轮次「收起」旁显示一个批量按钮，右上角不再有浮动入口', async () => {

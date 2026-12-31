@@ -33,7 +33,7 @@ const SIZE_MODE_STYLES: Record<BackgroundSizeMode, React.CSSProperties> = {
   center: { backgroundSize: 'auto', backgroundRepeat: 'no-repeat', backgroundPosition: 'center' },
 };
 
-export function BackgroundLayer() {
+export function BackgroundLayer({ children }: { children?: React.ReactNode }) {
   const background = useEffectiveBackground();
   const enabled = useSettingsStore((s) => s.backgroundImageEnabled);
   const sourceType = useSettingsStore((s) => s.backgroundSourceType);
@@ -90,6 +90,8 @@ export function BackgroundLayer() {
 
   return (
     <BackgroundShell>
+      {/* 风格底图只在没有壁纸时显示，避免从半透明的用户或主题壁纸下透出。 */}
+      {!background && children}
       {background?.source === 'user' && (
         <BackgroundMedia
           state={{

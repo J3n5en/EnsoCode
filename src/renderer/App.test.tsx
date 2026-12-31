@@ -52,14 +52,21 @@ vi.mock('@/components/app/RestartWaitDialog', () => ({
 }));
 vi.mock('@/components/app/UpdateBanner', () => ({ UpdateBanner: harness.none }));
 vi.mock('@/components/app/ZoomBanner', () => ({ ZoomBanner: harness.none }));
-vi.mock('@/components/chat/ChatView', () => ({ ChatView: harness.none }));
+vi.mock('@/components/chat/ChatView', async () => {
+  const { ChromeRow } = await import('@/components/app/WindowChrome');
+  return { ChatView: () => <ChromeRow data-enso="session-tabs">tabs</ChromeRow> };
+});
 vi.mock('@/components/chat/Sidebar', () => ({ Sidebar: harness.none }));
 vi.mock('@/components/oauth/OauthCredentialBootstrap', () => ({
   OauthCredentialBootstrap: harness.none,
 }));
 vi.mock('@/components/onboarding/Onboarding', () => ({ Onboarding: harness.none }));
 vi.mock('@/components/settings/SettingsView', () => ({ SettingsView: harness.none }));
-vi.mock('@/components/sidepanel/SidePanel', () => ({ SidePanel: harness.none }));
+vi.mock('@/components/sidepanel/SidePanel', () => ({
+  SidePanel: ({ card, titleRow }: { card: boolean; titleRow: boolean }) => (
+    <aside data-enso="side-panel" data-card={card} data-title-row={titleRow} />
+  ),
+}));
 vi.mock('@/components/bots/BotView', () => ({
   BotView: ({
     collapsed,
@@ -118,12 +125,52 @@ afterEach(async () => {
     root.unmount();
     closeSettings();
     useAppModeStore.getState().setMode('code');
-    useSettingsStore.setState({ botModeEnabled: false });
+    useSettingsStore.setState({
+      botModeEnabled: false,
+      uiStyle: 'default',
+      headerSessionTabs: false,
+    });
   });
   container.remove();
   window.electronAPI.remote = undefined;
   localStorage.clear();
   vi.unstubAllGlobals();
+});
+
+describe('液态玻璃工作台', () => {
+  it.each([820, 1400])('桌面宽度 %i 下三栏相互独立，标签始终位于聊天面板', async (width) => {
+    useSettingsStore.setState({ uiStyle: 'liquid-glass', headerSessionTabs: false });
+    await renderApp(width);
+    const workbench = find('[data-enso="workbench"]');
+    expect(workbench.hasAttribute('data-glass-panes')).toBe(true);
+    const side = find('[data-enso="side-panel"]');
+    expect(side.dataset.card).toBe('true');
+    expect(side.dataset.titleRow).toBe('false');
+    const tabs = '[data-enso="session-tabs"]';
+    const header = find('header[data-enso="title-bar"]');
+    expect(header.querySelector(tabs)).toBeNull();
+    expect(container.querySelectorAll(tabs)).toHaveLength(1);
+    expect(header.querySelector('.drag-region')).not.toBeNull();
+    expect(header.querySelectorAll('[data-enso="search-button"]')).toHaveLength(1);
+    const row = find('[data-enso="main"] [data-enso="session-tabs"]');
+    await act(async () => openSettings());
+    await act(async () => closeSettings());
+    await act(async () => useSettingsStore.setState({ headerSessionTabs: true }));
+    expect(find('[data-enso="main"]').querySelector(tabs)).toBe(row);
+    await act(async () =>
+      useSettingsStore.setState({ uiStyle: 'default', headerSessionTabs: false })
+    );
+    expect(workbench.hasAttribute('data-glass-panes')).toBe(false);
+    expect(find('[data-enso="side-panel"]').dataset.titleRow).toBe('true');
+  });
+
+  it('窄窗口继续用抽屉，不挤入三栏', async () => {
+    useSettingsStore.setState({ uiStyle: 'liquid-glass' });
+    await renderApp(400);
+    expect(find('[data-enso="main"] [data-enso="session-tabs"]')).toBeTruthy();
+    expect(container.querySelector('[data-glass-panes]')).toBeNull();
+    expect(find('[data-enso="side-panel"]').dataset.card).toBe('false');
+  });
 });
 
 describe('原生桌面窄窗口', () => {

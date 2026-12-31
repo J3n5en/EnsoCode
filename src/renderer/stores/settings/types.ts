@@ -68,6 +68,7 @@ export type DefaultModelRevalidation =
 export type Theme = 'light' | 'dark' | 'system' | 'sync-terminal';
 
 export { ACCENT_COLORS, type AccentColor } from '@shared/accentColor';
+export { type ExperimentalUiStyle, UI_STYLES, type UiStyle } from '@shared/uiStyle';
 
 export type FontWeight =
   | 'normal'
@@ -95,6 +96,8 @@ export interface SettingsState {
   themeId: import('@shared/theme/types').ThemeKey;
   /** 界面强调色；缺省跟随主题 */
   accentColor: import('@shared/accentColor').AccentColor;
+  /** 本机界面风格，缺省液态玻璃；default 是经典界面的持久化标识。 */
+  uiStyle: import('@shared/uiStyle').UiStyle;
   /** 是否注入 userData/user.css */
   userCssEnabled: boolean;
   /** 全局界面边框相对主题原色的不透明度，0–1；不影响文字与图标 */
@@ -303,9 +306,9 @@ export interface SettingsState {
   pastedTextFileMinChars: number;
   /** 回答完成后把连续的思考与工具调用折成一行过程摘要 */
   collapseCompletedActivity: boolean;
-  /** 这一轮还在跑时，工具和思考都结束后再把尾段折成一行；缺省关 */
+  /** 回答过程中折叠工作步骤；缺省开 */
   collapseLiveActivity: boolean;
-  /** 过程中折叠的等待秒数，1–60，缺省 5。开关关闭时界面不显示 */
+  /** 0 表示即时显示摘要，1–60 表示已完成步骤的等待秒数。 */
   liveActivityFoldDelaySec: number;
   /** 输入框上方固定显示最新 todo 清单（仍有未完成项时）；缺省 true */
   pinUnfinishedTodos: boolean;
@@ -475,6 +478,7 @@ export interface SettingsState {
   setTheme: (theme: Theme) => void;
   setThemeId: (themeId: import('@shared/theme/types').ThemeKey) => void;
   setAccentColor: (accent: import('@shared/accentColor').AccentColor) => void;
+  setUiStyle: (uiStyle: import('@shared/uiStyle').UiStyle) => void;
   setUserCssEnabled: (enabled: boolean) => void;
   setLanguage: (language: Locale) => void;
   setTerminalTheme: (theme: string) => void;

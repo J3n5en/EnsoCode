@@ -50,7 +50,7 @@ export function ComposerToolbarItems({
             data-composer-toolbar-spacer=""
           />
         ) : isComposerToolbarPinned(composerToolbar, entry) ? (
-          <span key={entry} className="contents">
+          <span key={entry} className="contents" data-composer-toolbar-item={entry}>
             {renderItem(entry)}
           </span>
         ) : null

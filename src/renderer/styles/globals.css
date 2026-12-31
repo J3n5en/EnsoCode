@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "./shared.css";
+@import "./ui-styles/liquid-glass.css";
+@import "./ui-styles/enso-sumi.css";
 
 @theme {
   --color-background: var(--background);
@@ -1290,6 +1292,21 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
   transform-box: fill-box;
   transform-origin: center;
   animation: memory-orbit-spin 88s linear infinite reverse;
+}
+
+/* 设置里的预览色块独立于当前启用的风格。 */
+[data-ui-slot="ui-style-swatch"][data-style="liquid-glass"] {
+  background: linear-gradient(145deg, #192859, #281c38 58%, #4b2c33);
+}
+
+[data-ui-slot="ui-style-swatch"][data-style="enso-sumi"] {
+  color: #1b1b1b;
+  background: #f4f0e6;
+}
+
+/* Optional circular task progress ring slot (hidden in Default; revealed by Ensō Sumi Ink) */
+[data-ui-slot='task-progress-ring'] {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

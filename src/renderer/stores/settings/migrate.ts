@@ -15,6 +15,7 @@ import {
   effectiveSubagentAllowedModes,
 } from '@shared/types/builtinTools';
 import { resolveEditMode } from '@shared/types/editMode';
+import { resolveUiStyle } from '@shared/uiStyle';
 import { resolveAutoRestartMode } from '@shared/updater/idleRestart';
 import { normalizeExaApiKey, parseWebSearchChain } from '@shared/webSearchChain';
 import { normalizeWincExecutablePath } from '@shared/winc';
@@ -68,6 +69,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     'accentColor' in source ? resolveAccentColor(source.accentColor) : current.accentColor;
   const theme =
     'themeId' in source ? { themeId: parseThemeKey(source.themeId) ?? DEFAULT_THEME_KEY } : {};
+  const uiStyle = 'uiStyle' in source ? { uiStyle: resolveUiStyle(source.uiStyle) } : {};
   const search =
     'webSearchChain' in source
       ? { webSearchChain: parseWebSearchChain(source.webSearchChain) }
@@ -137,6 +139,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...planApprovalFullText,
     ...filesShowHiddenEntries,
     ...theme,
+    ...uiStyle,
     ...('borderOpacity' in source
       ? {
           borderOpacity:

@@ -49,6 +49,24 @@ export function toolImageOf(content: readonly unknown[]): ToolImage | undefined 
 
 const num = (value: unknown) => (typeof value === 'number' ? value : null);
 
+/** ImageGen 的标题用第一条可读诊断。完整的结构化结果保留在展开区。 */
+export function imageGenerationDiagnostic(output: string | null): string | null {
+  if (!output?.trimStart().startsWith('{')) return null;
+  try {
+    const result: unknown = JSON.parse(output);
+    if (!result || typeof result !== 'object' || !('diagnostics' in result)) return null;
+    const { diagnostics } = result;
+    if (!Array.isArray(diagnostics)) return null;
+    return (
+      diagnostics
+        .find((line): line is string => typeof line === 'string' && !!line.trim())
+        ?.trim() ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
 /** image_view 的元数据文本（可能带一行追加的 <source_reference>，只认第一行 JSON） */
 export function parseImageViewFacts(output: string | null): ImageViewFacts | null {
   const line = output?.split('\n', 1)[0]?.trim();

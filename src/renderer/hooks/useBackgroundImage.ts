@@ -54,13 +54,16 @@ export function useBackgroundImage(): void {
       root.style.removeProperty('--bg-popover-alpha');
       root.style.removeProperty('--bg-code-alpha');
       root.style.removeProperty('--bg-composer-alpha');
+      root.style.removeProperty('--bg-image-blur');
+      root.style.removeProperty('--bg-image-opacity');
+      root.style.removeProperty('--bg-image-mask');
     };
 
     if (!background) {
       clear();
       return;
     }
-    const { opacity, composerOpacity, codeOpacity } = background;
+    const { opacity, blur, mask, composerOpacity, codeOpacity } = background;
 
     // 可见度在 BackgroundLayer 全局合成，前景面板不再重复铺底。
     const { panelAlpha, popoverAlpha } = backgroundAppearance(opacity);
@@ -72,6 +75,10 @@ export function useBackgroundImage(): void {
     root.style.setProperty('--bg-code-alpha', String(codeOpacity));
     // 输入框不透明度独立可调（设置项直接控制，不随可见度联动）
     root.style.setProperty('--bg-composer-alpha', String(composerOpacity));
+    // 同步暴露用户背景图参数，供实验性 UI 风格尊重用户滑块（如 blur=0 不强加全局模糊）
+    root.style.setProperty('--bg-image-blur', `${blur}px`);
+    root.style.setProperty('--bg-image-opacity', String(opacity));
+    root.style.setProperty('--bg-image-mask', String(mask));
     return clear;
   }, [background]);
 }
