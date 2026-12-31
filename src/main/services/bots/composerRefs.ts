@@ -10,6 +10,7 @@ import {
   withChatReferences,
 } from '../../../shared/bots/composerRefs';
 import { stripBotNotesUpdate } from '../../../shared/bots/notes';
+import { injectSkillConfig } from '../../../shared/skillConfig';
 import type { ProjectedMessage } from '../../../shared/types/agent';
 import type { SkillEntry } from '../../../shared/types/assets';
 import type { BotChat, GroupEntry } from '../../../shared/types/bot';
@@ -27,6 +28,8 @@ export interface ComposerRefsDeps {
   bots: Pick<BotStore, 'get'>;
   chats: Pick<BotChatStore, 'get' | 'readEntries'>;
   skills: () => readonly SkillEntry[];
+  /** 技能配置正文；由 Main 读取，renderer 不参与 */
+  readSkillConfig?: (skillDir: string) => string | undefined;
   /** 私聊成员会话的投影（当前分支） */
   sessionMessages: (conversationId: string) => Promise<readonly ProjectedMessage[]>;
   workspacePath: (chatId: string) => string | undefined;
@@ -95,10 +98,12 @@ export function createComposerRefs(deps: ComposerRefsDeps) {
     if (!entry || !deps.bots.get(botId)?.skillIds.includes(skillId)) return undefined;
     const filePath = path.join(entry.path, 'SKILL.md');
     try {
+      const raw = readFileSync(filePath, 'utf8');
+      const config = deps.readSkillConfig?.(entry.path);
       return formatSkillBlock({
         name: entry.name,
         filePath,
-        content: readFileSync(filePath, 'utf8'),
+        content: config ? injectSkillConfig(raw, config) : raw,
       });
     } catch {
       return undefined;

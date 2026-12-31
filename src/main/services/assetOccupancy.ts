@@ -7,6 +7,7 @@ import {
   type OccupancyTool,
   toolsTotalBytes,
 } from '@shared/occupancy';
+import { injectSkillConfig } from '@shared/skillConfig';
 import type {
   AssetOccupancyRow,
   InstructionEntry,
@@ -21,14 +22,17 @@ export function parseOccupancyIds(value: unknown): string[] {
 
 export function occupancyForSkills(
   ids: readonly string[],
-  catalog: readonly SkillEntry[]
+  catalog: readonly SkillEntry[],
+  readConfig?: (skillDir: string) => string | null
 ): AssetOccupancyRow[] {
   const byId = new Map(catalog.map((entry) => [entry.id, entry]));
   return ids.map((id) => {
     const entry = byId.get(id);
     if (!entry) return { id, tokens: null };
     try {
-      const content = fs.readFileSync(path.join(entry.path, 'SKILL.md'), 'utf8');
+      const raw = fs.readFileSync(path.join(entry.path, 'SKILL.md'), 'utf8');
+      const config = readConfig?.(entry.path);
+      const content = config ? injectSkillConfig(raw, config) : raw;
       return {
         id,
         tokens: estimateSkillTokens({

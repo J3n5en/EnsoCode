@@ -60,6 +60,7 @@ import {
   syncCurrentSettings,
 } from '../services/remoteRenderer/settingsSync';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
+import { deleteSkillConfig } from '../services/skillConfigStore';
 import { deleteSystemPrompt } from '../services/systemPromptStore';
 import { localUi } from '../services/uiHost';
 import type { ConversationsMovePorts, ImportProjectSessionsPorts } from './conversationsMove';
@@ -80,6 +81,7 @@ let maxWaitTimer: NodeJS.Timeout | null = null;
 let isDirty = false;
 let providerModelRefresh: ReturnType<typeof createProviderModelRefresh> | undefined;
 const pendingSystemPromptDeletes = new Set<string>();
+const pendingSkillConfigDeletes = new Set<string>();
 
 const DEBOUNCE_MS = 500;
 const MAX_WAIT_MS = 5000;
@@ -422,6 +424,18 @@ function systemPromptIds(settings: Record<string, unknown> | null): Set<string> 
   return ids;
 }
 
+function skillPathsOf(settings: Record<string, unknown> | null): Set<string> {
+  const raw = settingsStateOf(settings).skills;
+  const paths = new Set<string>();
+  if (!Array.isArray(raw)) return paths;
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const value = (item as { path?: unknown }).path;
+    if (typeof value === 'string' && value) paths.add(value);
+  }
+  return paths;
+}
+
 export function readSettings(): Record<string, unknown> | null {
   if (cachedSettings !== null) {
     return cachedSettings;
@@ -456,6 +470,17 @@ function atomicWriteSettings(data: Record<string, unknown>): boolean {
       const referenced = systemPromptIds(data);
       for (const id of pendingSystemPromptDeletes) {
         if (referenced.has(id) || deleteSystemPrompt(id).ok) pendingSystemPromptDeletes.delete(id);
+      }
+    }
+    if (pendingSkillConfigDeletes.size > 0) {
+      const referenced = skillPathsOf(data);
+      for (const skillPath of pendingSkillConfigDeletes) {
+        if (referenced.has(skillPath)) {
+          pendingSkillConfigDeletes.delete(skillPath);
+          continue;
+        }
+        deleteSkillConfig(skillPath);
+        pendingSkillConfigDeletes.delete(skillPath);
       }
     }
     return true;
@@ -582,6 +607,10 @@ function scheduleWrite(
       for (const id of systemPromptIds(previous)) {
         if (!nextPromptIds.has(id)) pendingSystemPromptDeletes.add(id);
       }
+    }
+    const nextSkillPaths = skillPathsOf(data);
+    for (const skillPath of skillPathsOf(previous)) {
+      if (!nextSkillPaths.has(skillPath)) pendingSkillConfigDeletes.add(skillPath);
     }
     cachedSettings = data;
     settingsRev++;
@@ -787,6 +816,10 @@ export function commitSettingsTransaction(
       state: currentState,
     },
   };
+  const nextSkillPaths = skillPathsOf(next);
+  for (const skillPath of skillPathsOf(latest)) {
+    if (!nextSkillPaths.has(skillPath)) pendingSkillConfigDeletes.add(skillPath);
+  }
   if (!atomicWriteSettings(next)) {
     return { ok: false, error: 'Unable to write settings.' };
   }

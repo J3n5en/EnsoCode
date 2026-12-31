@@ -117,6 +117,13 @@ describe('configCli 字段策略', () => {
       updateChannel: 'The updater reads this at startup; switch it in Settings or restart the app.',
     });
   });
+
+  it('技能配置不是设置字段，配置 CLI 不暴露也不接受', () => {
+    expect(SETTINGS_FIELDS.some((field) => /skillconfig/i.test(field))).toBe(false);
+    const schema = describeConfig({}, SETTINGS_FIELDS);
+    expect(schema.keys.some((key) => /skillconfig/i.test(key.path))).toBe(false);
+    expect(planSet({}, 'skillConfigs', { a: 'b' }, SETTINGS_FIELDS).ok).toBe(false);
+  });
 });
 
 describe('docs/config-cli.md 与 CLI_FIELD_POLICY 一致', () => {

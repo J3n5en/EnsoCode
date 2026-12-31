@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { MAX_SKILL_CONFIG_BYTES } from '@shared/skillConfig';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -89,6 +90,10 @@ describe('ASSETS_SKILL_READ / ASSETS_SKILL_REVEAL 只认登记的技能条目', 
     mocks.handlers.get(IPC_CHANNELS.ASSETS_SKILL_READ)?.({}, ...args);
   const reveal = (...args: unknown[]) =>
     mocks.handlers.get(IPC_CHANNELS.ASSETS_SKILL_REVEAL)?.({}, ...args);
+  const readConfig = (...args: unknown[]) =>
+    mocks.handlers.get(IPC_CHANNELS.ASSETS_SKILL_CONFIG_READ)?.({}, ...args);
+  const writeConfig = (...args: unknown[]) =>
+    mocks.handlers.get(IPC_CHANNELS.ASSETS_SKILL_CONFIG_WRITE)?.({}, ...args);
 
   beforeEach(() => {
     tmp = mkdtempSync(path.join(os.tmpdir(), 'enso-skill-menu-'));
@@ -170,5 +175,27 @@ describe('ASSETS_SKILL_READ / ASSETS_SKILL_REVEAL 只认登记的技能条目', 
   it('未登记的 id 不定位任何文件', () => {
     expect(reveal('skill-x')).toEqual({ ok: false, error: 'not-found' });
     expect(mocks.showItemInFolder).not.toHaveBeenCalled();
+  });
+
+  it('按技能 id 读写配置，额外路径参数不被采信', () => {
+    expect(readConfig('skill-1')).toEqual({ ok: true, content: '' });
+    expect(writeConfig('skill-1', 'Use the checklist.')).toEqual({
+      ok: true,
+      bytes: Buffer.byteLength('Use the checklist.'),
+    });
+    expect(readConfig('skill-1', path.join(outside, 'secret.md'))).toEqual({
+      ok: true,
+      content: 'Use the checklist.',
+    });
+    expect(writeConfig('skill-x', 'x')).toEqual({ ok: false, error: 'not-found' });
+    expect(readConfig('skill-x')).toEqual({ ok: false, error: 'not-found' });
+  });
+
+  it('配置写入拒绝非字符串与超限内容', () => {
+    expect(writeConfig('skill-1', 123)).toEqual({ ok: false, error: 'invalid-content' });
+    expect(writeConfig('skill-1', 'x'.repeat(MAX_SKILL_CONFIG_BYTES + 1))).toEqual({
+      ok: false,
+      error: 'too-large',
+    });
   });
 });

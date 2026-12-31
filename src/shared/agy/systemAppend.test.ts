@@ -294,7 +294,7 @@ describe('skillReadRoots', () => {
       const hidden = write('hidden/secret/SKILL.md');
       const roots = skillReadRoots([
         { name: 'review', description: 'r', filePath: review },
-        { name: 'note', description: 'n', filePath: single },
+        { name: 'note', description: 'n', filePath: single, baseDir: path.dirname(single) },
         { name: 'secret', description: 's', filePath: hidden, disableModelInvocation: true },
       ]);
       expect(fsReadAllowed(review, roots)).toBe(true);
@@ -303,6 +303,36 @@ describe('skillReadRoots', () => {
       expect(fsReadAllowed(sibling, roots)).toBe(false);
       expect(fsReadAllowed(hidden, roots)).toBe(false);
       expect(skillReadRoots([])).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('overlay 技能同时放开 overlay 文件与原 baseDir', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'skill-roots-overlay-'));
+    try {
+      const write = (relative: string) => {
+        const file = path.join(root, relative);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, 'x');
+        return file;
+      };
+      const original = write('skills/review/SKILL.md');
+      const reference = write('skills/review/references/checklist.md');
+      const overlay = write('overlays/session/key/SKILL.md');
+      const sibling = write('overlays/session/other/SKILL.md');
+      const roots = skillReadRoots([
+        {
+          name: 'review',
+          description: 'r',
+          filePath: overlay,
+          baseDir: path.dirname(original),
+        },
+      ]);
+      expect(fsReadAllowed(overlay, roots)).toBe(true);
+      expect(fsReadAllowed(original, roots)).toBe(true);
+      expect(fsReadAllowed(reference, roots)).toBe(true);
+      expect(fsReadAllowed(sibling, roots)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

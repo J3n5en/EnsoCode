@@ -227,6 +227,8 @@ import type {
   PairStatus,
   ProviderApiConfig,
   RecentProject,
+  SkillConfigReadResult,
+  SkillConfigWriteResult,
   SkillDocumentResult,
   SshConnection,
   SshHostKeyChallenge,
@@ -1320,6 +1322,11 @@ const electronAPI = {
     /** 读技能的 SKILL.md：正文与绝对路径都由 Main 按登记条目推导，renderer 不拼路径 */
     readSkillDocument: (id: string): Promise<SkillDocumentResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.ASSETS_SKILL_READ, id),
+    /** 读写技能配置：Main 按技能 id 推导配置文件路径，renderer 不传路径 */
+    readSkillConfig: (id: string): Promise<SkillConfigReadResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ASSETS_SKILL_CONFIG_READ, id),
+    writeSkillConfig: (id: string, content: string): Promise<SkillConfigWriteResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.ASSETS_SKILL_CONFIG_WRITE, id, content),
     /** 在文件管理器中定位技能目录内的文件；rel 缺省为 SKILL.md，越出目录一律拒绝 */
     revealSkillFile: (
       id: string,

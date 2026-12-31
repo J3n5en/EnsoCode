@@ -195,6 +195,7 @@ export const PRODUCT_SURFACE_INVENTORY = {
   'skills.toggle': { domain: 'skills', kind: 'setting', label: 'Enable or disable skill' },
   'skills.remove': { domain: 'skills', kind: 'action', label: 'Remove skill registration' },
   'skills.read-document': { domain: 'skills', kind: 'action', label: 'Read a skill SKILL.md' },
+  'skills.config': { domain: 'skills', kind: 'setting', label: 'Configure a skill' },
   'skills.reveal': {
     domain: 'skills',
     kind: 'action',

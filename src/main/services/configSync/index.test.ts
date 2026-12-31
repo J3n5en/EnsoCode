@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { writeSkillConfig } from '../skillConfigStore';
 import { decodeBundle, encodeBundle, validateBundle } from './codec';
 import { CONFIG_SYNC_FIELD_POLICY, SYNC_FIELDS } from './index';
 import type { ConfigSyncBundle } from './types';
@@ -1041,6 +1042,39 @@ describe('config sync preset system prompt resources', () => {
       });
     } finally {
       clearModelFixtures();
+      rmSync(file, { force: true });
+    }
+  });
+
+  it('技能配置只留在本机，不进入配置同步导出包', async () => {
+    const skillDir = join(userData, 'config-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), '# private skill');
+    settings.patchSettingsState('skills', [
+      {
+        id: 'config-skill',
+        name: 'Config skill',
+        description: '',
+        path: skillDir,
+        source: 'local',
+        enabled: true,
+      },
+    ]);
+    writeSkillConfig(skillDir, 'SECRET-SKILL-CONFIG-TEXT');
+    const file = join(userData, 'with-skill-config.enso-config');
+    try {
+      await expect(
+        service.exportConfigToPath({ includeSecrets: true, password: 'correct horse' }, file)
+      ).resolves.toMatchObject({ ok: true });
+      const decoded = await decodeBundle(readFileSync(file), 'correct horse');
+      expect(JSON.stringify(decoded)).not.toContain('SECRET-SKILL-CONFIG-TEXT');
+      const skill = decoded.resources.skills.find((item) => item.id === 'config-skill');
+      expect(skill).toBeDefined();
+      const skillMd = skill!.files.find((item) => item.path === 'SKILL.md');
+      expect(Buffer.from(skillMd!.content, 'base64').toString('utf8')).toBe('# private skill');
+      expect(decoded.state).not.toHaveProperty('skillConfigs');
+    } finally {
+      settings.patchSettingsState('skills', []);
       rmSync(file, { force: true });
     }
   });

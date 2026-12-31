@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { estimateSkillTokens, estimateToolsTotal, toolsTotalBytes } from '@shared/occupancy';
+import { injectSkillConfig } from '@shared/skillConfig';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   occupancyForBuiltinTools,
@@ -85,6 +86,38 @@ describe('occupancyForSkills', () => {
   it('不采信 catalog 以外的路径，只按 id 解析', () => {
     const rows = occupancyForSkills(['../etc'], []);
     expect(rows).toEqual([{ id: '../etc', tokens: null }]);
+  });
+
+  it('有技能配置时按注入后的正文估算占用', () => {
+    const skillDir = path.join(tmp, 'configured');
+    fs.mkdirSync(skillDir);
+    const content = '---\nname: configured\n---\n\nbody';
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), content);
+    const config = 'Use the checklist.';
+    const rows = occupancyForSkills(
+      ['configured'],
+      [
+        {
+          id: 'configured',
+          name: 'configured',
+          description: 'd',
+          path: skillDir,
+          source: 'test',
+          enabled: true,
+        },
+      ],
+      () => config
+    );
+    expect(rows).toEqual([
+      {
+        id: 'configured',
+        tokens: estimateSkillTokens({
+          name: 'configured',
+          description: 'd',
+          content: injectSkillConfig(content, config),
+        }),
+      },
+    ]);
   });
 });
 
