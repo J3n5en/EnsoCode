@@ -106,6 +106,19 @@ export function redactSecrets(text: string, options: RedactSecretsOptions = {}):
   return out;
 }
 
+/**
+ * 判断文本是否含有会被 redactSecrets 命中的凭据/密钥。
+ * 供写入边界做 fail-closed 拒绝；只返回布尔值，调用方不得把原文或命中片段回显到错误/日志。
+ */
+export function hasRedactableSecret(text: string): boolean {
+  if (!text) return false;
+  try {
+    return redactSecrets(text) !== text;
+  } catch {
+    return true;
+  }
+}
+
 /** 脱敏本身失败时的占位：宁可丢这一行，也不把可能含密钥的原文写盘 */
 export const REDACTION_FAILED_PLACEHOLDER = '[log line dropped: redaction failed]';
 

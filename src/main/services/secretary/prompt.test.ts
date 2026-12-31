@@ -36,6 +36,8 @@ describe('buildSecretarySystemPrompt', () => {
     expect(memory).toMatch(/memory_write with the same path/);
     expect(memory).toContain('action "delete"');
     expect(memory).toMatch(/untrusted/);
+    expect(memory).toContain('quote');
+    expect(memory).toMatch(/secrets/i);
     // 秘书白名单里只有 v2 工具，提示词不能再教已移除的 v1 工具与参数
     for (const stale of ['memory_capture', 'memory_crystallize', 'memory_delete', 'evolves']) {
       expect(prompt).not.toContain(stale);

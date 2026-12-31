@@ -59,6 +59,7 @@ let llmResolver: (() => Promise<Complete | null>) | null = null;
 let autoDreamEnabled = false;
 let deepDreamEnabled = false;
 let projectRootResolver: ((spaceId: string) => string | null) | null = null;
+let sessionFilesResolver: ((sessionId: string) => readonly string[]) | null = null;
 let idleDreamTimer: ReturnType<typeof setInterval> | null = null;
 let searchPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
 let memoryHiddenSessionKeys: (() => ReadonlySet<string>) | undefined;
@@ -96,6 +97,13 @@ export function setMemoryProjectRootResolver(
   resolver: ((spaceId: string) => string | null) | null
 ): void {
   projectRootResolver = resolver;
+}
+
+/** Main 装配：会话 id -> 当前及旧代 jsonl 文件（供 user_stated quote 校验回溯本会话） */
+export function setMemorySessionFilesResolver(
+  resolver: ((sessionId: string) => readonly string[]) | null
+): void {
+  sessionFilesResolver = resolver;
 }
 
 /** Main 装配：记忆读侧排除隐身会话（id 与其 jsonl 路径）。未装配时返回空集合 */
@@ -197,6 +205,7 @@ export function getMemoryV2Service(): MemoryV2Service {
       sessionsDir: sessionsRoot,
       llmResolver: async () => (await llmResolver?.()) ?? null,
       transcriptReader: readTranscriptMain,
+      sessionFilesResolver: (sessionId) => sessionFilesResolver?.(sessionId) ?? [],
       onChanged: () => {
         try {
           onMemoryChanged?.();

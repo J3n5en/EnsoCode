@@ -12,6 +12,11 @@ import type {
   MemoryStats,
 } from '@shared/memory/dto';
 import { lintMemoryWorkspace, stripBrokenMemoryLinks } from '@shared/memory/lint';
+import {
+  MEMORY_QUOTE_MIN_CHARS,
+  memoryQuoteMatchesAnyUserMessage,
+  normalizeMemoryQuoteText,
+} from '@shared/memory/quoteVerification';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import type {
   MemoryV2DiffRecordWithProvenance,
@@ -92,6 +97,8 @@ const AUTO_DREAM_FAILURE_COOLDOWN_MAX_MS = 6 * 3_600_000;
 export const MEMORY_READ_MAX_CHARS = 6_000;
 /** 单次 `memory_search` / 秘书派发召回自动记录命中的 Top-N 篇数 */
 const SEARCH_USAGE_RECORD_TOP_K = 3;
+/** user_stated quote 校验最多回溯的可见会话数（当前会话文件始终优先） */
+const MAX_QUOTE_SOURCE_SESSIONS = 80;
 
 export interface DreamRunInput {
   pendingCount: number;
@@ -327,6 +334,8 @@ export interface MemoryV2ServiceDeps {
   sessionsDir: () => string;
   llmResolver: () => Promise<Complete | null>;
   transcriptReader: (sessionFile: string) => Promise<TranscriptMessage[]>;
+  /** 会话 id -> 当前及旧代 jsonl 文件；未注入时退回 session_cursors 里已登记的会话 */
+  sessionFilesResolver?: (sessionId: string) => readonly string[];
   onChanged: () => void;
   isAutoDreamEnabled: () => boolean;
   isDeepDreamEnabled?: () => boolean;
@@ -523,6 +532,55 @@ export class MemoryV2Service {
     try {
       this.deps.onChanged();
     } catch {}
+  }
+
+  /**
+   * user_stated 写入前校验 quote：必须是当前会话（含旧代）或可见空间会话里
+   * 某条真实用户消息的精确子串；宿主注入块、助手消息、不可见/隐身会话不算。
+   */
+  private async verifyUserStatedQuote(
+    quote: string,
+    ctx: MemorySpaceContext,
+    authoritativeSessionId: string | undefined
+  ): Promise<boolean> {
+    const candidateFiles: string[] = [];
+    const seen = new Set<string>();
+    const addFile = (file: string | null | undefined) => {
+      if (!file) return;
+      const resolved = path.resolve(file);
+      if (seen.has(resolved)) return;
+      seen.add(resolved);
+      candidateFiles.push(resolved);
+    };
+
+    if (authoritativeSessionId) {
+      for (const file of this.deps.sessionFilesResolver?.(authoritativeSessionId) ?? []) {
+        addFile(file);
+      }
+    }
+
+    const allowed = this.sessionFilesFor(resolveTargetSpace(undefined, undefined, ctx, false));
+    if (authoritativeSessionId) {
+      for (const file of allowed) {
+        if (file.sessionId === authoritativeSessionId) addFile(file.filePath);
+      }
+    }
+    const others = allowed
+      .filter((file) => !authoritativeSessionId || file.sessionId !== authoritativeSessionId)
+      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+    for (const file of others.slice(0, MAX_QUOTE_SOURCE_SESSIONS)) addFile(file.filePath);
+
+    for (const file of candidateFiles) {
+      let messages: TranscriptMessage[];
+      try {
+        messages = await this.deps.transcriptReader(file);
+      } catch {
+        continue;
+      }
+      const userTexts = messages.filter((m) => m.role === 'user').map((m) => m.text);
+      if (memoryQuoteMatchesAnyUserMessage(quote, userTexts)) return true;
+    }
+    return false;
   }
 
   /** 这些 space 里可供检索与注入的会话；隐身会话一律不含 */
@@ -779,6 +837,41 @@ export class MemoryV2Service {
       const rawSource = asNonEmptyString(params.source)?.toLowerCase();
       const explicitSource: 'observed' | 'user_stated' | undefined =
         rawSource === 'user_stated' || rawSource === 'observed' ? rawSource : undefined;
+      const quote = asNonEmptyString(params.quote);
+      const existingSource = isNewPath ? undefined : store.readDoc(spaceId, relPath)?.source;
+      const requiresUserQuote =
+        explicitSource === 'user_stated' ||
+        (explicitSource === undefined && existingSource === 'user_stated');
+      if (requiresUserQuote) {
+        if (!quote) {
+          return {
+            status: 'rejected',
+            error:
+              'Rejected: source="user_stated" requires `quote` — an exact excerpt (at least ' +
+              `${MEMORY_QUOTE_MIN_CHARS} characters) from a real user message in this session ` +
+              '(or a visible session transcript). Memory was not saved.',
+          };
+        }
+        if (normalizeMemoryQuoteText(quote).replace(/\s+/g, '').length < MEMORY_QUOTE_MIN_CHARS) {
+          return {
+            status: 'rejected',
+            error:
+              `Rejected: \`quote\` is too short — provide at least ${MEMORY_QUOTE_MIN_CHARS} ` +
+              'characters of the user’s own wording. Memory was not saved.',
+          };
+        }
+        const authoritativeSessionId = ctx.sessionId ?? ctx.secretary?.sessionId;
+        const matched = await this.verifyUserStatedQuote(quote, ctx, authoritativeSessionId);
+        if (!matched) {
+          return {
+            status: 'rejected',
+            error:
+              'Rejected: `quote` does not match any real user message in this session or its ' +
+              'visible session transcripts. Copy the user’s exact wording into `quote` and retry. ' +
+              'Memory was not saved.',
+          };
+        }
+      }
       const rawStatus = asNonEmptyString(params.status)?.toLowerCase();
       const explicitStatus: MemoryV2Status | undefined = isMemoryV2Status(rawStatus)
         ? rawStatus

@@ -191,6 +191,36 @@ describe('Memory v2 agent tools', () => {
     expect(sessionSearch?.description).not.toContain('transcript_read');
   });
 
+  it('memory_write 在 source=user_stated 时要求 quote，并归一化 user_quote 别名', async () => {
+    const invoker = new MemoryInvoker(IDENTITY, (req) => {
+      queueMicrotask(() =>
+        invoker.resolve({ requestId: req.requestId, ok: true, result: { ok: true } })
+      );
+    });
+    const tools = Object.fromEntries(createMemoryTools(invoker).map((t) => [t.name, t]));
+    const writeTool = tools.memory_write;
+    const prepared = writeTool.prepareArguments?.({
+      path: 'preferences/a.md',
+      content: '只用 pnpm。',
+      source: 'user_stated',
+      user_quote: '  以后只用 pnpm  ',
+    }) as Record<string, unknown>;
+    expect(prepared).toMatchObject({ source: 'user_stated', quote: '以后只用 pnpm' });
+    expect(
+      (writeTool.parameters as { properties?: Record<string, unknown> }).properties
+    ).toHaveProperty('quote');
+
+    await expect(
+      writeTool.execute(
+        '1',
+        { path: 'preferences/a.md', content: '只用 pnpm。', source: 'user_stated' } as never,
+        undefined,
+        undefined,
+        CTX
+      )
+    ).rejects.toThrow('quote is required');
+  });
+
   it('prepareArguments 严格满足各工具 JSON Schema（additionalProperties: false、枚举与类型校验）', () => {
     const invoker = new MemoryInvoker(IDENTITY, vi.fn());
     const regularTools = Object.fromEntries(createMemoryTools(invoker).map((t) => [t.name, t]));
