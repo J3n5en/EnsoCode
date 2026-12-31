@@ -183,7 +183,10 @@ export function TaskBar({ sessionId, tasks, subagents, readOnly }: TaskBarProps)
   return (
     <div data-enso="task-bar" className="relative mb-1.5 select-text">
       {(openTask || openAgent) && (
-        <div className="absolute bottom-full left-0 right-0 z-30 mb-1.5 rounded-xl border bg-card shadow-float">
+        <div
+          data-ui-slot="task-log-popover"
+          className="absolute bottom-full left-0 right-0 z-30 mb-1.5 rounded-xl border bg-popover shadow-float"
+        >
           <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs">
             <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">
               {openTask ? openTask.command : openAgent?.description}

@@ -3,6 +3,7 @@ import type { CleanupItem, ProposalStatus, SecretaryProposal } from '@shared/typ
 import { ChevronRight } from 'lucide-react';
 import * as React from 'react';
 import { lazy, Suspense, useEffect } from 'react';
+import { EnsoCard, type EnsoStatusTone } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { modelLabel } from '@/lib/modelLabel';
 import { cn } from '@/lib/utils';
@@ -70,11 +71,38 @@ const PROFILE_STATUS_LABELS: Record<ProposalStatus, string> = {
   succeeded: 'Profile saved',
 };
 
-/** 工作台里待处理的提案要醒目：警告色细边 + 淡底 */
-function cardClass(prominent?: boolean): string {
-  return cn(
-    'mb-1 w-full rounded-lg border px-2.5 py-2',
-    prominent ? 'border-warning/40 bg-warning/5' : 'border-border/60 bg-muted/20'
+function proposalAccentTone(status: ProposalStatus, prominent?: boolean): EnsoStatusTone {
+  if (status === 'executing') return 'running';
+  if (status === 'succeeded') return 'ok';
+  if (status === 'failed' || status === 'rejected') return 'error';
+  if (status === 'expired') return 'neutral';
+  return prominent ? 'warning' : 'pending';
+}
+
+/** 2B Compact Rail Craft 决策卡外壳：左侧 2px 语义色条 + 统一圆角与内边距 */
+function ProposalCardShell({
+  status,
+  kind,
+  prominent,
+  className,
+  children,
+}: {
+  status: ProposalStatus;
+  kind?: string;
+  prominent?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <EnsoCard
+      variant="rail"
+      accent={proposalAccentTone(status, prominent)}
+      data-enso="secretary-proposal"
+      data-kind={kind}
+      className={cn('mb-1.5 w-full py-2.5 pr-3 pl-4', prominent && 'border-warning/45', className)}
+    >
+      {children}
+    </EnsoCard>
   );
 }
 
@@ -116,12 +144,13 @@ export function SecretaryProposalRow({
   // 状态推送还没到时只占位：卡片不能把这一行吞掉
   if (!shown) {
     return (
-      <div
-        data-enso="secretary-proposal"
-        className={cn(cardClass(prominent), 'text-[11px] text-muted-foreground')}
+      <ProposalCardShell
+        status="pending"
+        prominent={prominent}
+        className="text-[11px] text-muted-foreground"
       >
         {t('Waiting for your confirmation')}
-      </div>
+      </ProposalCardShell>
     );
   }
   const card = shown;
@@ -141,7 +170,7 @@ export function SecretaryProposalRow({
   const hasMorePrompt = fullPrompt.length > 0 && fullPrompt !== title;
 
   return (
-    <div data-enso="secretary-proposal" className={cardClass(prominent)}>
+    <ProposalCardShell status={card.status} prominent={prominent}>
       <div className="flex items-center gap-2 text-xs">
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           {t('Dispatch')}
@@ -222,7 +251,7 @@ export function SecretaryProposalRow({
           </span>
         )}
       </div>
-    </div>
+    </ProposalCardShell>
   );
 }
 
@@ -253,7 +282,7 @@ function ProjectProposalCard({
   const failed = proposal.status === 'failed';
 
   return (
-    <div data-enso="secretary-proposal" data-kind="project" className={cardClass(prominent)}>
+    <ProposalCardShell status={proposal.status} kind="project" prominent={prominent}>
       <div className="flex items-center gap-2 text-xs">
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           {t('Project')}
@@ -303,7 +332,7 @@ function ProjectProposalCard({
           </span>
         )}
       </div>
-    </div>
+    </ProposalCardShell>
   );
 }
 
@@ -330,7 +359,7 @@ function ProfileProposalCard({
   );
 
   return (
-    <div data-enso="secretary-proposal" data-kind="profile" className={cardClass(prominent)}>
+    <ProposalCardShell status={proposal.status} kind="profile" prominent={prominent}>
       <div className="flex items-center gap-2 text-xs">
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           {t('Profile')}
@@ -402,7 +431,7 @@ function ProfileProposalCard({
           )}
         </div>
       )}
-    </div>
+    </ProposalCardShell>
   );
 }
 
@@ -440,7 +469,7 @@ function TakeoverProposalCard({
   const failed = proposal.status === 'failed';
 
   return (
-    <div data-enso="secretary-proposal" data-kind="takeover" className={cardClass(prominent)}>
+    <ProposalCardShell status={proposal.status} kind="takeover" prominent={prominent}>
       <div className="flex items-center gap-2 text-xs">
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           {t('Take over')}
@@ -482,7 +511,7 @@ function TakeoverProposalCard({
           </span>
         )}
       </div>
-    </div>
+    </ProposalCardShell>
   );
 }
 
@@ -543,7 +572,7 @@ function ToolProposalCard({
   const failed = proposal.status === 'failed';
 
   return (
-    <div data-enso="secretary-proposal" data-kind="tool" className={cardClass(prominent)}>
+    <ProposalCardShell status={proposal.status} kind="tool" prominent={prominent}>
       <div className="flex items-center gap-2 text-xs">
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           {t('Tool')}
@@ -603,7 +632,7 @@ function ToolProposalCard({
           </span>
         )}
       </div>
-    </div>
+    </ProposalCardShell>
   );
 }
 
@@ -622,7 +651,7 @@ function SkillProposalCard({
   const failed = proposal.status === 'failed';
 
   return (
-    <div data-enso="secretary-proposal" data-kind="skill" className={cardClass(prominent)}>
+    <ProposalCardShell status={proposal.status} kind="skill" prominent={prominent}>
       <div className="flex items-center gap-2 text-xs">
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           {t('Skill')}
@@ -668,7 +697,7 @@ function SkillProposalCard({
           </span>
         )}
       </div>
-    </div>
+    </ProposalCardShell>
   );
 }
 
@@ -726,7 +755,7 @@ function CleanupProposalCard({
   }, {});
 
   return (
-    <div data-enso="secretary-proposal" data-kind="cleanup" className={cardClass(prominent)}>
+    <ProposalCardShell status={proposal.status} kind="cleanup" prominent={prominent}>
       <div className="flex items-center gap-2 text-xs">
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           {t('Clean up')}
@@ -804,6 +833,6 @@ function CleanupProposalCard({
           </span>
         )}
       </div>
-    </div>
+    </ProposalCardShell>
   );
 }

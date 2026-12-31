@@ -32,14 +32,14 @@ pnpm showcase
 
 | 分类 | 数量 | 已完成 | 说明 |
 | --- | ---: | ---: | --- |
-| A. 核心聊天工具行与专有展开视图 | 14 | 2 | `TimelineRow.tsx` 内置工具行、代码/终端/Diff/记忆/子代理/提问视图 |
+| A. 核心聊天工具行与专有展开视图 | 14 | 0 | `TimelineRow.tsx` 内置工具行、代码/终端/Diff/记忆/子代理/提问视图 |
 | B. 结构化工具卡片（ToolCallCards） | 10 | 1 | `ToolCallCard.tsx` + `lib/toolCards/render.ts`（`task_settle` + 秘书/MCP/自定义工具） |
 | C. 时间线辅助与插件卡片 | 6 | 0 | 后台任务收尾、排队会话、插件产出、目标续跑、折叠注入 |
-| D. Bot 与秘书专属卡片 | 8 | 0 | 秘书提案、待办分拣、Telegram 入站、Bot 注入/委派/记忆审批/例程/产物 |
+| D. Bot 与秘书专属卡片 | 8 | 1 | 秘书提案、待办分拣、Telegram 入站、Bot 注入/委派/记忆审批/例程/产物 |
 | E. 输入区、选择器与操作条 | 8 | 0 | 模型选择器、设置页模型选择器、预设/审批选择器、ApprovalBar/AskBar/PlanBar/GoalBar/RetryBar/StatsLine/Composer |
 | F. 左侧边栏与右侧边栏 | 7 | 0 | 主侧栏（展开/收起）、秘书侧栏区、NavRail、文件树、会话变更、Git 变更/历史、工作流与终端 |
 | G. 设置页面 | 17 | 0 | 设置页整页壳 + 16 个核心设置模块（通用/外观/服务商/虚拟模型/子代理/预设/工具/MCP/Skills/记忆/秘书/用量/设备/快捷键/工作流/插件） |
-| **合计** | **70** | **3** | |
+| **合计** | **70** | **2** | |
 
 ---
 
@@ -52,7 +52,7 @@ pnpm showcase
 | `[ ]` | `core-write` | `write`（`ReadFileView`） | `src/renderer/components/chat/TimelineRow.tsx`, `ReadFileView.tsx` | running / ok / error / 写入内容预览 | 与 `read` / `edit` 共享文件卡片视觉语言 |
 | `[ ]` | `core-bash` | `bash` / `powershell`（`TerminalOutput` + `RtkToolStatsBar` + `ApprovalReviewBar` + `ShellFailureBadge` + `DcgWarningBadge`） | `src/renderer/components/chat/TimelineRow.tsx`, `TerminalOutput.tsx`, `RtkToolStatsBar.tsx`, `ApprovalReviewBar.tsx` | running / ok / error / 后台移交 / RTK / 代审 / 失败分类 / DCG 警告 | 高频核心卡片，需重点优化信息层级 |
 | `[ ]` | `core-sandbox` | `exec` / `codemode`（`SandboxOutput`） | `src/renderer/components/chat/TimelineRow.tsx` | running / ok / 嵌套调用摘要 / 嵌套待审批 | 沙箱代码与调用链视觉整合 |
-| `[x]` | `core-image-view` | `image_view`（`ToolImagePreview` / `ImageViewPlaceholder`） | `src/renderer/components/chat/ToolImagePreview.tsx` | 成功 / 手动收起占位 / 批量收起菜单 | 预览卡片按图片宽度排列，保留尺寸和放大入口 |
+| `[ ]` | `core-image-view` | `image_view`（`ToolImagePreview` / `ImageViewPlaceholder`） | `src/renderer/components/chat/ToolImagePreview.tsx` | 成功 / 手动收起占位 / 批量收起菜单 | 预览卡片按图片宽度排列，保留尺寸和放大入口 |
 | `[ ]` | `core-search-web` | `grep` / `find` / `ls` / `tool_search` / `web_search` / `web_fetch` | `src/renderer/components/chat/TimelineRow.tsx` | running / ok / error / compact 只读样式 | 纯文本输出升级为结构化命中摘要 |
 | `[ ]` | `core-browser` | `browser_*`（导航/点击/快照/截图等） | `src/renderer/components/chat/TimelineRow.tsx` | running / ok / error / 带截图预览 | 浏览器操作序列可读性优化 |
 | `[ ]` | `core-todo` | `todo`（`TodoRow` / `TodoList` / `TodoProgress`） | `src/renderer/components/chat/TimelineRow.tsx`, `TodoBar.tsx` | 进行中清单 / 全部完成 / 清空单行 | 清单卡片与进度条视觉统一 |
@@ -60,7 +60,7 @@ pnpm showcase
 | `[ ]` | `core-ask-user` | `ask_user`（`AskUserResult`） | `src/renderer/components/chat/AskUserResult.tsx` | 等待回答 / 已选预设选项 / 自定义回答 / 超时默认 | 与底部 `AskBar` 保持视觉一致 |
 | `[ ]` | `core-subagent` | `subagent`（`SubagentResult` / `SubagentWaitProgress` / `SubagentNotices`） | `src/renderer/components/chat/SubagentResult.tsx`, `TimelineRow.tsx` | spawn / report / wait / list / error / 通知条 | 多子代理状态行与报告折叠层次 |
 | `[ ]` | `core-memory` | `memory_search` / `memory_read` / `memory_write` / `memory_capture` / `session_search` / `TurnMemoryReceiptRow` | `src/renderer/components/chat/MemorySearchResults.tsx`, `MemoryReceiptRow.tsx` | 检索命中 / 全文读取 / 写入回执 / 轮末记忆变更条 | 记忆类操作统一视觉语言 |
-| `[x]` | `core-tool-group` | `ToolGroupRow` / `WorkflowPresetInvocation` | `src/renderer/components/chat/TimelineRow.tsx` | 过程折叠组 / 探索组 / 静默巡检 / 工作流触发卡 | 工作过程摘要可展开，运行中保留状态与失败计数 |
+| `[ ]` | `core-tool-group` | `ToolGroupRow` / `WorkflowPresetInvocation` | `src/renderer/components/chat/TimelineRow.tsx` | 过程折叠组 / 探索组 / 静默巡检 / 工作流触发卡 | 工作过程摘要可展开，运行中保留状态与失败计数 |
 
 ---
 
@@ -68,7 +68,7 @@ pnpm showcase
 
 | 进度 | Story ID | 组件 / 工具 | 源码位置 | 现有状态覆盖 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| `[x]` | `card-shell` | 通用卡片壳与块原语（`ToolCallCards` / `NestedCard` / `StatusBadge` / `markdown` / `note` / `error` / `prompt` / `session` / `kv` / `diff` / `list` / `image`） | `src/renderer/components/chat/ToolCallCard.tsx`, `src/renderer/lib/toolCards/types.ts` | 普通态 / framed 秘书边框态 / grouped 折叠态 / 各类状态徽标 | 已切换至 2B `EnsoCard variant="rail"` 底座，保留全部既有功能与钩子 |
+| `[x]` | `card-shell` | 通用卡片壳与块原语（`ToolCallCards` / `NestedCard` / `StatusBadge` / `markdown` / `note` / `error` / `prompt` / `session` / `kv` / `diff` / `list` / `image`） | `src/renderer/components/chat/ToolCallCard.tsx`, `src/renderer/lib/toolCards/types.ts` | 普通态 / framed 秘书边框态 / grouped 折叠态 / 各类状态徽标 | 已切换至 2B `EnsoCard variant="rail"` + `EnsoStatusPill` 底座，保留全部既有功能与钩子 |
 | `[ ]` | `card-task-settle` | `task_settle`（后台任务收尾表态） | `src/renderer/lib/toolCards/render.ts` | 单任务 / 多任务 stop & keep 列表 / error | **所有会话通用**的唯一结构化工具卡片 |
 | `[ ]` | `card-session-dispatch` | `session_create` / `todo_item_dispatch` / `session_stop` / `session_task_stop` | `src/renderer/lib/toolCards/render.ts` | 创建成功 / 等待确认 / 已停止 / 分组聚合 | 秘书派活与控制会话卡片 |
 | `[ ]` | `card-session-send` | `session_send` / `session_answer` / `session_list` / `session_read` | `src/renderer/lib/toolCards/render.ts` | 单条发送 / 连续同名聚合（`cardPeers`）/ 已回答 / 会话阅读 | 跨会话通信与读取卡片 |
@@ -98,7 +98,7 @@ pnpm showcase
 
 | 进度 | Story ID | 组件 / 工具 | 源码位置 | 现有状态覆盖 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| `[ ]` | `extra-secretary-proposal` | `SecretaryProposalRow` | `src/renderer/components/secretary/SecretaryProposalRow.tsx` | pending / approved / rejected / executing / failed | 含操作按钮、Diff 审阅、依赖说明 |
+| `[x]` | `extra-secretary-proposal` | `SecretaryProposalRow` | `src/renderer/components/secretary/SecretaryProposalRow.tsx` | pending / approved / rejected / executing / failed | 已切换至 2B `EnsoCard variant="rail"` 决策卡外壳，保留全部 7 类提案交互与钩子 |
 | `[ ]` | `—` | `SecretaryTodoTriageSummary` | `src/renderer/components/secretary/SecretaryTodoTriageSummary.tsx` | 批量待办分拣结果汇总 | 依赖秘书 board 批次上下文 |
 | `[ ]` | `extra-telegram-inbound` | `TelegramInboundCard` | `src/renderer/components/secretary/TelegramInboundCard.tsx` | Telegram / 其他外部渠道入站消息 / 附带图片 | 外部消息来源卡片 |
 | `[ ]` | `extra-injected-message` | `InjectedMessageCard` | `src/renderer/components/bots/InjectedMessageCard.tsx` | routine / group / delegation-task / delegation-result / retry / check-failed | Bot 侧多种系统注入卡片 |

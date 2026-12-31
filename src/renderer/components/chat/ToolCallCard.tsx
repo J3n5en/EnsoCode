@@ -1,5 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import { type CSSProperties, useCallback, useEffect, useState } from 'react';
+import { EnsoCard, EnsoStatusPill, type EnsoStatusTone } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import {
   aggregateState,
@@ -25,6 +26,20 @@ import { ImageViewPlaceholder, ToolImagePreview } from './ToolImagePreview';
 import { useRowCollapseMemory } from './toolRowCollapse';
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>;
+
+function toEnsoStatusTone(tone: ToolCardStatus['tone']): EnsoStatusTone {
+  if (tone === 'error') return 'error';
+  if (tone === 'ok') return 'ok';
+  if (tone === 'queued' || tone === 'pending') return 'pending';
+  return 'neutral';
+}
+
+function cardAccentTone(card: ToolCardView): EnsoStatusTone {
+  if (card.status) return toEnsoStatusTone(card.status.tone);
+  if (card.state === 'error') return 'error';
+  if (card.state === 'running') return 'running';
+  return 'ok';
+}
 
 /** 看图卡片默认展开，图直接摆在时间线上；点卡片头收起 */
 const showsImage = (card: ToolCardView): boolean =>
@@ -186,7 +201,7 @@ export function ToolCallCards({
           {single?.status ? <StatusBadge status={single.status} /> : null}
           <ChevronRight
             className={cn(
-              'h-3 w-3 shrink-0 opacity-0 transition-[opacity,transform] group-hover/step:opacity-100',
+              'h-3 w-3 shrink-0 opacity-0 transition-[opacity,transform] group-hover/step:opacity-100 [@media(hover:none)]:opacity-100',
               open && 'rotate-90 opacity-100'
             )}
           />
@@ -225,18 +240,13 @@ export function ToolCallCards({
 
 function StatusBadge({ status }: { status: ToolCardStatus }) {
   return (
-    <span
-      data-enso="tool-card-status"
-      data-tone={status.tone}
-      className={cn(
-        'shrink-0 rounded px-1 py-px text-[10px]',
-        status.tone === 'error' && 'bg-destructive/15 text-destructive',
-        status.tone === 'ok' && 'bg-success/15 text-success',
-        (status.tone === 'queued' || status.tone === 'pending') && 'bg-warning/15 text-warning',
-        status.tone === 'neutral' && 'bg-muted text-muted-foreground'
-      )}
-    >
-      {status.label}
+    <span data-enso="tool-card-status" data-tone={status.tone} className="inline-flex shrink-0">
+      <EnsoStatusPill
+        tone={toEnsoStatusTone(status.tone)}
+        label={status.label}
+        dot={status.tone === 'pending' || status.tone === 'queued'}
+        className="px-1.5 py-px text-[10.5px]"
+      />
     </span>
   );
 }
@@ -280,7 +290,7 @@ function NestedCard({
           {card.status ? <StatusBadge status={card.status} /> : null}
           <ChevronRight
             className={cn(
-              'h-3 w-3 shrink-0 opacity-0 transition-[opacity,transform] group-hover/step:opacity-100',
+              'h-3 w-3 shrink-0 opacity-0 transition-[opacity,transform] group-hover/step:opacity-100 [@media(hover:none)]:opacity-100',
               open && 'rotate-90 opacity-100'
             )}
           />
@@ -360,13 +370,12 @@ function CardDetails({
       </div>
     );
     return (
-      <div
+      <EnsoCard
+        variant="rail"
+        accent={cardAccentTone(card)}
         data-enso="tool-card-body"
         data-framed="true"
-        className={cn(
-          'mt-1 mb-1.5 min-w-0 overflow-hidden rounded-lg border border-border/70 bg-card text-[12px]',
-          !nested && 'ml-5'
-        )}
+        className={cn('mt-1 mb-1.5 min-w-0 overflow-hidden text-[12px]', !nested && 'ml-5')}
       >
         {sections.map((section, index) => (
           <div
@@ -374,8 +383,8 @@ function CardDetails({
             key={index}
             className={cn(
               'min-w-0',
-              index > 0 && 'border-t border-border/60',
-              !section.prompt && 'space-y-1.5 px-3 py-2'
+              index > 0 && 'border-t border-border/50',
+              !section.prompt && 'space-y-1.5 py-2 pr-3 pl-4'
             )}
           >
             {section.blocks.map(([block, at]) =>
@@ -389,9 +398,11 @@ function CardDetails({
           </div>
         ))}
         {footer ? (
-          <div className={cn('px-3 py-2', tail && 'border-t border-border/60')}>{rawSection}</div>
+          <div className={cn('py-2 pr-3 pl-4', tail && 'border-t border-border/50')}>
+            {rawSection}
+          </div>
         ) : null}
-      </div>
+      </EnsoCard>
     );
   }
   return (

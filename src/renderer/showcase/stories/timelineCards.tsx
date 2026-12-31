@@ -126,7 +126,7 @@ export const TIMELINE_AND_EXTRA_STORIES: readonly StoryEntry[] = [
     id: 'extra-secretary-proposal',
     title: 'SecretaryProposalRow（秘书待确认提案）',
     category: 'bot-secretary-cards',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/secretary/SecretaryProposalRow.tsx',
     description: '挂在派活/提案工具下方的审批卡片，覆盖待确认、已批准与已拒绝状态。',
     variants: [
