@@ -46,6 +46,7 @@ import {
   CheckCircle2,
   ChevronRight,
   CircleAlert,
+  Copy,
   Ellipsis,
   Eraser,
   Eye,
@@ -184,6 +185,7 @@ import {
 } from '@/components/yearInReview/SidebarYearInReviewNudge';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
+import { copyText } from '@/lib/copyText';
 import {
   importLocalProject,
   readCollapsedProjects,
@@ -3509,6 +3511,7 @@ interface ConversationRowProps {
   id: string;
   conversation: {
     title: string;
+    sessionFile?: string;
     status: string;
     spawning: boolean;
     hasRunningChild?: boolean;
@@ -3986,6 +3989,21 @@ export function ConversationRow({
               {t(openDirectoryLabel(window.electronAPI.env.platform))}
             </ContextMenuItem>
           )}
+          <ContextMenuItem
+            disabled={!conversation.sessionFile}
+            onClick={async () => {
+              if (!conversation.sessionFile) return;
+              const copied = await copyText(conversation.sessionFile);
+              addToast(
+                copied
+                  ? { type: 'success', title: t('Copied') }
+                  : { type: 'error', title: t('Copy failed') }
+              );
+            }}
+          >
+            <Copy />
+            {t('Copy conversation path')}
+          </ContextMenuItem>
           {!archived && (
             <ContextMenuItem onClick={() => onTogglePin(id)}>
               <PinIcon />
