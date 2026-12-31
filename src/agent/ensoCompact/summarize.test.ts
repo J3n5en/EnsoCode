@@ -72,6 +72,29 @@ describe('compact summary prompts', () => {
     for (const text of ['## Goal', 'ship', '## Progress', 'done-x', 'chunk-a'])
       expect(result).toContain(text);
   });
+  it('摘要只保留当前事实、决策、约束与验证锚点；下一步交给 working state，兜底不写死 Next Steps', () => {
+    for (const prompt of [
+      compactSummaryPrompt(facts(), 'T'),
+      assemblePrompt(facts(), ['c']),
+      chunkSummaryPrompt(facts(), 'C', 0, 2),
+    ]) {
+      expect(prompt).toContain('working state sidecar');
+      expect(prompt).toContain('do not write new next steps');
+      expect(prompt).toContain('drop stale next-step lists');
+      expect(prompt).toContain('verification progress');
+      expect(prompt).toContain('recall anchors');
+    }
+    const merged = compactSummaryPrompt(facts(), 'T', '## Next Steps\n1. stale step');
+    expect(merged).toContain('drop old Next Steps lists');
+
+    const fallback = assembleFallback(
+      facts({ goal: 'ship', activeTodos: ['finish verification'], openLoops: ['blocked on ci'] }),
+      []
+    );
+    expect(fallback).toContain('## Active Work');
+    expect(fallback).toContain('finish verification');
+    expect(fallback).not.toContain('## Next Steps');
+  });
   it('补齐修改文件和已完成进度且不重复已有段落', () => {
     const f = facts({ modifiedFiles: ['src/m.ts'], completedTodos: ['done-x'] });
     const patched = patchCompactSummary('## Goal\nship', f);

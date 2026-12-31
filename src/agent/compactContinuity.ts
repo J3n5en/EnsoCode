@@ -148,7 +148,12 @@ function extractSectionBullets(summary: string, heading: string): string[] {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
     const cleaned = line.replace(/^(?:[-*+]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s*)/, '').trim();
-    if (cleaned && !/^\(none/i.test(cleaned) && !/^none$/i.test(cleaned)) {
+    if (
+      cleaned &&
+      !/^\(none/i.test(cleaned) &&
+      !/^none$/i.test(cleaned) &&
+      !/^\(maintained in working state\)$/i.test(cleaned)
+    ) {
       items.push(cleaned);
     }
   }

@@ -1,6 +1,7 @@
 import type { TodoItem } from '@shared/types/agent';
 import { describe, expect, it } from 'vitest';
 import { createTodoTool, TodoStaleReminder } from './todo';
+import { WorkingStateStore } from './workingState';
 
 const open: TodoItem[] = [
   { content: 'write tests', status: 'completed' },
@@ -81,5 +82,61 @@ describe('createTodoTool', () => {
     const guidelines = tool.promptGuidelines?.join('\n') ?? '';
     expect(guidelines).toMatch(/as soon as each step finishes/i);
     expect(guidelines).toMatch(/final response/i);
+    expect(guidelines).toMatch(/working state/i);
+  });
+
+  it('带 workingState 时镜像 todo 并接受可选 goal/note，不传 todos 保留原清单', async () => {
+    const store = new WorkingStateStore();
+    const updates: TodoItem[][] = [];
+    const tool = createTodoTool((todos) => updates.push(todos), store);
+    await tool.execute(
+      'call-1',
+      { todos: open, goal: 'ship sidecar', note: 'first note' },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(store.getState()).toMatchObject({
+      goal: 'ship sidecar',
+      note: 'first note',
+      todos: open,
+    });
+    expect(updates).toEqual([open]);
+
+    await tool.execute('call-2', { note: 'second note' }, undefined, undefined, undefined as never);
+    expect(store.getState()).toMatchObject({
+      goal: 'ship sidecar',
+      note: 'second note',
+      todos: open,
+    });
+    expect(updates.at(-1)).toEqual(open);
+
+    await tool.execute(
+      'call-3',
+      { goal: '', note: '', todos: [] },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(store.getState()).toMatchObject({ goal: '', note: '', todos: [] });
+  });
+
+  it('旧调用只传 todos 时行为不变', async () => {
+    const store = new WorkingStateStore();
+    store.update({ goal: 'keep me', note: 'keep note' });
+    const tool = createTodoTool(undefined, store);
+    const result = await tool.execute(
+      'call-1',
+      { todos: open },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(result.details).toEqual({ todos: open });
+    expect(result.content[0]).toMatchObject({
+      type: 'text',
+      text: `Todos (1/3 done):\n[x] write tests\n[~] implement\n[ ] commit`,
+    });
+    expect(store.getState()).toMatchObject({ goal: 'keep me', note: 'keep note', todos: open });
   });
 });
