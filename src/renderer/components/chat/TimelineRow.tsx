@@ -67,6 +67,7 @@ import {
   FileText,
   GitBranch,
   GitCompare,
+  Globe,
   History,
   Hourglass,
   Image as ImageIcon,
@@ -207,6 +208,7 @@ import { fileMentionBasename, splitInlineMentions, splitMentionRefs } from './me
 import { PrivacyMaskBadge } from './PrivacyMaskBadge';
 import { splitQuoteFences } from './quoteSelection';
 import { RtkToolStatsBar } from './RtkToolStatsBar';
+import { getSearchWebToolKind, SearchWebOutput } from './SearchWebOutput';
 import { DcgWarningBadge, ShellFailureBadge, ShellRunStatus } from './ShellStatus';
 import { SlashChip, slashChipClass, splitSlashCommand } from './SlashChip';
 import { StepDot } from './StepNode';
@@ -3720,7 +3722,15 @@ function glassToolAction(name: string, t: TFunction): [LucideIcon, string] | nul
       return [ListTodo, t('Task')];
     case 'grep_search':
     case 'find_by_name':
+    case 'grep':
+    case 'find':
+    case 'ls':
+    case 'tool_search':
       return [Search, t('Search')];
+    case 'web_search':
+      return [Globe, t('Web search')];
+    case 'web_fetch':
+      return [Globe, t('Web fetch')];
     default:
       return null;
   }
@@ -3833,6 +3843,7 @@ function ToolRow({
       report(key, false);
     };
   }, [userOpened, item.key, hold]);
+  const searchWebKind = getSearchWebToolKind(item.name);
   const memoryHits =
     expanded && item.name === 'memory_search' ? parseMemorySearchHits(item.output) : null;
   const memoryCapture =
@@ -4208,6 +4219,12 @@ function ToolRow({
                   )}
                   {subagentReceipt ? (
                     <SubagentResult view={subagentReceipt} titles={item.subagentTitles} />
+                  ) : item.output && searchWebKind ? (
+                    <SearchWebOutput
+                      kind={searchWebKind}
+                      output={item.output}
+                      summary={item.summary}
+                    />
                   ) : (
                     item.output && (
                       <pre className="px-3 py-2 font-mono text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap">

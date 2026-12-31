@@ -351,9 +351,32 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
               key: 'grep-ok',
               name: 'grep',
               summary: '"usesToolCard" in src/renderer',
-              output:
-                'src/renderer/lib/toolCards/render.ts:44: export function usesToolCard(name: string, secretarySession = false)\nsrc/renderer/components/chat/TimelineRow.tsx:1838: const card = usesToolCard(item.name, secretaryChat);',
+              output: [
+                'src/renderer/lib/toolCards/render.ts:44: export function usesToolCard(name: string, secretarySession = false)',
+                'src/renderer/lib/toolCards/render.ts:78: if (!usesToolCard(name, secretarySession)) return null;',
+                'src/renderer/components/chat/TimelineRow.tsx:1838: const card = usesToolCard(item.name, secretaryChat);',
+              ].join('\n'),
               durationMs: 31,
+            })}
+          />
+        ),
+      },
+      {
+        id: 'find-ok',
+        label: 'find 文件查找',
+        render: () => (
+          <TimelineRow
+            item={makeTool({
+              key: 'find-ok',
+              name: 'find',
+              summary: 'src/renderer/components/ui',
+              output: [
+                'src/renderer/components/ui/',
+                'src/renderer/components/ui/enso-card.tsx',
+                'src/renderer/components/ui/button.tsx',
+                'src/renderer/components/ui/badge.tsx',
+              ].join('\n'),
+              durationMs: 18,
             })}
           />
         ),
@@ -367,8 +390,12 @@ export const CORE_TOOL_STORIES: readonly StoryEntry[] = [
               key: 'web-search-ok',
               name: 'web_search',
               summary: 'Tailwind v4 semantic surface tokens dark mode',
-              output:
-                '1. Tailwind CSS v4 Theme Variables — https://tailwindcss.com/docs/theme\n2. Base UI Styling Guide — https://base-ui.com',
+              output: [
+                '1. Tailwind CSS v4 Theme Variables — https://tailwindcss.com/docs/theme',
+                'Define custom semantic tokens with @theme and map light/dark surfaces cleanly.',
+                '2. Base UI Styling Guide — https://base-ui.com/react/overview/styling',
+                'Headless component primitives with data-attribute state styling.',
+              ].join('\n'),
               durationMs: 1120,
             })}
           />

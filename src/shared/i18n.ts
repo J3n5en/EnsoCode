@@ -2859,6 +2859,8 @@ export const zhTranslations: Record<string, string> = {
     '保存后不再加载，从下一个会话开始生效。',
   'Web search': '联网搜索',
   'Web fetch': '网页抓取',
+  '{{hits}} matches in {{files}} files': '共 {{hits}} 处命中，涉及 {{files}} 个文件',
+  '{{count}} results': '共 {{count}} 条结果',
   Computer: '电脑操控',
   'Host desktop: list windows, screenshot, accessibility tree, and input. Default off. Not the built-in browser.':
     '宿主桌面:列窗口、截图、无障碍树与键鼠。默认关闭。不是内嵌浏览器。',
