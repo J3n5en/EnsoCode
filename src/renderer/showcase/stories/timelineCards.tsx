@@ -34,7 +34,7 @@ export const TIMELINE_AND_EXTRA_STORIES: readonly StoryEntry[] = [
     id: 'extra-task-wrap-up',
     title: 'TaskWrapUpCard（后台任务收尾提醒）',
     category: 'timeline-cards',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/chat/TaskWrapUpCard.tsx',
     description: '回合结束前提示处理仍在运行的后台任务，支持折叠/展开与命令详情查看。',
     variants: [
@@ -73,7 +73,7 @@ export const TIMELINE_AND_EXTRA_STORIES: readonly StoryEntry[] = [
     id: 'extra-queued-session',
     title: 'QueuedSessionCard（排队会话卡片）',
     category: 'timeline-cards',
-    status: 'todo',
+    status: 'done',
     sourcePath: 'src/renderer/components/chat/QueuedSessionCard.tsx',
     description: '排队等待启动的会话首屏占位卡，含排队位次、立即开始与失败重试态。',
     variants: [

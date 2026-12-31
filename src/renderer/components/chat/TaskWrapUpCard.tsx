@@ -2,9 +2,10 @@ import type { TaskWrapUpItem } from '@shared/turnNotes';
 import type { BackgroundTaskInfo } from '@shared/types/agent';
 import { ArrowUpRight, Hourglass } from 'lucide-react';
 import { useState } from 'react';
+import { EnsoCard, EnsoStatusPill } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
-import { NOTICE_FRAME, NOTICE_ICON } from './injectedVisual';
+import { NOTICE_ICON } from './injectedVisual';
 import { useSessionCollapseTarget } from './sessionCollapse';
 
 /**
@@ -25,10 +26,12 @@ export function TaskWrapUpCard({
   const [open, setOpen] = useState(false);
   useSessionCollapseTarget(open, () => setOpen(false));
   return (
-    <div
+    <EnsoCard
+      variant="rail"
+      accent="pending"
       data-enso="task-wrap-up"
       data-open={open ? 'true' : 'false'}
-      className={cn(NOTICE_FRAME, 'select-text')}
+      className="my-1 w-full min-w-0 py-2 pr-3 pl-4 text-xs text-muted-foreground select-text"
     >
       <button
         type="button"
@@ -37,14 +40,20 @@ export function TaskWrapUpCard({
         className="flex w-full items-start gap-2 text-left hover:text-foreground"
       >
         <Hourglass className={NOTICE_ICON} />
-        <span className="min-w-0 flex-1">
+        <span className="min-w-0 flex-1 text-foreground/90">
           {t('{{count}} background tasks to wrap up: stop them or say why they keep running', {
             count: items.length,
           })}
         </span>
+        <EnsoStatusPill
+          tone="pending"
+          dot
+          label={items.length}
+          className="px-1.5 py-px text-[10.5px]"
+        />
       </button>
       {open && (
-        <ul className="mt-1.5 space-y-1.5 border-t border-border/60 pt-1.5">
+        <ul className="mt-2 space-y-1.5 border-t border-border/50 pt-2">
           {items.map((item) => {
             const task = live.find((candidate) => candidate.taskId === item.taskId);
             return (
@@ -58,7 +67,7 @@ export function TaskWrapUpCard({
           })}
         </ul>
       )}
-    </div>
+    </EnsoCard>
   );
 }
 

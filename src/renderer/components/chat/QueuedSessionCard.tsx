@@ -1,6 +1,7 @@
 import { queuedStartOf, queuePositions } from '@shared/secretary/queuedSession';
 import { useState } from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
+import { EnsoCard, EnsoStatusPill } from '@/components/ui/enso-card';
 import { useI18n } from '@/i18n';
 import { cancelQueuedSession, startQueuedSession } from '@/lib/queuedSessionApi';
 import { useSessionsStore } from '@/stores/sessions';
@@ -103,14 +104,20 @@ export function QueuedSessionCard({ conversationId }: { conversationId: string }
   const failed = queued.failed?.error;
   return (
     <div className="flex h-full items-center justify-center overflow-y-auto px-4 py-8">
-      <div
+      <EnsoCard
+        variant="rail"
+        accent={failed ? 'error' : queued.startingAt !== undefined ? 'running' : 'pending'}
         data-enso="queued-session-card"
         data-conversation-id={conversationId}
-        className="flex w-full max-w-lg flex-col gap-3 rounded-xl border bg-card px-4 py-3.5 text-left shadow-xs"
+        className="flex w-full max-w-lg flex-col gap-3 py-3.5 pr-4 pl-5 text-left shadow-xs"
       >
-        <p className="text-[13px] font-medium text-orange-600">
-          {failed ? t('Queued') : t('Queued · #{{n}}', { n: position ?? 1 })}
-        </p>
+        <div className="flex items-center gap-2">
+          <EnsoStatusPill
+            tone={failed ? 'error' : queued.startingAt !== undefined ? 'running' : 'pending'}
+            dot
+            label={failed ? t('Queued') : t('Queued · #{{n}}', { n: position ?? 1 })}
+          />
+        </div>
         {failed && <p className="text-[12.5px] text-destructive">{failed}</p>}
         {queued.goal && (
           <p className="text-[12.5px] text-muted-foreground">
@@ -134,7 +141,7 @@ export function QueuedSessionCard({ conversationId }: { conversationId: string }
           failed={Boolean(failed)}
           starting={queued.startingAt !== undefined}
         />
-      </div>
+      </EnsoCard>
     </div>
   );
 }
