@@ -1000,18 +1000,21 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
 
   it('does not silently promote observed docs to user_stated on agent memory_write upsert', async () => {
     const root = makeTempDir('enso-memv2-source-');
+    const userMessage = '用户明确要求：严禁自动提交。';
     const svc = new MemoryV2Service({
       memoryRoot: () => path.join(root, 'memory'),
       sessionsDir: () => path.join(root, 'sessions'),
       llmResolver: async () => null,
-      transcriptReader: async () => [],
+      transcriptReader: async () => [{ role: 'user', text: userMessage }],
+      sessionFilesResolver: (sessionId) =>
+        sessionId === 'sess-source' ? [path.join(root, 'sessions', 'sess-source.jsonl')] : [],
       onChanged: () => {},
       isAutoDreamEnabled: () => false,
     });
 
     try {
       const store = svc.getStore();
-      const scope = { projectId: 'alpha' };
+      const scope = { projectId: 'alpha', sessionId: 'sess-source' };
 
       // 1. 已有 observed 文档：agent 无 source 参数 upsert 后必须保持 observed
       store.writeDoc({
@@ -1055,18 +1058,20 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
           title: '代码风格',
           content: '用户明确要求：严禁自动提交。',
           source: 'user_stated',
+          quote: userMessage,
         },
         scope
       )) as { status: string; source: string };
       expect(explicit.source).toBe('user_stated');
 
-      // 4. 非显式 user_stated 试图覆写已有 user_stated：触发高权威护栏，不直接覆盖
+      // 4. observed 写入试图覆写已有 user_stated：触发高权威护栏，不直接覆盖
       const contested = (await svc.invokeTool(
         'write',
         {
           path: 'preferences/style.md',
           title: '代码风格',
           content: '每次改完自动提交。',
+          source: 'observed',
         },
         scope
       )) as { status: string; source: string; conflictExposed?: boolean };

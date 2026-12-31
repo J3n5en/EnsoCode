@@ -13,7 +13,7 @@ export const SECRETARY_FLUSH_CLOSE = '</secretary-flush>';
 export const SECRETARY_BRIEF_CUSTOM_TYPE = 'secretary-brief';
 
 export const SECRETARY_FLUSH_PROMPT = `${SECRETARY_FLUSH_OPEN}
-把本代中尚未落盘的口头指示、偏好和纠正写进记忆（用 preference/learning），更新待办，然后 silence_turn。
+把本代中尚未落盘的口头指示、偏好和纠正写进记忆（用 preference/learning；source='user_stated' 时必须带 quote，填用户原话的精确子串，绝不写入密钥/token/密码），更新待办，然后 silence_turn。
 ${SECRETARY_FLUSH_CLOSE}`;
 
 export type SecretaryGenerationPhase = 'idle' | 'flushing' | 'rotating';

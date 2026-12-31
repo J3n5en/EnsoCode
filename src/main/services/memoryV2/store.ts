@@ -41,7 +41,7 @@ import {
   spaceIdToSubdir,
   subdirToSpaceId,
 } from '@shared/memory/v2';
-import { redactSecrets } from '@shared/redactSecrets';
+import { hasRedactableSecret, redactSecrets } from '@shared/redactSecrets';
 import type Database from 'better-sqlite3';
 import { scanMemoryInjection } from '../memory/injectionScan';
 import {
@@ -1480,6 +1480,23 @@ export class MemoryV2Store {
     this.syncExternalDbChanges();
     const rawBody = input.body.trim();
     if (!rawBody) return { status: 'rejected', reason: 'Memory content cannot be empty.' };
+    // 统一落盘边界：主内容命中密钥/凭据直接拒绝，不写盘、不回显命中片段。
+    // codeAnchors 摘录仍走下方 redactSecrets 脱敏后保留（来自代码的派生片段不是用户写入正文）。
+    const secretScanFields = [
+      rawBody,
+      input.title ?? '',
+      input.abstract ?? '',
+      input.relPath,
+      input.supersededBy ?? '',
+      ...(input.keywords ?? []),
+      ...(input.aliases ?? []),
+    ];
+    if (secretScanFields.some((field) => hasRedactableSecret(field))) {
+      return {
+        status: 'rejected',
+        reason: 'Rejected: memory contains sensitive secrets or credentials and was not saved.',
+      };
+    }
     // 在途 Dreaming 的迟到写回：捕获代次后空间被删则拒绝，不把刚删掉的目录重建出来。
     // 只约束带 expectedSpaceGeneration 的 dreaming 写回；直接写入与重建空间的新会话不受影响。
     if (

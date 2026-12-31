@@ -253,6 +253,7 @@ import {
   scheduleMemoryDistill,
   setMemoryHiddenSessionKeysProvider,
   setMemoryProjectRootResolver,
+  setMemorySessionFilesResolver,
 } from '../services/memoryHost';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
 import {
@@ -2610,6 +2611,13 @@ export function registerAgentHandlers(): void {
     },
   });
   setMemoryHiddenSessionKeysProvider(() => sourceAuthority?.memoryHiddenSessionKeys() ?? new Set());
+  setMemorySessionFilesResolver((sessionId) => {
+    const conversation = sourceAuthority?.conversation(sessionId);
+    if (!conversation) return [];
+    const files = [...(conversation.previousSessionFiles ?? [])];
+    if (conversation.sessionFile) files.push(conversation.sessionFile);
+    return files;
+  });
   sourceAuthority.ensureScratchProject(path.join(app.getPath('userData'), 'scratch'));
   setMemoryProjectRootResolver((spaceId) => {
     if (!spaceId.startsWith('proj:')) return null;

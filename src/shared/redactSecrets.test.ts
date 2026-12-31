@@ -38,6 +38,18 @@ describe('redactSecrets：代码片段与普通文字不误伤', () => {
     'refresh token 过期后要重新登录，password 字段在 schema 里',
     'sk-learn 和 sk-proj 只是前缀词',
     'tokenizer: tiktoken, maxTokens: 4096',
+    'const token = session.token;',
+    'const token = user?.token;',
+    'const token = response.data.token;',
+    'const key = obj.key;',
+    'password = user.password;',
+    'const token = someVar;',
+    'const token: Token = someVar;',
+    'signature: (a: string) => void',
+    'max_token: 4096',
+    'auth: none',
+    'hotkey: Ctrl+K',
+    'primaryKey: id',
   ])('原样保留：%s', (input) => {
     expect(redactSecrets(input)).toBe(input);
   });

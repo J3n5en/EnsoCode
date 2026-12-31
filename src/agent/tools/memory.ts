@@ -248,6 +248,7 @@ const normalizeWriteParams = (raw: unknown, secretary: boolean): Record<string, 
   const keywords = asStringArray(o.keywords);
   const aliases = asStringArray(o.aliases);
   const source = inEnum(trimStr(o.source)?.toLowerCase(), MEMORY_WRITE_SOURCES);
+  const quote = trimStr(o.quote) ?? trimStr(o.userQuote) ?? trimStr(o.user_quote);
   const status = inEnum(trimStr(o.status)?.toLowerCase(), MEMORY_V2_STATUSES);
   const supersededBy = trimStr(o.supersededBy) ?? trimStr(o.superseded_by);
   const verified =
@@ -266,6 +267,7 @@ const normalizeWriteParams = (raw: unknown, secretary: boolean): Record<string, 
     ...(keywords ? { keywords } : {}),
     ...(aliases ? { aliases } : {}),
     ...(source ? { source } : {}),
+    ...(quote ? { quote } : {}),
     ...(status ? { status } : {}),
     ...(supersededBy ? { supersededBy } : {}),
     ...(verified ? { verified } : {}),
@@ -460,6 +462,7 @@ export function createMemoryTools(
         'hard-won failure fixes, or explicit "remember / forget this" requests. ' +
         'Update an existing path in place when a decision or preference changes instead of creating duplicates; ' +
         'NEVER create date-stamped diary or PR-batch log paths (e.g. `YYYY-MM-DD-*.md` or `*-pr-batch-*.md`) — organize by stable topic paths and distill concisely instead of appending chronological logs. ' +
+        'For source="user_stated", pass quote (exact user message excerpt); secrets are rejected. ' +
         'use action="delete" when the user asks to forget something. Organize by clear topic folders and link related notes with `[[other/topic.md]]`. Preserve exact commands/paths verbatim and include 4-6 bilingual keywords.',
       schema(
         {
@@ -500,6 +503,11 @@ export function createMemoryTools(
             description:
               "Optional authority source: pass 'user_stated' ONLY for explicit standing user preferences, rules, or decisions (`profile.md`, `preferences/*`, `decisions/*`) — NEVER for daily session recaps or agent-observed experiences; omit or pass 'observed' for inferred findings",
           },
+          quote: {
+            type: 'string',
+            description:
+              "Required for source='user_stated' (or updating existing user_stated): exact excerpt (>=4 chars) from a real user message in this session or a visible session transcript.",
+          },
           status: {
             type: 'string',
             enum: [...MEMORY_V2_STATUSES],
@@ -531,6 +539,11 @@ export function createMemoryTools(
       (p) => {
         if (!p.path) throw new Error('path is required');
         if (p.action !== 'delete' && !p.content) throw new Error('content is required for upsert');
+        if (p.action !== 'delete' && p.source === 'user_stated' && !p.quote) {
+          throw new Error(
+            'quote is required when source is "user_stated": pass an exact excerpt from the user\'s own message'
+          );
+        }
       }
     ),
 
