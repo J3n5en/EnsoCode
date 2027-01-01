@@ -1286,7 +1286,7 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
       'final2',
     ]);
 
-    // 3. 前缀里出现 plugin-message 时，只裁其之前的游离行，不擅自裁剪 plugin-message 轮次本身
+    // 3. 前缀里出现旧 plugin-message 轮次时，投递与结论保留、过程行按纯净谓词裁剪
     const withPlugin: TimelineItem[] = [
       {
         kind: 'session-custom',
@@ -1313,12 +1313,266 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     });
     expect(pluginFolded.map((item) => item.key)).toEqual([
       'pm1',
-      'pm-think',
       'pm-reply',
       'u1',
       'final1',
       'u2',
       'final2',
     ]);
+  });
+
+  it('旧 plugin-message 轮次里的 bash 失败行、工作过程摘要与后台任务提醒在纯净模式被裁掉，非纯净与阈值内保留', () => {
+    const msg = (
+      role: string,
+      content: unknown[],
+      timestamp: number,
+      extra: Record<string, unknown> = {}
+    ) => ({ role, content, timestamp, ...extra }) as unknown as ProjectedMessage;
+    const built = buildTimeline(
+      [
+        msg('custom', [{ type: 'text', text: '插件/同伴投递' }], 500, {
+          pluginSource: { pluginId: 'test.plugin', pluginName: 'Plugin' },
+        }),
+        msg(
+          'assistant',
+          [
+            { type: 'toolCall', id: 'r1', name: 'read', arguments: { path: 'a.ts' } },
+            { type: 'toolCall', id: 'r2', name: 'read', arguments: { path: 'b.ts' } },
+            { type: 'toolCall', id: 'b1', name: 'bash', arguments: { command: 'false' } },
+            { type: 'toolCall', id: 'b2', name: 'bash', arguments: { command: 'exit 2' } },
+            { type: 'text', text: '插件轮结论' },
+          ],
+          600
+        ),
+        msg('toolResult', [{ type: 'text', text: 'a' }], 610, {
+          toolCallId: 'r1',
+          toolName: 'read',
+          isError: false,
+        }),
+        msg('toolResult', [{ type: 'text', text: 'b' }], 620, {
+          toolCallId: 'r2',
+          toolName: 'read',
+          isError: false,
+        }),
+        msg('toolResult', [{ type: 'text', text: 'Command exited with code 1' }], 630, {
+          toolCallId: 'b1',
+          toolName: 'bash',
+          isError: true,
+          shellFailure: { kind: 'exit_nonzero', exitCode: 1, retryable: true },
+        }),
+        msg('toolResult', [{ type: 'text', text: 'Command exited with code 2' }], 640, {
+          toolCallId: 'b2',
+          toolName: 'bash',
+          isError: true,
+          shellFailure: { kind: 'exit_nonzero', exitCode: 2, retryable: true },
+        }),
+        msg('user', [{ type: 'text', text: 'Q1' }], 1000),
+        msg('assistant', [{ type: 'text', text: 'A1' }], 1100),
+        msg('user', [{ type: 'text', text: 'Q2' }], 2000),
+        msg('assistant', [{ type: 'text', text: 'A2' }], 2100),
+      ],
+      false,
+      [
+        {
+          kind: 'tool-batch-label',
+          callId: 'r1',
+          label: 'Checked workspace-file-guard · Listed EnsoCode directory',
+          at: 605,
+        },
+        { kind: 'task-wrap-up-nudge', count: 2, at: 650 },
+      ]
+    );
+    const pure = foldTimeline(built, false, new Set(), {
+      collapseCompletedActivity: true,
+      pureModeKeepTurns: 1,
+    });
+    const pureJson = JSON.stringify(pure);
+    expect(pureJson).toContain('插件/同伴投递');
+    expect(pureJson).toContain('插件轮结论');
+    expect(pureJson).not.toContain('workspace-file-guard');
+    expect(pureJson).not.toContain('Command exited with code 1');
+    expect(pureJson).not.toContain('Command exited with code 2');
+    expect(pureJson).not.toContain('task-wrap-up-nudge');
+    expect(pure.some((item) => item.kind === 'tool-group')).toBe(false);
+    expect(pure.some((item) => item.kind === 'tool')).toBe(false);
+
+    // 阈值覆盖时保留完整历史
+    const kept = foldTimeline(built, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 5,
+    });
+    const keptJson = JSON.stringify(kept);
+    expect(keptJson).toContain('workspace-file-guard');
+    expect(keptJson).toContain('Command exited with code 1');
+    expect(keptJson).toContain('task-wrap-up-nudge');
+
+    // 非纯净过程折叠不变：工作摘要与失败 bash 行仍可见
+    const plain = foldTimeline(built, false, new Set(), { collapseCompletedActivity: true });
+    const plainJson = JSON.stringify(plain);
+    expect(plainJson).toContain('workspace-file-guard');
+    expect(plainJson).toContain('Command exited with code 1');
+    expect(plain.some((item) => item.kind === 'tool-group')).toBe(true);
+    expect(plain.some((item) => item.kind === 'tool' && item.name === 'bash')).toBe(true);
+  });
+
+  it('纯净保留谓词不会保留任何 bash/powershell 行（含 state=running）或已有工作过程摘要行', () => {
+    const items: TimelineItem[] = [
+      userItem('u1'),
+      {
+        ...(toolItem('bash-run', 'bash') as Extract<TimelineItem, { kind: 'tool' }>),
+        state: 'running',
+      },
+      {
+        ...(toolItem('ps-ok', 'powershell') as Extract<TimelineItem, { kind: 'tool' }>),
+        state: 'ok',
+      },
+      {
+        kind: 'tool-group',
+        key: 'summary1',
+        expanded: false,
+        count: 2,
+        stats: { commands: 1, reads: 1, searches: 0, others: 0 },
+        exploring: false,
+        activity: { thinking: 0, workedMs: 10 },
+        summary: 'Checked workspace-file-guard · Listed EnsoCode directory',
+        children: [],
+      },
+      namedText('final1', '结论1'),
+      userItem('u2'),
+      namedText('final2', '结论2'),
+    ];
+    const pure = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    expect(pure.map((item) => item.key)).toEqual(['u1', 'final1', 'u2', 'final2']);
+    const plain = foldTimeline(items, false, new Set(), { collapseCompletedActivity: false });
+    expect(plain.map((item) => item.key)).toEqual([
+      'u1',
+      'bash-run',
+      'ps-ok',
+      'summary1',
+      'final1',
+      'u2',
+      'final2',
+    ]);
+  });
+
+  it('普通旧轮次与显式展开旧轮次里都不保留工作过程摘要与失败 bash 行，最近轮次与非纯净不变', () => {
+    const msg = (
+      role: string,
+      content: unknown[],
+      timestamp: number,
+      extra: Record<string, unknown> = {}
+    ) => ({ role, content, timestamp, ...extra }) as unknown as ProjectedMessage;
+    const built = buildTimeline(
+      [
+        msg('user', [{ type: 'text', text: 'Q1' }], 1000, { entryId: 'u1' }),
+        msg(
+          'assistant',
+          [
+            { type: 'toolCall', id: 'r1', name: 'read', arguments: { path: 'a.ts' } },
+            { type: 'toolCall', id: 'r2', name: 'read', arguments: { path: 'b.ts' } },
+            { type: 'toolCall', id: 'b1', name: 'bash', arguments: { command: 'false' } },
+            { type: 'text', text: 'A1' },
+          ],
+          1100
+        ),
+        msg('toolResult', [{ type: 'text', text: 'a' }], 1110, {
+          toolCallId: 'r1',
+          toolName: 'read',
+          isError: false,
+        }),
+        msg('toolResult', [{ type: 'text', text: 'b' }], 1120, {
+          toolCallId: 'r2',
+          toolName: 'read',
+          isError: false,
+        }),
+        msg('toolResult', [{ type: 'text', text: 'Command exited with code 1' }], 1130, {
+          toolCallId: 'b1',
+          toolName: 'bash',
+          isError: true,
+          shellFailure: { kind: 'exit_nonzero', exitCode: 1, retryable: true },
+        }),
+        msg('user', [{ type: 'text', text: 'Q2' }], 2000, { entryId: 'u2' }),
+        msg(
+          'assistant',
+          [
+            { type: 'toolCall', id: 'r3', name: 'read', arguments: { path: 'c.ts' } },
+            { type: 'toolCall', id: 'r4', name: 'read', arguments: { path: 'd.ts' } },
+            { type: 'toolCall', id: 'b2', name: 'bash', arguments: { command: 'bad' } },
+            { type: 'text', text: 'A2' },
+          ],
+          2100
+        ),
+        msg('toolResult', [{ type: 'text', text: 'c' }], 2110, {
+          toolCallId: 'r3',
+          toolName: 'read',
+          isError: false,
+        }),
+        msg('toolResult', [{ type: 'text', text: 'd' }], 2120, {
+          toolCallId: 'r4',
+          toolName: 'read',
+          isError: false,
+        }),
+        msg('toolResult', [{ type: 'text', text: 'Command exited with code 2' }], 2130, {
+          toolCallId: 'b2',
+          toolName: 'bash',
+          isError: true,
+          shellFailure: { kind: 'exit_nonzero', exitCode: 2, retryable: true },
+        }),
+      ],
+      false,
+      [
+        {
+          kind: 'tool-batch-label',
+          callId: 'r1',
+          label: 'Checked workspace-file-guard · Listed EnsoCode directory',
+          at: 1105,
+        },
+        {
+          kind: 'tool-batch-label',
+          callId: 'r3',
+          label: 'Checked workspace-file-guard · Listed EnsoCode directory',
+          at: 2105,
+        },
+      ]
+    );
+    const pure = foldTimeline(built, false, new Set(), {
+      collapseCompletedActivity: true,
+      pureModeKeepTurns: 1,
+    });
+    const pureQ2 = pure.findIndex((item) => item.kind === 'user' && item.key === '5');
+    const oldPure = pure.slice(0, pureQ2);
+    const recentPure = pure.slice(pureQ2);
+    expect(oldPure.some((item) => item.kind === 'tool-group')).toBe(false);
+    expect(JSON.stringify(oldPure)).not.toContain('workspace-file-guard');
+    expect(JSON.stringify(oldPure)).not.toContain('Command exited with code 1');
+    expect(recentPure.some((item) => item.kind === 'tool-group')).toBe(true);
+    expect(JSON.stringify(recentPure)).toContain('Command exited with code 2');
+
+    // 显式展开旧轮次：不显示失败 bash 行，也不把剩余工具折成工作过程摘要
+    const expanded = foldTimeline(built, false, new Set(), {
+      collapseCompletedActivity: true,
+      pureModeKeepTurns: 1,
+      turnOverrides: new Map([['u1', false]]),
+    });
+    const expandedQ2 = expanded.findIndex((item) => item.kind === 'user' && item.key === '5');
+    const oldExpanded = expanded.slice(0, expandedQ2);
+    expect(oldExpanded.some((item) => item.kind === 'tool-group')).toBe(false);
+    expect(JSON.stringify(oldExpanded)).not.toContain('Command exited with code 1');
+    expect(oldExpanded.some((item) => item.kind === 'tool' && item.name === 'bash')).toBe(false);
+    expect(
+      oldExpanded.some(
+        (item) => item.kind === 'tool' && item.name === 'read' && item.state === 'ok'
+      )
+    ).toBe(true);
+
+    // 非纯净过程折叠不变
+    const plain = foldTimeline(built, false, new Set(), { collapseCompletedActivity: true });
+    const plainJson = JSON.stringify(plain);
+    expect(plainJson).toContain('workspace-file-guard');
+    expect(plainJson).toContain('Command exited with code 1');
+    expect(plain.some((item) => item.kind === 'tool-group')).toBe(true);
   });
 });
