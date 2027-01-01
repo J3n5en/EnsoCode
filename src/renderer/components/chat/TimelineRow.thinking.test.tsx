@@ -289,6 +289,96 @@ describe('思考块底部收起入口', () => {
     }
   });
 
+  it('流式思考自动收起且收起前贴底时，视口继续贴到底部', async () => {
+    const dom = parseHTML(
+      '<html><body><div id="scroller" data-virtuoso-scroller="true" style="overflow-y:auto"><div id="root"></div></div></body></html>'
+    );
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const scroller = dom.document.getElementById('scroller') as unknown as HTMLElement;
+    const container = dom.document.getElementById('root') as unknown as HTMLElement;
+    let top = 1262; // 2000 - 700 - 38：距底 38px，仍在 40px 贴底阈值内
+    const bodyMounted = () =>
+      container.querySelector('[data-enso="thinking"] > button + *') !== null;
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => (bodyMounted() ? 2000 : 1976) },
+      clientHeight: { configurable: true, value: 700 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.max(0, Math.min(value, scroller.scrollHeight - 700));
+        },
+      },
+      getBoundingClientRect: {
+        configurable: true,
+        value: () => ({ top: 0, bottom: 700, left: 0, right: 390, width: 390, height: 700 }),
+      },
+    });
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(true) })));
+      expect(bodyMounted()).toBe(true);
+      const head = container.querySelector('[data-enso="thinking"] > button') as HTMLElement;
+      Object.defineProperty(head, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ top: 200, bottom: 224, left: 16, right: 374, width: 358, height: 24 }),
+      });
+      // streaming true → false：自动收起，无新行；高度只缩了 24px（小于原距底 38px）
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(false) })));
+      expect(bodyMounted()).toBe(false);
+      // 新底部 = 1976 - 700 = 1276；不贴底会停在 1262，距底 14px
+      expect(top).toBe(1276);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('用户已上翻查看历史时，流式思考自动收起不把视口拉回底部', async () => {
+    const dom = parseHTML(
+      '<html><body><div id="scroller" data-virtuoso-scroller="true" style="overflow-y:auto"><div id="root"></div></div></body></html>'
+    );
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const scroller = dom.document.getElementById('scroller') as unknown as HTMLElement;
+    const container = dom.document.getElementById('root') as unknown as HTMLElement;
+    let top = 200;
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, value: 2000 },
+      clientHeight: { configurable: true, value: 700 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+        },
+      },
+      getBoundingClientRect: {
+        configurable: true,
+        value: () => ({ top: 0, bottom: 700, left: 0, right: 390, width: 390, height: 700 }),
+      },
+    });
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(true) })));
+      const head = container.querySelector('[data-enso="thinking"] > button') as HTMLElement;
+      Object.defineProperty(head, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ top: 200, bottom: 224, left: 16, right: 374, width: 358, height: 24 }),
+      });
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(false) })));
+      expect(top).toBe(200);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('底部收起文案在中英文环境下均有对应文本', () => {
     expect(translate('en', 'Collapse thinking')).toBe('Collapse thinking');
     expect(translate('zh', 'Collapse thinking')).toBe('收起思考过程');
