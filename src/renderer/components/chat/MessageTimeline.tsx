@@ -37,6 +37,7 @@ import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
 import { overlayGuardActive } from '@/lib/overlayGuard';
 import { cn } from '@/lib/utils';
+import { Z_INDEX } from '@/lib/z-index';
 import { isLayoutAnimating, useLayoutAnimationStore } from '@/stores/layoutAnimation';
 import {
   type HistoryPageChrome,
@@ -378,6 +379,7 @@ export function MessageTimeline({
   const compactionSettleStopRef = useRef<(() => void) | null>(null);
   /** 纯净模式开关/阈值变化时同样暂停贴底并按旧锚点补偿布局变化 */
   const pureModeSignatureRef = useRef<string | null>(null);
+  const pureModeLayoutSignatureRef = useRef<string | null>(null);
   const pendingPureModeSettleRef = useRef<{
     signature: string;
     scroller: HTMLElement;
@@ -759,6 +761,11 @@ export function MessageTimeline({
         clone.querySelectorAll('[id]').forEach((node) => {
           node.removeAttribute('id');
         });
+        // 克隆 iframe 会重新加载；遮罩只作静态占位
+        clone.querySelectorAll('iframe').forEach((node) => {
+          node.removeAttribute('src');
+          node.removeAttribute('srcdoc');
+        });
         let background = '';
         for (let node: HTMLElement | null = freezeScroller; node; node = node.parentElement) {
           const color = window.getComputedStyle(node).backgroundColor;
@@ -1113,14 +1120,18 @@ export function MessageTimeline({
     );
   }, [compactionChromeSignature, holdPosition]);
   useLayoutEffect(() => {
+    if (pureModeLayoutSignatureRef.current !== pureModeSignature) {
+      pureModeLayoutSignatureRef.current = pureModeSignature;
+      pureModeSettleStopRef.current?.();
+      pureModeSettleStopRef.current = null;
+      clearPureModeOverlay();
+    }
     const pending = pendingPureModeSettleRef.current;
     if (!pending || pending.signature !== pureModeSignature) return;
     pendingPureModeSettleRef.current = null;
-    pureModeSettleStopRef.current?.();
     const scroller = scrollerRef.current ?? pending.scroller;
     const freeze = pendingPureModeFreezeRef.current;
     pendingPureModeFreezeRef.current = null;
-    clearPureModeOverlay();
     const settleOptions = freeze ? { onSettled: clearPureModeOverlay } : undefined;
     if (freeze) {
       const overlay = scroller.ownerDocument.createElement('div');
@@ -1132,7 +1143,7 @@ export function MessageTimeline({
         top: `${freeze.rect.top}px`,
         width: `${freeze.rect.width}px`,
         height: `${freeze.rect.height}px`,
-        zIndex: '2147483000',
+        zIndex: String(Z_INDEX.MODAL_BACKDROP - 1),
         overflow: 'hidden',
         pointerEvents: 'none',
         containerType: 'inline-size',

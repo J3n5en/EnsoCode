@@ -227,6 +227,81 @@ describe('settleThinkingCollapseAnchor', () => {
       expect(rebuilt.getBoundingClientRect().top).toBe(200);
     });
   });
+
+  it('锚点行被虚拟化收走时回调 onMissing，kick 立即再触发，不误报 onSettled', () => {
+    const { window } = parseHTML(
+      '<html><body><div data-virtuoso-scroller><div id="row"><button>head</button></div></div></body></html>'
+    );
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const scroller = window.document.querySelector('[data-virtuoso-scroller]') as HTMLElement;
+    const head = window.document.querySelector('button') as HTMLElement;
+    Object.assign(scroller, { scrollTop: 0, scrollHeight: 4000, clientHeight: 600 });
+    scroller.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+    head.remove();
+    const onMissing = vi.fn();
+    const onSettled = vi.fn();
+    const handle = settleThinkingCollapseAnchor(
+      { scroller, offset: 0, pinned: false },
+      head,
+      () => null,
+      { onMissing, onSettled }
+    );
+    expect(onMissing).toHaveBeenCalledTimes(1);
+    expect(onSettled).not.toHaveBeenCalled();
+    handle.kick();
+    expect(onMissing).toHaveBeenCalledTimes(2);
+    expect(onSettled).not.toHaveBeenCalled();
+    handle();
+  });
+
+  it('落位后连续两帧不再移动才回调一次 onSettled，kick 可立即再校准', async () => {
+    const { window } = parseHTML(
+      '<html><body><div data-virtuoso-scroller><div id="row"><button>head</button></div></div></body></html>'
+    );
+    vi.stubGlobal('window', window);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    const runFrames = () => {
+      for (const run of frames.splice(0)) run(0);
+    };
+    const scroller = window.document.querySelector('[data-virtuoso-scroller]') as HTMLElement;
+    const head = window.document.querySelector('button') as HTMLElement;
+    let scrollTop = 0;
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    Object.assign(scroller, { scrollHeight: 4000, clientHeight: 600 });
+    scroller.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+    let contentTop = 500;
+    head.getBoundingClientRect = () => ({ top: contentTop - scrollTop }) as DOMRect;
+    const onSettled = vi.fn();
+    const handle = settleThinkingCollapseAnchor(
+      { scroller, offset: 100, pinned: false },
+      head,
+      undefined,
+      { onSettled }
+    );
+    expect(scrollTop).toBe(400);
+    expect(onSettled).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(frames).not.toHaveLength(0));
+    runFrames();
+    expect(onSettled).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(frames).not.toHaveLength(0));
+    runFrames();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(frames).not.toHaveLength(0));
+    runFrames();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+
+    contentTop = 560;
+    handle.kick();
+    expect(scrollTop).toBe(460);
+    handle();
+  });
 });
 
 describe('ThinkingToggleStore', () => {
