@@ -2194,6 +2194,39 @@ function isTurnSwallowable(item: TimelineItem): boolean {
 }
 
 /** 纯净模式可保留的交付物/待交互/失败工具行；与自动折叠的 isTurnSwallowable 分开判断 */
+function isShellToolName(name: string): boolean {
+  return name === 'bash' || name === 'powershell';
+}
+
+const SHELL_ANNOTATION_LINE = /^\[[^\]]+\]/;
+const SHELL_EXIT_STATUS_LINE =
+  /^(?:Command exited with code|Exit code|退出码)\s*[:：]?\s*(-?\d+)\.?$/;
+const SHELL_END_STATUS_LINE =
+  /^Command (?:aborted|timed out after \d+(?:\.\d+)? seconds|terminated without an exit code)\b/;
+
+/** 命令输出末尾的独立非零退出 / 失败结局行（兼容 pi 状态行与 renderer 徽章文本，避免误匹配正文） */
+function shellOutputFailed(output: string | null | undefined): boolean {
+  if (!output) return false;
+  const lines = output.split(/\r?\n/);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index].trim();
+    if (!line || SHELL_ANNOTATION_LINE.test(line)) continue;
+    const exit = line.match(SHELL_EXIT_STATUS_LINE);
+    if (exit) {
+      const code = Number(exit[1]);
+      return Number.isFinite(code) && code !== 0;
+    }
+    return SHELL_END_STATUS_LINE.test(line);
+  }
+  return false;
+}
+
+function isFailedShellTool(item: Extract<TimelineItem, { kind: 'tool' }>): boolean {
+  if (!isShellToolName(item.name)) return false;
+  if (item.state === 'error' || item.shellFailure) return true;
+  return shellOutputFailed(item.output);
+}
+
 function isPureKeptTool(
   item: Extract<TimelineItem, { kind: 'tool' }>,
   pendingPlanKey: string | null
@@ -2204,6 +2237,8 @@ function isPureKeptTool(
   if (item.state === 'error') return false;
   if (item.shellFailure) return false;
   if (item.dcgWarning) return false;
+  // bash / powershell 的失败行（含非零退出码与错误输出）一律裁掉；命令过程不是交付物
+  if (isShellToolName(item.name)) return false;
   if (item.nestedPending) return false;
   if (item.sandbox?.status === 'failed') return false;
   if (item.sandbox?.calls?.some((call) => !call.ok || call.error)) return false;
@@ -2244,6 +2279,8 @@ function isPureKeptRow(
   if (item.kind === 'error' || item.kind === 'interrupted') return false;
   // 后台任务收尾提醒 / 完成通知（session-custom、task-note）等系统提示不是保留行
   if (item.kind === 'session-custom' || item.kind === 'task-note') return false;
+  // 工作过程折叠摘要行（tool-group）不是保留行
+  if (item.kind === 'tool-group') return false;
   // 上下文分代分隔线不属于过程行，纯净裁剪也要保留（这里只影响纯净路径，不改普通折叠）
   if (item.kind === 'generation') return true;
   if (!isTurnSwallowable(item)) return true;
@@ -2310,12 +2347,21 @@ function trimPureTurns(
         identity: string;
       }
     | {
+        kind: 'plugin';
+        start: number;
+        bodyStart: number;
+        end: number;
+        identity: string;
+      }
+    | {
         kind: 'reminder';
         groupIndex: number;
         turnIndex: number;
         identity: string;
       };
   const allTurns: PureTurnEntry[] = [];
+  const isPureBoundary = (item: TimelineItem): boolean =>
+    item.kind === 'user' || item.kind === 'reminder-turns' || item.kind === 'plugin-message';
   for (let index = 0; index < items.length; ) {
     const item = items[index];
     if (item.kind === 'reminder-turns') {
@@ -2331,12 +2377,27 @@ function trimPureTurns(
       index += 1;
       continue;
     }
+    if (item.kind === 'plugin-message') {
+      let bodyStart = index + 1;
+      while (bodyStart < items.length && items[bodyStart].kind === 'plugin-message') bodyStart += 1;
+      let end = bodyStart;
+      while (end < items.length && !isPureBoundary(items[end])) end += 1;
+      allTurns.push({
+        kind: 'plugin',
+        start: index,
+        bodyStart,
+        end,
+        identity: item.key,
+      });
+      index = end;
+      continue;
+    }
     if (item.kind !== 'user' || item.deliveryState) {
       index += 1;
       continue;
     }
     let end = index + 1;
-    while (end < items.length && !isTurnBoundary(items[end])) end += 1;
+    while (end < items.length && !isPureBoundary(items[end])) end += 1;
     allTurns.push({ kind: 'user', start: index, end, item, identity: item.turnId ?? item.key });
     index = end;
   }
@@ -2350,15 +2411,19 @@ function trimPureTurns(
     if (frozen >= 0) trimBefore = Math.min(naturalTrimBefore, frozen);
   }
   const trimStartTurnId = allTurns[trimBefore]?.identity ?? null;
-  const firstTurnStart = allTurns[0].kind === 'user' ? allTurns[0].start : allTurns[0].groupIndex;
+  const firstTurnStart =
+    allTurns[0].kind === 'reminder' ? allTurns[0].groupIndex : allTurns[0].start;
   const trimStrayPrefix = firstTurnStart > 0 && allTurns.length >= keep;
   if (trimBefore <= 0 && !trimStrayPrefix) return { items, keptKeys: null, trimStartTurnId };
   const oldUserTurns = new Map<number, Extract<PureTurnEntry, { kind: 'user' }>>();
+  const oldPluginTurns = new Map<number, Extract<PureTurnEntry, { kind: 'plugin' }>>();
   const oldReminderIndices = new Map<number, Set<number>>();
   for (let ordinal = 0; ordinal < trimBefore; ordinal += 1) {
     const entry = allTurns[ordinal];
     if (entry.kind === 'user') {
       oldUserTurns.set(entry.start, entry);
+    } else if (entry.kind === 'plugin') {
+      oldPluginTurns.set(entry.start, entry);
     } else {
       let set = oldReminderIndices.get(entry.groupIndex);
       if (!set) {
@@ -2454,47 +2519,68 @@ function trimPureTurns(
       continue;
     }
     const turn = oldUserTurns.get(index);
-    if (!turn) {
+    if (turn) {
+      const end = turn.end;
+      const turnRows = items.slice(index + 1, end);
+      const finalTextKey = pureFinalTextKey(turnRows);
+      const pureTurnItem = stripPureHostTaskWrapUp(turn.item);
+      if (turn.item.collapsed === true) {
+        // 已折叠的旧轮次只隐藏了普通过程行，错误/打断等仍被轮次折叠保留下来，纯净裁剪照样去掉
+        const keptRows: TimelineItem[] = [];
+        for (const row of turnRows) {
+          if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) continue;
+          if (row.kind === 'tool') keptKeys.add(row.key);
+          keptRows.push(row);
+        }
+        out.push(pureTurnItem, ...keptRows);
+        index = end;
+        continue;
+      }
+      if (options.expandedTurnIds?.has(turn.identity)) {
+        const hasTrimmable = turnRows.some(
+          (row) => !isPureKeptRow(row, pendingPlanKey, finalTextKey)
+        );
+        out.push(hasTrimmable ? { ...turn.item, pureExpanded: true } : turn.item);
+        for (const row of turnRows) {
+          // 显式展开的旧轮次仍不显示失败 bash 行，也不把过程重新折成「工作过程」摘要
+          if (row.kind === 'tool' && isFailedShellTool(row)) continue;
+          keptKeys.add(row.key);
+          out.push(row);
+        }
+        index = end;
+        continue;
+      }
+      let removed = false;
+      const keptRows: TimelineItem[] = [];
+      for (const row of turnRows) {
+        if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) {
+          removed = true;
+          continue;
+        }
+        if (row.kind === 'tool') keptKeys.add(row.key);
+        keptRows.push(row);
+      }
+      out.push(removed ? { ...pureTurnItem, pureTrimmed: true } : pureTurnItem);
+      out.push(...keptRows);
+      index = end;
+      continue;
+    }
+    const pluginTurn = oldPluginTurns.get(index);
+    if (!pluginTurn) {
       out.push(item);
       index += 1;
       continue;
     }
-    const end = turn.end;
-    const turnRows = items.slice(index + 1, end);
+    const end = pluginTurn.end;
+    const turnRows = items.slice(pluginTurn.bodyStart, end);
     const finalTextKey = pureFinalTextKey(turnRows);
-    const pureTurnItem = stripPureHostTaskWrapUp(turn.item);
-    if (turn.item.collapsed === true) {
-      // 已折叠的旧轮次只隐藏了普通过程行，错误/打断等仍被轮次折叠保留下来，纯净裁剪照样去掉
-      const keptRows: TimelineItem[] = [];
-      for (const row of turnRows) {
-        if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) continue;
-        if (row.kind === 'tool') keptKeys.add(row.key);
-        keptRows.push(row);
-      }
-      out.push(pureTurnItem, ...keptRows);
-      index = end;
-      continue;
-    }
-    if (options.expandedTurnIds?.has(turn.identity)) {
-      const hasTrimmable = turnRows.some(
-        (row) => !isPureKeptRow(row, pendingPlanKey, finalTextKey)
-      );
-      out.push(hasTrimmable ? { ...turn.item, pureExpanded: true } : turn.item);
-      out.push(...turnRows);
-      index = end;
-      continue;
-    }
-    let removed = false;
     const keptRows: TimelineItem[] = [];
     for (const row of turnRows) {
-      if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) {
-        removed = true;
-        continue;
-      }
+      if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) continue;
       if (row.kind === 'tool') keptKeys.add(row.key);
       keptRows.push(row);
     }
-    out.push(removed ? { ...pureTurnItem, pureTrimmed: true } : pureTurnItem);
+    out.push(...items.slice(pluginTurn.start, pluginTurn.bodyStart));
     out.push(...keptRows);
     index = end;
   }
