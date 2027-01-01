@@ -290,7 +290,7 @@ interface TimelineRowProps {
   /** tool-group 组头点击展开/收拢 */
   onToggleGroup?: (key: string) => void;
   /** 轮次（Turn）折叠/展开：行自身知道目标状态，父级不必回查 */
-  onToggleTurn?: (key: string, collapsed: boolean) => void;
+  onToggleTurn?: (key: string, collapsed: boolean | null) => void;
   /** 会话级轮次批量收起/展开：只在最后一轮可折叠轮次上显示 */
   showTurnCollapseAll?: boolean;
   allTurnsCollapsed?: boolean;
@@ -324,6 +324,8 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
         a.turnDurationMs !== b.turnDurationMs ||
         a.collapsed !== b.collapsed ||
         a.canCollapse !== b.canCollapse ||
+        a.pureTrimmed !== b.pureTrimmed ||
+        a.pureExpanded !== b.pureExpanded ||
         a.hostTaskWrapUp !== b.hostTaskWrapUp
       )
         return false;
@@ -1896,6 +1898,8 @@ export const TimelineRow = memo(function TimelineRow({
               deliveryState={item.deliveryState}
               canCollapse={item.canCollapse}
               onToggleTurn={onToggleTurn}
+              pureTrimmed={item.pureTrimmed === true}
+              pureExpanded={item.pureExpanded === true}
             />
           )}
         </div>
@@ -2738,7 +2742,7 @@ function CollapsedTurnBar({
   timestamp?: number;
   turnDurationMs?: number;
   align?: 'start' | 'end';
-  onToggle?: (key: string, collapsed: boolean) => void;
+  onToggle?: (key: string, collapsed: boolean | null) => void;
   showCollapseAll?: boolean;
   allTurnsCollapsed?: boolean;
   onToggleAllTurns?: () => void;
@@ -2813,6 +2817,8 @@ function UserMeta({
   timestamp,
   canCollapse,
   deliveryState,
+  pureTrimmed,
+  pureExpanded,
   onToggleTurn,
 }: {
   turnKey: string;
@@ -2821,7 +2827,9 @@ function UserMeta({
   timestamp?: number;
   canCollapse?: boolean;
   deliveryState?: 'pending' | 'rejected' | 'stuck';
-  onToggleTurn?: (key: string, collapsed: boolean) => void;
+  pureTrimmed?: boolean;
+  pureExpanded?: boolean;
+  onToggleTurn?: (key: string, collapsed: boolean | null) => void;
 }) {
   const { t } = useI18n();
   // 任一轮次折叠开关打开时都保留单轮「收起」入口：
@@ -2853,7 +2861,31 @@ function UserMeta({
         </span>
       )}
       {deliveryState === 'stuck' && <RestartStuckButton />}
-      {autoCollapseTurns && canCollapse && onToggleTurn && (
+      {pureTrimmed && onToggleTurn && (
+        <button
+          type="button"
+          data-enso="pure-turn-expand"
+          onClick={() => onToggleTurn(turnKey, false)}
+          className={cn(userActionClass, 'cursor-pointer')}
+          title={t('Expand')}
+        >
+          <ChevronDown className="h-3 w-3 shrink-0" />
+          <span>{t('Expand')}</span>
+        </button>
+      )}
+      {pureExpanded && onToggleTurn && (
+        <button
+          type="button"
+          data-enso="pure-turn-collapse"
+          onClick={() => onToggleTurn(turnKey, null)}
+          className={cn(userActionClass, 'cursor-pointer')}
+          title={t('Collapse')}
+        >
+          <ChevronUp className="h-3 w-3 shrink-0" />
+          <span>{t('Collapse')}</span>
+        </button>
+      )}
+      {autoCollapseTurns && !pureExpanded && canCollapse && onToggleTurn && (
         <button
           type="button"
           onClick={() => onToggleTurn(turnKey, true)}
@@ -2884,7 +2916,7 @@ export function TurnCollapseFooter({
   turnKey: string;
   canCollapse?: boolean;
   collapsed?: boolean;
-  onToggleTurn?: (key: string, collapsed: boolean) => void;
+  onToggleTurn?: (key: string, collapsed: boolean | null) => void;
   showCollapseAll?: boolean;
   allTurnsCollapsed?: boolean;
   onToggleAllTurns?: () => void;

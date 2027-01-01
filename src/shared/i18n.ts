@@ -1782,6 +1782,7 @@ export const zhTranslations: Record<string, string> = {
   'Expand all turns': '全部展开',
   'Pure mode': '纯净模式',
   'Exit pure mode': '退出纯净模式',
+  'Follow global pure mode': '跟随全局纯净模式',
   'Pure mode trims older turns to the question, final answer, deliverables and pending actions; the most recent turns stay complete':
     '纯净模式会把较早的轮次精简为问题、最终结论、交付物与待交互行；最近几轮保持完整',
   'Keep recent turns complete': '最近保留完整的轮次',

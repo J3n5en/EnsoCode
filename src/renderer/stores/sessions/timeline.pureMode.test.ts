@@ -109,7 +109,6 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
       'tool:image_generate',
       'tool:plugin_tool',
       'tool:custom_tool',
-      'error',
       'text',
       'user',
       'text',
@@ -124,6 +123,7 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     expect(byKey.has('mid1')).toBe(false);
     expect(byKey.has('think1')).toBe(false);
     expect(byKey.has('tool1')).toBe(false);
+    expect(byKey.has('err1')).toBe(false);
     expect(byKey.get('final1')).toBeDefined();
     // 裁剪后的保留行不被过程折叠吞进 tool-group
     expect(byKey.get('art1')).toMatchObject({ kind: 'tool', name: 'artifact' });
@@ -156,11 +156,15 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     }
   });
 
-  it('阈值外的轮次保留失败的工具行，不把它当普通过程裁掉', () => {
+  it('阈值外的轮次裁掉失败的工具行：错误信息不再进纯净视图，非纯净折叠保持原样', () => {
     const items: TimelineItem[] = [
       userItem('u1'),
       toolItem('okTool', 'bash'),
       { ...toolItem('failedTool', 'bash'), state: 'error' } as TimelineItem,
+      { ...toolItem('failedPatch', 'apply_patch'), state: 'error' } as TimelineItem,
+      { ...artifactTool('failedArtifact'), state: 'error' } as TimelineItem,
+      { ...toolItem('failedSandbox', 'codemode'), state: 'error' } as TimelineItem,
+      errorRow('err1'),
       namedText('final1', '结论一'),
       userItem('u2'),
       namedText('final2', '结论二'),
@@ -169,11 +173,252 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
       collapseCompletedActivity: true,
       pureModeKeepTurns: 1,
     });
-    expect(folded.map((item) => item.key)).toEqual(['u1', 'failedTool', 'final1', 'u2', 'final2']);
-    expect(folded.find((item) => item.key === 'failedTool')).toMatchObject({
-      kind: 'tool',
-      state: 'error',
+    expect(folded.map((item) => item.key)).toEqual(['u1', 'final1', 'u2', 'final2']);
+    expect(folded.some((item) => item.key === 'failedTool')).toBe(false);
+    expect(folded.some((item) => item.key === 'failedPatch')).toBe(false);
+    expect(folded.some((item) => item.key === 'failedArtifact')).toBe(false);
+    expect(folded.some((item) => item.key === 'failedSandbox')).toBe(false);
+    expect(folded.some((item) => item.key === 'err1')).toBe(false);
+    // 非纯净路径不裁：失败工具行仍在
+    const plain = foldTimeline(items, false, new Set(), { collapseCompletedActivity: false });
+    const plainKeys = new Set<string>();
+    for (const item of plain) {
+      plainKeys.add(item.key);
+      if (item.kind === 'tool-group') {
+        for (const child of item.children) plainKeys.add(child.key);
+      }
+    }
+    for (const key of [
+      'okTool',
+      'failedTool',
+      'failedPatch',
+      'failedArtifact',
+      'failedSandbox',
+      'err1',
+    ]) {
+      expect(plainKeys.has(key)).toBe(true);
+    }
+  });
+
+  it('纯净裁剪不保留任何 error / 失败 / 警告类行，正常交付物与待交互行仍保留', () => {
+    const approval = { model: 'm', allow: 0.1, ask: 0.2, block: 0.7 } as const;
+    const items: TimelineItem[] = [
+      userItem('u1'),
+      {
+        ...toolItem('dcg', 'bash'),
+        dcgWarning: { ruleId: 'r1', reason: 'warn', severity: 'low' },
+      } as TimelineItem,
+      {
+        ...toolItem('shellFail', 'bash'),
+        shellFailure: { kind: 'exit_nonzero', retryable: true, exitCode: 1 },
+      } as TimelineItem,
+      {
+        ...toolItem('sandboxFail', 'codemode'),
+        sandbox: {
+          status: 'failed',
+          error: 'boom',
+          calls: [{ name: 'write', ok: false, error: 'denied' }],
+        },
+      } as TimelineItem,
+      {
+        ...toolItem('sandboxCallFail', 'exec'),
+        sandbox: {
+          status: 'completed',
+          calls: [{ name: 'write', ok: false, error: 'denied' }],
+        },
+      } as TimelineItem,
+      {
+        ...toolItem('denied', 'bash'),
+        approvalReview: { ...approval, verdict: 'deny' },
+      } as TimelineItem,
+      {
+        ...artifactTool('allowedArtifact'),
+        approvalReview: { ...approval, verdict: 'allow' },
+      } as TimelineItem,
+      { ...toolItem('nested', 'codemode'), nestedPending: 1, state: 'running' } as TimelineItem,
+      toolItem('goalBlocked', 'goal_blocked'),
+      toolItem('goalFailed', 'goal_failed'),
+      toolItem('goalComplete', 'goal_complete'),
+      toolItem('goalWait', 'goal_wait'),
+      toolItem('badPlan', 'submit_plan'),
+      planTool('goodPlan'),
+      artifactTool('art1'),
+      { ...toolItem('failedPatch', 'apply_patch'), state: 'error' } as TimelineItem,
+      { ...toolItem('failedEdit', 'edit'), state: 'error' } as TimelineItem,
+      { ...toolItem('failedWrite', 'write'), state: 'error' } as TimelineItem,
+      { kind: 'error', key: 'err1', text: 'boom' },
+      {
+        kind: 'interrupted',
+        key: 'intr',
+        at: 1,
+        exitKind: 'quit',
+        unfinishedTools: [],
+      } as unknown as TimelineItem,
+      {
+        kind: 'session-custom',
+        key: 'custom-failed',
+        entry: {
+          kind: 'agent-failed',
+          child: { childSessionId: 'c', instanceName: 'worker' },
+          errorCode: 'x',
+          message: 'bad',
+          at: 1,
+        },
+      } as unknown as TimelineItem,
+      namedText('final1', '结论一'),
+      userItem('u2'),
+      namedText('final2', '最新结论'),
+    ];
+    const folded = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
     });
+    const keys = new Set(folded.map((item) => item.key));
+    for (const key of [
+      'dcg',
+      'shellFail',
+      'sandboxFail',
+      'sandboxCallFail',
+      'denied',
+      'nested',
+      'goalBlocked',
+      'goalFailed',
+      'badPlan',
+      'failedPatch',
+      'failedEdit',
+      'failedWrite',
+      'err1',
+      'intr',
+      'custom-failed',
+    ]) {
+      expect(keys.has(key)).toBe(false);
+    }
+    expect(keys.has('allowedArtifact')).toBe(true);
+    expect(keys.has('goodPlan')).toBe(true);
+    expect(keys.has('goalComplete')).toBe(true);
+    expect(keys.has('goalWait')).toBe(true);
+    expect(keys.has('art1')).toBe(true);
+    expect(keys.has('final1')).toBe(true);
+    expect(keys.has('final2')).toBe(true);
+    // 非纯净路径不裁掉这些 error/失败/警告行
+    const plain = foldTimeline(items, false, new Set(), { collapseCompletedActivity: false });
+    const plainKeys = new Set<string>();
+    for (const item of plain) {
+      plainKeys.add(item.key);
+      if (item.kind === 'tool-group') {
+        for (const child of item.children) plainKeys.add(child.key);
+      }
+    }
+    for (const key of ['dcg', 'shellFail', 'sandboxFail', 'denied', 'goalBlocked', 'err1']) {
+      expect(plainKeys.has(key)).toBe(true);
+    }
+  });
+
+  it('显式展开的旧轮次跳过纯净裁剪并标记 pureExpanded', () => {
+    const items = fourTurns();
+    const folded = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+      turnOverrides: new Map([['u1', false]]),
+    });
+    const byKey = new Map(folded.map((item) => [item.key, item]));
+    expect(byKey.has('mid1')).toBe(true);
+    expect(byKey.has('tool1')).toBe(true);
+    expect(byKey.has('think1')).toBe(true);
+    expect(byKey.get('u1')).toMatchObject({ kind: 'user', pureExpanded: true });
+    expect(byKey.get('u1')?.kind === 'user' && byKey.get('u1')).not.toMatchObject({
+      pureTrimmed: true,
+    });
+    expect(byKey.get('u2')).toMatchObject({ kind: 'user', pureTrimmed: true });
+  });
+
+  it('显式展开但本轮没有任何可裁剪行时不标记 pureExpanded', () => {
+    const items: TimelineItem[] = [
+      userItem('u1'),
+      namedText('final1', '仅结论'),
+      userItem('u2'),
+      namedText('final2', '最新结论'),
+    ];
+    const folded = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+      turnOverrides: new Map([['u1', false]]),
+    });
+    const u1 = folded.find((item) => item.key === 'u1');
+    expect(u1?.kind === 'user' && u1.pureExpanded).toBeUndefined();
+  });
+
+  it('被裁轮次标记 pureTrimmed，最近保留轮次不标记', () => {
+    const items = fourTurns();
+    const folded = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 2,
+    });
+    const users = folded.filter(
+      (item): item is Extract<TimelineItem, { kind: 'user' }> => item.kind === 'user'
+    );
+    expect(users.map((user) => [user.key, user.pureTrimmed === true])).toEqual([
+      ['u1', true],
+      ['u2', true],
+      ['u3', false],
+      ['u4', false],
+    ]);
+  });
+
+  it('阈值外轮次里的 generation 分隔行不被纯净裁剪吞掉', () => {
+    const items: TimelineItem[] = [
+      userItem('u1'),
+      namedText('final1', '结论一'),
+      { kind: 'generation', key: 'g1', at: 100 },
+      userItem('u2'),
+      namedText('final2', '结论二'),
+      userItem('u3'),
+      namedText('final3', '结论三'),
+    ];
+    const folded = foldTimeline(items, false, new Set(), { pureModeKeepTurns: 1 });
+    expect(folded.map((item) => item.key)).toEqual([
+      'u1',
+      'final1',
+      'g1',
+      'u2',
+      'final2',
+      'u3',
+      'final3',
+    ]);
+  });
+
+  it('暂缓边界：新轮追加时不把原边界内的完整轮次裁掉，旧页前置后仍按同一边界轮次裁剪', () => {
+    const fullTurn = (n: string, text: string): TimelineItem[] => [
+      userItem(n),
+      thinkingItem(`think${n}`),
+      namedText(`final${n}`, text),
+    ];
+    const base = [
+      ...fullTurn('u1', '一'),
+      ...fullTurn('u2', '二'),
+      ...fullTurn('u3', '三'),
+      ...fullTurn('u4', '四'),
+    ];
+    const frozen = 'u3';
+    const appended = foldTimeline([...base, ...fullTurn('u5', '五')], false, new Set(), {
+      pureModeKeepTurns: 2,
+      pureModeTrimStartTurnId: frozen,
+    });
+    expect(appended.map((item) => item.key)).not.toContain('thinku1');
+    expect(appended.map((item) => item.key)).not.toContain('thinku2');
+    // 冻结边界 u3 后新到的 u5 不会把 u3 挤进裁剪区
+    expect(appended.map((item) => item.key)).toEqual(
+      expect.arrayContaining(['thinku3', 'thinku4', 'thinku5'])
+    );
+    const prepended = foldTimeline([...fullTurn('u0', '零'), ...base], false, new Set(), {
+      pureModeKeepTurns: 2,
+      pureModeTrimStartTurnId: frozen,
+    });
+    const prependedKeys = prepended.map((item) => item.key);
+    expect(prependedKeys).not.toContain('thinku0');
+    expect(prependedKeys).not.toContain('thinku1');
+    expect(prependedKeys).not.toContain('thinku2');
+    expect(prependedKeys).toEqual(expect.arrayContaining(['thinku3', 'thinku4']));
   });
 
   it('阈值外的轮次只留最后一条正文，中间进度正文被裁掉', () => {

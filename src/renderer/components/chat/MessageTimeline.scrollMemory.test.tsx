@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLayoutAnimating } from '@/stores/layoutAnimation';
 import type { TimelineItem } from '@/stores/sessions/timeline';
 import { MessageTimeline } from './MessageTimeline';
+import { clearTimelineScrollMemory, writeTimelineScrollState } from './timelineScrollMemory';
 
 type VirtuosoProps = {
   atBottomStateChange: (value: boolean) => void;
@@ -127,6 +128,7 @@ const bottomButton = (container: HTMLElement) =>
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  clearTimelineScrollMemory();
   const { window } = parseHTML('<html><body></body></html>');
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', window.document);
@@ -618,5 +620,23 @@ describe('MessageTimeline 会话滚动位置记忆（虚拟化）', () => {
     });
     expect(virtuosoProps?.initialTopMostItemIndex).toEqual({ index: 'LAST', align: 'end' });
     expect(virtuosoProps?.followOutput(true)).toBe('auto');
+  });
+
+  it('锚点行被裁掉后回退到最近仍存在的可见行，而不是顶部错位', async () => {
+    writeTimelineScrollState('v-anchor-gone', {
+      atBottom: false,
+      anchor: { key: 'hidden-row', offset: -20 },
+      candidates: [
+        { key: 'hidden-row', offset: -20 },
+        { key: 'u3', offset: 40 },
+      ],
+      scrollTop: 500,
+    });
+    await mountTimeline(props('v-anchor-gone'));
+    expect(virtuosoProps?.initialTopMostItemIndex).toEqual({
+      index: 2,
+      align: 'start',
+      offset: -40,
+    });
   });
 });

@@ -26,28 +26,60 @@ export function useFoldedTimeline(
   const collapse = prep.collapseCompletedActivity === true;
   const live = prep.collapseLiveActivity === true;
   const turnOverrides = prep.turnOverrides;
+  const pureModeHold = prep.pureModeHoldTrimBoundary === true;
+  const pureModeKey = pureModeKeepTurns === undefined ? 'off' : String(pureModeKeepTurns);
+  const trimBoundaryRef = useRef<{ mode: string; turnId: string | null; captured: boolean }>({
+    mode: 'off',
+    turnId: null,
+    captured: false,
+  });
+  if (trimBoundaryRef.current.mode !== pureModeKey) {
+    trimBoundaryRef.current = { mode: pureModeKey, turnId: null, captured: false };
+  }
+  const pinTrimBoundary = pureModeHold && pureModeKey !== 'off' && trimBoundaryRef.current.captured;
+  const frozenTrimStartTurnId = pinTrimBoundary ? trimBoundaryRef.current.turnId : null;
 
   const base = {
     compact,
     autoCollapseCompletedTurns,
     oldTurnCutoff,
     pureModeKeepTurns,
+    pureModeHoldTrimBoundary: pinTrimBoundary,
+    pureModeTrimStartTurnId: frozenTrimStartTurnId,
     pendingPlanKey: prep.pendingPlanKey,
     turnOverrides,
   };
   const release = live ? nextActivityRelease(items, running, prep, witnessRef.current, now) : null;
   witnessRef.current = release?.witness ?? EMPTY_ACTIVITY_WITNESS;
   const wakeAt = release?.wakeAt ?? null;
-  const rows = foldTimeline(items, running, expandedKeys, {
-    ...base,
-    collapseCompletedActivity: collapse,
-    collapseLiveActivity: live,
-    liveActivityFoldDelaySec: prep.liveActivityFoldDelaySec,
-    releasedLiveActivity: release?.released,
-    heldOpenTools: prep.heldOpenTools,
-    foldToolOnlyTurns: prep.foldToolOnlyTurns === true,
-    readableToolCards: prep.readableToolCards === true,
-  });
+  const meta = { pureTrimStartTurnId: null as string | null };
+  const rows = foldTimeline(
+    items,
+    running,
+    expandedKeys,
+    {
+      ...base,
+      collapseCompletedActivity: collapse,
+      collapseLiveActivity: live,
+      liveActivityFoldDelaySec: prep.liveActivityFoldDelaySec,
+      releasedLiveActivity: release?.released,
+      heldOpenTools: prep.heldOpenTools,
+      foldToolOnlyTurns: prep.foldToolOnlyTurns === true,
+      readableToolCards: prep.readableToolCards === true,
+    },
+    meta
+  );
+  if (pureModeKey === 'off') {
+    trimBoundaryRef.current = { mode: 'off', turnId: null, captured: false };
+  } else if (meta.pureTrimStartTurnId === null) {
+    trimBoundaryRef.current = { mode: pureModeKey, turnId: null, captured: false };
+  } else if (!pinTrimBoundary || frozenTrimStartTurnId !== meta.pureTrimStartTurnId) {
+    trimBoundaryRef.current = {
+      mode: pureModeKey,
+      turnId: meta.pureTrimStartTurnId,
+      captured: true,
+    };
+  }
 
   useEffect(() => {
     if (wakeAt === null || wakeAt <= now) return;

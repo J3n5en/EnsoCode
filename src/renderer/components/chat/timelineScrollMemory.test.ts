@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   captureScrollAnchor,
+  captureScrollAnchors,
   clearTimelineScrollMemory,
+  pickExistingScrollAnchor,
   pickScrollAnchor,
   readTimelineScrollState,
   scrollTopForAnchor,
@@ -51,5 +53,34 @@ describe('timelineScrollMemory', () => {
     expect(scrollTopForAnchor(scroller, { key: 'b', offset: 20 })).toBe(500);
     expect(scrollTopForAnchor(scroller, { key: 'a', offset: -100 })).toBe(520);
     expect(scrollTopForAnchor(scroller, { key: 'missing', offset: 0 })).toBeNull();
+  });
+
+  it('captureScrollAnchors 按顺序收集可见行，pickExistingScrollAnchor 取第一个仍存在的', () => {
+    const rows = [
+      row('hidden', -200, 100),
+      row('a', -80, 100),
+      row('b', 20, 100),
+      row('c', 120, 100),
+    ];
+    const scroller = {
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelectorAll: () => rows,
+    } as unknown as HTMLElement;
+    expect(captureScrollAnchors(scroller)).toEqual([
+      { key: 'a', offset: -80 },
+      { key: 'b', offset: 20 },
+      { key: 'c', offset: 120 },
+    ]);
+    const folded = new Map([
+      ['b', 3],
+      ['c', 4],
+    ]);
+    expect(
+      pickExistingScrollAnchor(
+        [null, { key: 'a', offset: -80 }, { key: 'c', offset: 120 }],
+        (key) => folded.get(key) ?? -1
+      )
+    ).toEqual({ anchor: { key: 'c', offset: 120 }, index: 4 });
+    expect(pickExistingScrollAnchor([{ key: 'a', offset: 0 }], () => -1)).toBeNull();
   });
 });

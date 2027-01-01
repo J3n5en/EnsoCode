@@ -78,6 +78,7 @@ import {
   TurnCollapseFooter,
 } from './TimelineRow';
 import {
+  isScrollKey,
   notifyScrollerScroll,
   settleThinkingCollapseAnchor,
   type ThinkingCollapseAnchor,
@@ -93,6 +94,8 @@ import {
 } from './timelineRowOrigin';
 import {
   captureScrollAnchor,
+  captureScrollAnchors,
+  pickExistingScrollAnchor,
   readTimelineScrollState,
   scrollTopForAnchor,
   type TimelineScrollAnchor,
@@ -137,6 +140,107 @@ function pickCompactionAnchor(scroller: HTMLElement): {
   };
 }
 
+interface FreezeSnapshot {
+  clone: HTMLElement;
+  rect: { left: number; top: number; width: number; height: number };
+  contentWidth: number;
+  contentHeight: number;
+  scrollTop: number;
+  background: string;
+}
+
+/** 克隆当前可见滚动视口，供重排期间在帧内遮住旧画面 */
+function captureFreezeSnapshot(scroller: HTMLElement): FreezeSnapshot | null {
+  const rect = scroller.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const clone = scroller.cloneNode(true) as HTMLElement;
+  clone.removeAttribute('data-virtuoso-scroller');
+  clone.removeAttribute('data-testid');
+  clone.setAttribute('aria-hidden', 'true');
+  clone.setAttribute('inert', '');
+  clone.querySelectorAll('[id]').forEach((node) => {
+    node.removeAttribute('id');
+  });
+  // 克隆 iframe 会重新加载；遮罩只作静态占位
+  clone.querySelectorAll('iframe').forEach((node) => {
+    node.removeAttribute('src');
+    node.removeAttribute('srcdoc');
+  });
+  let background = '';
+  for (let node: HTMLElement | null = scroller; node; node = node.parentElement) {
+    const color = window.getComputedStyle(node).backgroundColor;
+    if (color && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)') {
+      background = color;
+      break;
+    }
+  }
+  return {
+    clone,
+    rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+    contentWidth: scroller.clientWidth,
+    contentHeight: scroller.clientHeight,
+    scrollTop: scroller.scrollTop,
+    background: background || 'var(--background, #fff)',
+  };
+}
+
+function mountFreezeOverlay(
+  scroller: HTMLElement,
+  freeze: FreezeSnapshot,
+  dataEnso: string,
+  timeoutMs: number,
+  clear: () => void
+): { overlay: HTMLElement; timeout: number; cleanup: () => void } {
+  const view = scroller.ownerDocument.defaultView ?? window;
+  const overlay = scroller.ownerDocument.createElement('div');
+  overlay.setAttribute('data-enso', dataEnso);
+  overlay.setAttribute('aria-hidden', 'true');
+  Object.assign(overlay.style, {
+    position: 'fixed',
+    left: `${freeze.rect.left}px`,
+    top: `${freeze.rect.top}px`,
+    width: `${freeze.rect.width}px`,
+    height: `${freeze.rect.height}px`,
+    zIndex: String(Z_INDEX.MODAL_BACKDROP - 1),
+    overflow: 'hidden',
+    pointerEvents: 'none',
+    containerType: 'inline-size',
+    background: freeze.background,
+  });
+  const inner = freeze.clone;
+  Object.assign(inner.style, {
+    position: 'absolute',
+    left: '0',
+    top: '0',
+    width: `${freeze.contentWidth}px`,
+    height: `${freeze.contentHeight}px`,
+    margin: '0',
+    overflow: 'hidden',
+    pointerEvents: 'none',
+  });
+  overlay.append(inner);
+  scroller.ownerDocument.body.append(overlay);
+  inner.scrollTop = freeze.scrollTop;
+  const onUser = () => clear();
+  const onKeyDown = (event: Event) => {
+    if (isScrollKey((event as unknown as { key?: string }).key ?? '')) onUser();
+  };
+  scroller.addEventListener('wheel', onUser, { passive: true, once: true });
+  scroller.addEventListener('touchstart', onUser, { passive: true, once: true });
+  scroller.addEventListener('keydown', onKeyDown);
+  scroller.ownerDocument?.addEventListener('keydown', onKeyDown);
+  return {
+    overlay,
+    timeout: view.setTimeout(clear, timeoutMs),
+    cleanup: () => {
+      scroller.removeEventListener('wheel', onUser);
+      scroller.removeEventListener('touchstart', onUser);
+      scroller.removeEventListener('keydown', onKeyDown);
+      scroller.ownerDocument?.removeEventListener('keydown', onKeyDown);
+    },
+  };
+}
+
 /** 空状态容器：挂载后播放错峰入场（texts-reveal，rAF 后加 is-shown 触发过渡） */
 function EmptyReveal({ className, children }: { className?: string; children: ReactNode }) {
   const [shown, setShown] = useState(false);
@@ -165,6 +269,8 @@ function SessionErrorText({ error, className }: { error: string; className: stri
 const AT_BOTTOM_THRESHOLD = 40;
 /** 滚动纠正的最长时间（ms），与 Virtuoso 滚动重试的上限一致 */
 const SCROLL_SETTLE_MS = 1200;
+/** 到达顶部一次最多自动连拉几页；纯模式每页行少，避免一拉就是 3-7 页且头部文案反复闪 */
+const MAX_AUTO_OLDER_PAGES = 2;
 
 const isScrolledToEnd = (el: HTMLElement) =>
   el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_THRESHOLD;
@@ -180,6 +286,15 @@ interface TurnSpans {
   ends: ReadonlyMap<string, string>;
 }
 const NO_TURN_SPANS: TurnSpans = { owners: new Map(), ends: new Map() };
+
+/** 找 key 所在的折叠后行下标；展开工具组里的子行归到组头，提醒聚合里的行不可直接跳 */
+function foldedIndexForKey(folded: TimelineItem[], key: string): number {
+  const direct = folded.findIndex((item) => item.kind !== 'reminder-turns' && item.key === key);
+  if (direct >= 0) return direct;
+  return folded.findIndex(
+    (item) => item.kind === 'tool-group' && !item.expanded && groupContainsKey(item, key)
+  );
+}
 
 /** 已展开且可折叠的轮次范围：从该用户行到下一条用户行之前（与 prepareTimeline 的折叠范围一致） */
 function expandedCollapsibleTurns(folded: TimelineItem[]): TurnSpans {
@@ -393,15 +508,21 @@ export function MessageTimeline({
    * 纯净模式切换会增删大量虚拟行，Virtuoso 的估算/测高要跨帧落定；先冻结旧视口遮盖这 1-3 帧，
    * 等锚点补偿连续稳定后再撤掉，避免中间帧闪动或内容漂移。
    */
-  const pendingPureModeFreezeRef = useRef<{
-    clone: HTMLElement;
-    rect: { left: number; top: number; width: number; height: number };
-    contentWidth: number;
-    contentHeight: number;
-    scrollTop: number;
-    background: string;
-  } | null>(null);
+  const pendingPureModeFreezeRef = useRef<FreezeSnapshot | null>(null);
   const pureModeOverlayRef = useRef<{
+    overlay: HTMLElement;
+    timeout: number;
+    cleanup: () => void;
+  } | null>(null);
+  const previousOlderCursorRef = useRef<string | null>(null);
+  const pendingPagePrependRef = useRef<{
+    scroller: HTMLElement;
+    candidates: { key: string; offset: number }[];
+    freeze: FreezeSnapshot | null;
+  } | null>(null);
+  const pagePrependSettleStopRef = useRef<ThinkingCollapseSettleHandle | null>(null);
+  const pagePrependCleanupRef = useRef<(() => void) | null>(null);
+  const pagePrependOverlayRef = useRef<{
     overlay: HTMLElement;
     timeout: number;
     cleanup: () => void;
@@ -546,6 +667,7 @@ export function MessageTimeline({
     autoCollapseCompletedTurns: collapseCompletedTurns,
     oldTurnCutoff,
     pureModeKeepTurns: pureModeActive ? pureModeKeepTurns : undefined,
+    pureModeHoldTrimBoundary: pureModeActive && !atBottom && !restorePendingRef.current,
     pendingPlanKey: planPendingKey,
     collapseCompletedActivity,
     collapseLiveActivity,
@@ -684,6 +806,34 @@ export function MessageTimeline({
     renderedStartRef.current = null;
   }
   const firstItemIndex = rowOrigin.firstItemIndex;
+  // 虚拟列表翻页前置新行时 Virtuoso 只按 defaultItemHeight 估算补偿，实际行高更高会留下锚点漂移。
+  // 渲染期（DOM 还是旧页）记下当前可见行与偏移，提交后按真实 DOM 位置补偿。
+  const cursorKey = olderCursor === undefined ? '' : String(olderCursor);
+  if (previousOlderCursorRef.current === null) {
+    previousOlderCursorRef.current = cursorKey;
+  } else if (previousOlderCursorRef.current !== cursorKey) {
+    previousOlderCursorRef.current = cursorKey;
+    const scroller = scrollerRef.current;
+    if (virtualize && scroller && !restorePendingRef.current) {
+      const viewTop = scroller.getBoundingClientRect().top;
+      const candidates: { key: string; offset: number }[] = [];
+      for (const row of scroller.querySelectorAll<HTMLElement>('[data-nav-key]')) {
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom <= viewTop) continue;
+        const key = row.getAttribute('data-nav-key');
+        if (!key) continue;
+        candidates.push({ key, offset: rect.top - viewTop });
+        if (candidates.length >= 16) break;
+      }
+      if (candidates.length > 0) {
+        pendingPagePrependRef.current = {
+          scroller,
+          candidates,
+          freeze: virtualize ? captureFreezeSnapshot(scroller) : null,
+        };
+      }
+    }
+  }
   /*
    * 虚拟化列表的初始定位：底部会话/首次打开仍用 LAST；从非底部位置切回时用锚点行
    * （找不到锚点就退回保存的像素位置），避免 LAST 把用户拉回底部。
@@ -697,17 +847,36 @@ export function MessageTimeline({
     const saved = initialScrollState.current;
     if (saved && !saved.atBottom) {
       const anchor = saved.anchor;
-      const anchorIndex = anchor ? folded.findIndex((item) => item.key === anchor.key) : -1;
+      const resolved = pickExistingScrollAnchor([anchor, ...(saved.candidates ?? [])], (key) =>
+        foldedIndexForKey(folded, key)
+      );
+      let target: { index: number; offset: number } | null = resolved
+        ? { index: resolved.index, offset: resolved.anchor.offset }
+        : null;
+      if (!target && anchor) {
+        // 锚点行被纯净裁剪/折叠吃掉时，回到原始时间线里找它前后最近的仍然存在的行
+        const rawIndex = items.findIndex((item) => item.key === anchor.key);
+        if (rawIndex >= 0) {
+          for (let delta = 1; delta < items.length && !target; delta += 1) {
+            for (const candidate of [rawIndex + delta, rawIndex - delta]) {
+              if (candidate < 0 || candidate >= items.length) continue;
+              const index = foldedIndexForKey(folded, items[candidate].key);
+              if (index < 0) continue;
+              target = { index, offset: anchor.offset };
+              break;
+            }
+          }
+        }
+      }
       initialVirtualIndexRef.current = {
         epoch: rowEpoch.current,
-        value:
-          anchor && anchorIndex >= 0
-            ? {
-                index: virtuosoScrollIndex(firstItemIndex, anchorIndex),
-                align: 'start',
-                offset: -anchor.offset,
-              }
-            : { index: 0, align: 'start', offset: saved.scrollTop },
+        value: target
+          ? {
+              index: virtuosoScrollIndex(firstItemIndex, target.index),
+              align: 'start',
+              offset: -target.offset,
+            }
+          : { index: 0, align: 'start', offset: saved.scrollTop },
       };
     } else {
       initialVirtualIndexRef.current = {
@@ -748,41 +917,9 @@ export function MessageTimeline({
       ? { ...captured, signature: pureModeSignature, oldKeys: previousFoldedKeysRef.current }
       : null;
     pendingPureModeFreezeRef.current = null;
+    // 虚拟列表：先克隆当前可见滚动视口（连同 @container 容器尺寸），提交后在帧内遮住重排
     if (captured && virtualize) {
-      // 虚拟列表：先克隆当前可见滚动视口（连同 @container 容器尺寸），提交后在帧内遮住重排
-      const freezeScroller = captured.scroller;
-      const rect = freezeScroller.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        const clone = freezeScroller.cloneNode(true) as HTMLElement;
-        clone.removeAttribute('data-virtuoso-scroller');
-        clone.removeAttribute('data-testid');
-        clone.setAttribute('aria-hidden', 'true');
-        clone.setAttribute('inert', '');
-        clone.querySelectorAll('[id]').forEach((node) => {
-          node.removeAttribute('id');
-        });
-        // 克隆 iframe 会重新加载；遮罩只作静态占位
-        clone.querySelectorAll('iframe').forEach((node) => {
-          node.removeAttribute('src');
-          node.removeAttribute('srcdoc');
-        });
-        let background = '';
-        for (let node: HTMLElement | null = freezeScroller; node; node = node.parentElement) {
-          const color = window.getComputedStyle(node).backgroundColor;
-          if (color && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)') {
-            background = color;
-            break;
-          }
-        }
-        pendingPureModeFreezeRef.current = {
-          clone,
-          rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-          contentWidth: freezeScroller.clientWidth,
-          contentHeight: freezeScroller.clientHeight,
-          scrollTop: freezeScroller.scrollTop,
-          background: background || 'var(--background, #fff)',
-        };
-      }
+      pendingPureModeFreezeRef.current = captureFreezeSnapshot(captured.scroller);
     }
   }
   previousFoldedKeysRef.current = foldedKeys;
@@ -798,15 +935,23 @@ export function MessageTimeline({
   turnIdByRowRef.current = turnIdByRow;
   // 引用必须稳定：TimelineRow 的 memo 比较不含回调
   const setTurnCollapsed = useCallback(
-    (key: string, collapsed: boolean) => {
+    (key: string, collapsed: boolean | null) => {
       const turnId = turnIdByRowRef.current.get(key) ?? key;
       if (conversationId) {
-        useTurnCollapseStore.getState().setTurnCollapsed(conversationId, turnId, collapsed);
+        const store = useTurnCollapseStore.getState();
+        if (collapsed === null) store.clearTurnCollapsed(conversationId, turnId);
+        else store.setTurnCollapsed(conversationId, turnId, collapsed);
         return;
       }
-      setLocalTurnOverrides((prev) =>
-        prev[turnId] === collapsed ? prev : { ...prev, [turnId]: collapsed }
-      );
+      setLocalTurnOverrides((prev) => {
+        if (collapsed === null) {
+          if (!(turnId in prev)) return prev;
+          const next = { ...prev };
+          delete next[turnId];
+          return next;
+        }
+        return prev[turnId] === collapsed ? prev : { ...prev, [turnId]: collapsed };
+      });
     },
     [conversationId]
   );
@@ -877,13 +1022,13 @@ export function MessageTimeline({
     ): boolean => {
       const scroller = scrollerOverride ?? scrollerRef.current;
       if (!scroller) return false;
-      if (state.anchor) {
-        const target = scrollTopForAnchor(scroller, state.anchor);
-        if (target !== null) {
-          scroller.scrollTop = target;
-          restoreAnchorRef.current = state.anchor;
-          return true;
-        }
+      for (const anchor of [state.anchor, ...(state.candidates ?? [])]) {
+        if (!anchor) continue;
+        const target = scrollTopForAnchor(scroller, anchor);
+        if (target === null) continue;
+        scroller.scrollTop = target;
+        restoreAnchorRef.current = anchor;
+        return true;
       }
       scroller.scrollTop = state.scrollTop;
       restoreAnchorRef.current = null;
@@ -902,9 +1047,11 @@ export function MessageTimeline({
       writeTimelineScrollState(scrollMemoryKey, { atBottom: true });
       return;
     }
+    const candidates = captureScrollAnchors(scroller);
     writeTimelineScrollState(scrollMemoryKey, {
       atBottom: false,
-      anchor: captureScrollAnchor(scroller),
+      anchor: candidates[0] ?? captureScrollAnchor(scroller),
+      candidates,
       scrollTop: scroller.scrollTop,
     });
   }, [scrollMemoryKey]);
@@ -968,12 +1115,23 @@ export function MessageTimeline({
       compactionSettleStopRef.current = null;
       pureModeSettleStopRef.current?.();
       pureModeSettleStopRef.current = null;
+      pagePrependSettleStopRef.current?.();
+      pagePrependSettleStopRef.current = null;
+      pagePrependCleanupRef.current?.();
+      pagePrependCleanupRef.current = null;
       const overlay = pureModeOverlayRef.current;
       if (overlay) {
         pureModeOverlayRef.current = null;
         window.clearTimeout(overlay.timeout);
         overlay.cleanup();
         overlay.overlay.remove();
+      }
+      const pageOverlay = pagePrependOverlayRef.current;
+      if (pageOverlay) {
+        pagePrependOverlayRef.current = null;
+        window.clearTimeout(pageOverlay.timeout);
+        pageOverlay.cleanup();
+        pageOverlay.overlay.remove();
       }
     },
     []
@@ -1107,6 +1265,14 @@ export function MessageTimeline({
     current.cleanup();
     current.overlay.remove();
   }, []);
+  const clearPagePrependOverlay = useCallback(() => {
+    const current = pagePrependOverlayRef.current;
+    if (!current) return;
+    pagePrependOverlayRef.current = null;
+    window.clearTimeout(current.timeout);
+    current.cleanup();
+    current.overlay.remove();
+  }, []);
   useLayoutEffect(() => {
     const pending = pendingCompactionSettleRef.current;
     if (!pending || pending.signature !== compactionChromeSignature) return;
@@ -1125,6 +1291,9 @@ export function MessageTimeline({
       pureModeSettleStopRef.current?.();
       pureModeSettleStopRef.current = null;
       clearPureModeOverlay();
+      pagePrependCleanupRef.current?.();
+      pagePrependCleanupRef.current = null;
+      clearPagePrependOverlay();
     }
     const pending = pendingPureModeSettleRef.current;
     if (!pending || pending.signature !== pureModeSignature) return;
@@ -1134,46 +1303,13 @@ export function MessageTimeline({
     pendingPureModeFreezeRef.current = null;
     const settleOptions = freeze ? { onSettled: clearPureModeOverlay } : undefined;
     if (freeze) {
-      const overlay = scroller.ownerDocument.createElement('div');
-      overlay.setAttribute('data-enso', 'pure-mode-freeze');
-      overlay.setAttribute('aria-hidden', 'true');
-      Object.assign(overlay.style, {
-        position: 'fixed',
-        left: `${freeze.rect.left}px`,
-        top: `${freeze.rect.top}px`,
-        width: `${freeze.rect.width}px`,
-        height: `${freeze.rect.height}px`,
-        zIndex: String(Z_INDEX.MODAL_BACKDROP - 1),
-        overflow: 'hidden',
-        pointerEvents: 'none',
-        containerType: 'inline-size',
-        background: freeze.background,
-      });
-      const inner = freeze.clone;
-      Object.assign(inner.style, {
-        position: 'absolute',
-        left: '0',
-        top: '0',
-        width: `${freeze.contentWidth}px`,
-        height: `${freeze.contentHeight}px`,
-        margin: '0',
-        overflow: 'hidden',
-        pointerEvents: 'none',
-      });
-      overlay.append(inner);
-      scroller.ownerDocument.body.append(overlay);
-      inner.scrollTop = freeze.scrollTop;
-      const onUser = () => clearPureModeOverlay();
-      scroller.addEventListener('wheel', onUser, { passive: true, once: true });
-      scroller.addEventListener('touchstart', onUser, { passive: true, once: true });
-      pureModeOverlayRef.current = {
-        overlay,
-        timeout: window.setTimeout(clearPureModeOverlay, 350),
-        cleanup: () => {
-          scroller.removeEventListener('wheel', onUser);
-          scroller.removeEventListener('touchstart', onUser);
-        },
-      };
+      pureModeOverlayRef.current = mountFreezeOverlay(
+        scroller,
+        freeze,
+        'pure-mode-freeze',
+        350,
+        clearPureModeOverlay
+      );
     }
     if (pending.pinned && pending.candidates.length === 0) {
       holdPosition();
@@ -1261,7 +1397,93 @@ export function MessageTimeline({
     virtualize,
     firstItemIndex,
     clearPureModeOverlay,
+    clearPagePrependOverlay,
   ]);
+  // 新页提交后按旧视口锚点把行放回原位；Virtuoso 的估算滚动在 rAF 里，settle 会隔任务跟上并等测高落定
+  useLayoutEffect(() => {
+    const pending = pendingPagePrependRef.current;
+    if (!pending) return;
+    pendingPagePrependRef.current = null;
+    pagePrependCleanupRef.current?.();
+    pagePrependCleanupRef.current = null;
+    clearPagePrependOverlay();
+    pureModeSettleStopRef.current?.();
+    pureModeSettleStopRef.current = null;
+    clearPureModeOverlay();
+    if (!virtualize) return;
+    const scroller = scrollerRef.current ?? pending.scroller;
+    if (!scroller) return;
+    const target = pending.candidates.find(
+      (candidate) => foldedIndexForKey(folded, candidate.key) >= 0
+    );
+    if (!target) return;
+    const targetIndex = foldedIndexForKey(folded, target.key);
+    const findRow = () =>
+      [...scroller.querySelectorAll<HTMLElement>('[data-nav-key]')].find(
+        (row) => row.getAttribute('data-nav-key') === target.key
+      ) ?? null;
+    let lastScrollCall = 0;
+    const requestScroll = () => {
+      if (targetIndex < 0) return;
+      const now = Date.now();
+      if (now - lastScrollCall < 80) return;
+      lastScrollCall = now;
+      virtuosoRef.current?.scrollToIndex({
+        index: virtuosoScrollIndex(firstItemIndex, targetIndex),
+        align: 'start',
+        offset: -target.offset,
+      });
+    };
+    const row = findRow();
+    if (pending.freeze) {
+      pagePrependOverlayRef.current = mountFreezeOverlay(
+        scroller,
+        pending.freeze,
+        'pure-mode-page-freeze',
+        600,
+        clearPagePrependOverlay
+      );
+    }
+    let mutationObserver: MutationObserver | null = null;
+    let observerNeeded = true;
+    const disconnectObserver = () => {
+      observerNeeded = false;
+      mutationObserver?.disconnect();
+      mutationObserver = null;
+    };
+    const handleSettled = () => {
+      disconnectObserver();
+      if (pending.freeze) clearPagePrependOverlay();
+    };
+    const handleStop = () => {
+      disconnectObserver();
+      clearPagePrependOverlay();
+    };
+    pagePrependSettleStopRef.current = settleThinkingCollapseAnchor(
+      { scroller, offset: target.offset, pinned: false, clampOffscreen: false },
+      row ?? scroller.ownerDocument.createElement('div'),
+      findRow,
+      {
+        onMissing: requestScroll,
+        onSettled: handleSettled,
+        onStop: handleStop,
+      }
+    );
+    // Virtuoso 的 data 更新可能晚于父级 layout effect 一帧；DOM 变更微任务里再校准一次，赶在绘制前
+    if (observerNeeded && typeof MutationObserver === 'function') {
+      mutationObserver = new MutationObserver(() => {
+        pagePrependSettleStopRef.current?.kick();
+      });
+      mutationObserver.observe(scroller, { childList: true, subtree: true });
+    }
+    pagePrependCleanupRef.current = () => {
+      disconnectObserver();
+      pagePrependSettleStopRef.current?.();
+      pagePrependSettleStopRef.current = null;
+    };
+    if (!row) requestScroll();
+    notifyScrollerScroll(scroller);
+  }, [folded, firstItemIndex, virtualize, clearPagePrependOverlay, clearPureModeOverlay]);
   const toggleAllTurns = () => {
     const { keys, allCollapsed, lastKey } = turnCollapseAllRef.current;
     if (keys.length === 0) return;
@@ -1491,21 +1713,60 @@ export function MessageTimeline({
   // 顶部触发锁存：进入顶部区域只触发一次，滚离后解锁（避免加载期间连环触发）。
   // 游标或 firstItemIndex 变了 = 新页已落地，必须立刻解锁，否则停在第一页。
   const startReachedLatch = useRef(false);
+  const [autoChainLoading, setAutoChainLoading] = useState(false);
+  const autoChainRef = useRef({ active: false, remaining: 0 });
   const pageKey = `${olderCursor}:${firstItemIndex}`;
   const latchedPageKey = useRef(pageKey);
   if (latchedPageKey.current !== pageKey) {
     latchedPageKey.current = pageKey;
     startReachedLatch.current = false;
   }
-  const requestOlder = () => {
-    if (!onStartReached || historyLoading || startReachedLatch.current) return;
+  const resetAutoChain = useCallback(() => {
+    autoChainRef.current.active = false;
+    autoChainRef.current.remaining = 0;
+    setAutoChainLoading(false);
+  }, []);
+  const resetAutoChainIfIdle = () => {
+    if (!autoChainRef.current.active || historyLoading || startReachedLatch.current) return;
+    resetAutoChain();
+  };
+  const issueOlder = (): boolean => {
+    if (!onStartReached || historyLoading || startReachedLatch.current) return false;
     startReachedLatch.current = true;
     onStartReached();
+    return true;
   };
+  /** 顶部自动/首拉：开始一次新的到顶链，或消耗本链剩余自动页数 */
+  const requestOlder = () => {
+    if (!onStartReached || historyLoading) return;
+    const chain = autoChainRef.current;
+    if (!chain.active) {
+      chain.active = true;
+      chain.remaining = MAX_AUTO_OLDER_PAGES - 1;
+      setAutoChainLoading(true);
+    } else if (chain.remaining > 0) {
+      chain.remaining -= 1;
+      setAutoChainLoading(true);
+    } else {
+      setAutoChainLoading(false);
+      return;
+    }
+    if (!issueOlder()) {
+      chain.remaining = 0;
+      setAutoChainLoading(false);
+    }
+  };
+  /** 用户主动触达顶部（滚轮/键盘/点按钮）：重新给一次到顶链的预算 */
   const forceRequestOlder = () => {
     if (!onStartReached || historyLoading) return;
     startReachedLatch.current = false;
-    requestOlder();
+    autoChainRef.current.active = true;
+    autoChainRef.current.remaining = MAX_AUTO_OLDER_PAGES - 1;
+    setAutoChainLoading(true);
+    if (!issueOlder()) {
+      autoChainRef.current.remaining = 0;
+      setAutoChainLoading(false);
+    }
   };
   const olderFrameRef = useRef(0);
   const requestOlderRef = useRef(requestOlder);
@@ -1536,6 +1797,7 @@ export function MessageTimeline({
   const startScrollbarDrag = (target: EventTarget | null) => {
     if (target !== scrollerRef.current) return;
     scrollbarDragCleanupRef.current?.();
+    resetAutoChainIfIdle();
     holdUserScroll();
     const done = () => {
       scrollbarDragCleanupRef.current = null;
@@ -1558,16 +1820,29 @@ export function MessageTimeline({
    * Virtuoso 的 startReached 按首行绝对下标去重：新页整段并进首行过程组、或整页只有孤立
    * toolResult 时 firstItemIndex 不动，它不会再报，停在半截。落页后首行仍在渲染范围就接着翻。
    */
+  const hasOnStartReached = Boolean(onStartReached);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在新页落地 / 加载结束 / 游标可用时判定
   useEffect(() => {
-    if (historyLoading || !onStartReached) return;
-    if (virtualize) {
-      if (renderedStartRef.current === firstItemIndex) requestOlder();
+    if (historyLoading) return;
+    if (hasOlder === false || !onStartReached) {
+      resetAutoChain();
       return;
     }
     const scroller = scrollerRef.current;
-    if (scroller && scroller.scrollTop < 80) requestOlder();
-  }, [virtualize, olderCursor, historyLoading, firstItemIndex, hasOlder]);
+    const fitsViewport =
+      !!scroller && scroller.scrollHeight <= scroller.clientHeight + AT_BOTTOM_THRESHOLD;
+    const atTop = virtualize
+      ? renderedStartRef.current !== null &&
+        (fitsViewport || renderedStartRef.current === firstItemIndex)
+      : (scroller?.scrollTop ?? Number.POSITIVE_INFINITY) < 80;
+    if (!atTop) {
+      // 不再自动续拉，但保留到顶链的已耗尽状态，避免 rangeChanged 再开启一条新链
+      autoChainRef.current.remaining = 0;
+      setAutoChainLoading(false);
+      return;
+    }
+    requestOlder();
+  }, [virtualize, olderCursor, historyLoading, firstItemIndex, hasOlder, hasOnStartReached]);
 
   // 两条渲染路径（虚拟化 / 全量）共用，保证外观完全一致
   const searchHighlight = useMemo(
@@ -1691,7 +1966,7 @@ export function MessageTimeline({
   if (hasOlder === true) everHadOlderRef.current = true;
   const pageChrome = historyPageChrome(
     items.length > 0,
-    historyLoading,
+    historyLoading || autoChainLoading,
     hasOlder,
     everHadOlderRef.current,
     virtualize || fitsViewport
@@ -1707,7 +1982,7 @@ export function MessageTimeline({
       !!el &&
         shouldPrefetchOlderHistory(
           hasOlder === true,
-          historyLoading,
+          historyLoading || autoChainLoading,
           el.scrollHeight,
           el.clientHeight
         )
@@ -1733,10 +2008,20 @@ export function MessageTimeline({
             className="@container relative min-h-24 flex-1"
             onWheel={(e) => {
               markUserScroll();
+              resetAutoChainIfIdle();
               if (e.deltaY < 0) tryLoadOlderAtTop(e.target);
             }}
             onKeyDown={(e) => {
               markUserScroll();
+              if (isScrollKey(e.key)) {
+                resetAutoChainIfIdle();
+                clearPureModeOverlay();
+                pureModeSettleStopRef.current?.();
+                pureModeSettleStopRef.current = null;
+                clearPagePrependOverlay();
+                pagePrependCleanupRef.current?.();
+                pagePrependCleanupRef.current = null;
+              }
               collapseTurnOnEscape(e);
               if (
                 !e.defaultPrevented &&
@@ -1749,7 +2034,10 @@ export function MessageTimeline({
             // 捕获阶段：行内长按菜单的触发器会拦下 touchstart 冒泡
             onTouchStartCapture={(e) => {
               // 只认落在滚动容器内的触摸；点「回到底部」等浮层按钮不算，否则纠正循环首帧即中止
-              if (scrollerRef.current?.contains(e.target as Node)) holdUserScroll();
+              if (scrollerRef.current?.contains(e.target as Node)) {
+                holdUserScroll();
+                resetAutoChainIfIdle();
+              }
             }}
             onTouchEnd={releaseUserScroll}
             onPointerDown={(e) => startScrollbarDrag(e.target)}
@@ -1877,8 +2165,7 @@ export function MessageTimeline({
                   }
                   if (onStartReached) {
                     if (el.scrollTop < 80 && !startReachedLatch.current) {
-                      startReachedLatch.current = true;
-                      onStartReached();
+                      requestOlder();
                     } else if (el.scrollTop > 240) {
                       startReachedLatch.current = false;
                     }
@@ -1906,7 +2193,10 @@ export function MessageTimeline({
                 // Virtuoso 的 SIZE_INCREASED 自动贴底只看 followOutput 是否为 false，不调用函数返回值；
                 // 暂停贴底必须传 false，否则异步长高（工具详情懒加载）仍会把被点行滚走。
                 followOutput={positionHeld ? false : followChatOutput}
-                totalListHeightChanged={() => pureModeSettleStopRef.current?.kick()}
+                totalListHeightChanged={() => {
+                  pureModeSettleStopRef.current?.kick();
+                  pagePrependSettleStopRef.current?.kick();
+                }}
                 atBottomThreshold={AT_BOTTOM_THRESHOLD}
                 atBottomStateChange={(value) => {
                   // 少量长消息按估算行高能装进视口，会先报贴底再报离底，照做就把用户拉回底部
@@ -1932,13 +2222,11 @@ export function MessageTimeline({
                 // 可视范围起点附近的 user 轮次作为导航条高亮
                 rangeChanged={({ startIndex }) => {
                   renderedStartRef.current = startIndex;
-                  if (startIndex > firstItemIndex + 4) startReachedLatch.current = false;
-                  else if (
-                    startIndex === firstItemIndex &&
-                    !historyLoading &&
-                    !startReachedLatch.current
-                  ) {
-                    scheduleRequestOlder();
+                  if (startIndex > firstItemIndex + 4) {
+                    startReachedLatch.current = false;
+                  }
+                  if (startIndex === firstItemIndex) {
+                    if (!historyLoading && !startReachedLatch.current) scheduleRequestOlder();
                   }
                   scheduleActiveNavKey(() => {
                     const dataIndex = Math.max(0, startIndex - firstItemIndex);

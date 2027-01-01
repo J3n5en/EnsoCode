@@ -73,6 +73,10 @@ export type TimelineItem = (
       replyPrivacyMask?: MaskReport;
       /** 正文前那段收尾清单是宿主在收尾提醒后搭上的，按系统卡片显示 */
       hostTaskWrapUp?: true;
+      /** 纯净模式：该轮被裁掉过程行，只保留问题、结论、交付物与待交互行 */
+      pureTrimmed?: true;
+      /** 纯净模式：该轮在阈值外但被显式展开，完整保留并跳过自动折叠 */
+      pureExpanded?: true;
     }
   | {
       kind: 'text';
@@ -2193,6 +2197,18 @@ function isPureKeptTool(
   item: Extract<TimelineItem, { kind: 'tool' }>,
   pendingPlanKey: string | null
 ): boolean {
+  // 纯净裁剪不保留任何 error / 失败 / 警告类工具行：
+  // tool/sandbox/apply_patch/edit/write/subagent 失败、shell 失败分类、dcg 守卫警告、
+  // 托管代审拒绝、nested 待审批、goal blocked/failed 信号、缺少有效内容的 submit_plan
+  if (item.state === 'error') return false;
+  if (item.shellFailure) return false;
+  if (item.dcgWarning) return false;
+  if (item.nestedPending) return false;
+  if (item.sandbox?.status === 'failed') return false;
+  if (item.sandbox?.calls?.some((call) => !call.ok || call.error)) return false;
+  if (item.approvalReview?.verdict === 'deny') return false;
+  if (item.name === 'goal_blocked' || item.name === 'goal_failed') return false;
+  if (item.name === 'submit_plan' && !item.plan) return false;
   return Boolean(
     item.artifactCard ||
       item.plan ||
@@ -2202,11 +2218,8 @@ function isPureKeptTool(
       item.name.startsWith('goal_') ||
       item.generatedImages?.length ||
       item.pluginArtifacts?.length ||
-      item.dcgWarning ||
       item.state === 'running' ||
       item.state === 'reviewing' ||
-      item.state === 'error' ||
-      item.nestedPending ||
       (pendingPlanKey !== null && item.key === pendingPlanKey)
   );
 }
@@ -2226,6 +2239,10 @@ function isPureKeptRow(
   pendingPlanKey: string | null,
   finalTextKey: string | null
 ): boolean {
+  // 纯净裁剪不保留 error / 警告类行（会话错误、应用打断提示等一律裁掉）
+  if (item.kind === 'error' || item.kind === 'interrupted') return false;
+  // 上下文分代分隔线不属于过程行，纯净裁剪也要保留（这里只影响纯净路径，不改普通折叠）
+  if (item.kind === 'generation') return true;
   if (!isTurnSwallowable(item)) return true;
   if (item.kind === 'user') return true;
   if (item.kind === 'text') return item.key === finalTextKey;
@@ -2240,45 +2257,91 @@ function isPureKeptRow(
 function trimPureTurns(
   items: TimelineItem[],
   keepTurns: number,
-  pendingPlanKey: string | null
-): { items: TimelineItem[]; keptKeys: ReadonlySet<string> } | null {
-  let turnCount = 0;
-  for (const item of items) {
-    if (item.kind === 'user' && !item.deliveryState) turnCount += 1;
+  pendingPlanKey: string | null,
+  options: {
+    expandedTurnIds?: ReadonlySet<string>;
+    trimStartTurnId?: string | null;
+    pinTrimBoundary?: boolean;
+  } = {}
+): {
+  items: TimelineItem[];
+  keptKeys: ReadonlySet<string> | null;
+  trimStartTurnId: string | null;
+} | null {
+  const turns: {
+    start: number;
+    end: number;
+    item: Extract<TimelineItem, { kind: 'user' }>;
+    identity: string;
+  }[] = [];
+  for (let index = 0; index < items.length; ) {
+    const item = items[index];
+    if (item.kind !== 'user' || item.deliveryState) {
+      index += 1;
+      continue;
+    }
+    let end = index + 1;
+    while (end < items.length && !isTurnBoundary(items[end])) end += 1;
+    turns.push({ start: index, end, item, identity: item.turnId ?? item.key });
+    index = end;
   }
+  if (turns.length === 0) return null;
   const keep = Math.max(1, Math.floor(keepTurns));
-  if (turnCount <= keep) return null;
-  const trimBefore = turnCount - keep;
+  const naturalTrimBefore = Math.max(0, turns.length - keep);
+  let trimBefore = naturalTrimBefore;
+  if (options.pinTrimBoundary && !options.trimStartTurnId) return null;
+  if (options.trimStartTurnId) {
+    const frozen = turns.findIndex((turn) => turn.identity === options.trimStartTurnId);
+    if (frozen >= 0) trimBefore = Math.min(naturalTrimBefore, frozen);
+  }
+  const trimStartTurnId = turns[trimBefore]?.identity ?? null;
+  if (trimBefore <= 0) return { items, keptKeys: null, trimStartTurnId };
+  const turnByStart = new Map(turns.map((turn) => [turn.start, turn]));
   const out: TimelineItem[] = [];
   const keptKeys = new Set<string>();
   let turnOrdinal = -1;
   let index = 0;
   while (index < items.length) {
     const item = items[index];
-    if (item.kind !== 'user' || item.deliveryState) {
+    const turn = turnByStart.get(index);
+    if (!turn) {
       out.push(item);
       index += 1;
       continue;
     }
     turnOrdinal += 1;
-    let end = index + 1;
-    while (end < items.length && !isTurnBoundary(items[end])) end += 1;
-    if (turnOrdinal >= trimBefore || item.collapsed === true) {
+    const end = turn.end;
+    if (turnOrdinal >= trimBefore || turn.item.collapsed === true) {
       out.push(...items.slice(index, end));
       index = end;
       continue;
     }
     const turnRows = items.slice(index + 1, end);
     const finalTextKey = pureFinalTextKey(turnRows);
-    out.push(item);
-    for (const row of turnRows) {
-      if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) continue;
-      if (row.kind === 'tool') keptKeys.add(row.key);
-      out.push(row);
+    if (options.expandedTurnIds?.has(turn.identity)) {
+      const hasTrimmable = turnRows.some(
+        (row) => !isPureKeptRow(row, pendingPlanKey, finalTextKey)
+      );
+      out.push(hasTrimmable ? { ...turn.item, pureExpanded: true } : turn.item);
+      out.push(...turnRows);
+      index = end;
+      continue;
     }
+    let removed = false;
+    const keptRows: TimelineItem[] = [];
+    for (const row of turnRows) {
+      if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) {
+        removed = true;
+        continue;
+      }
+      if (row.kind === 'tool') keptKeys.add(row.key);
+      keptRows.push(row);
+    }
+    out.push(removed ? { ...turn.item, pureTrimmed: true } : turn.item);
+    out.push(...keptRows);
     index = end;
   }
-  return { items: out, keptKeys };
+  return { items: out, keptKeys, trimStartTurnId };
 }
 
 const SEARCH_TOOLS = new Set(['grep', 'find', 'glob', 'ls']);
@@ -2522,6 +2585,10 @@ export interface TimelinePrep {
   oldTurnCutoff?: number;
   /** 纯净模式：最近 N 轮保持完整，更早的轮次只留问题、结论、交付物与待交互行；缺省不裁剪 */
   pureModeKeepTurns?: number;
+  /** 用户离底阅读时暂缓纯净裁剪边界前移，避免抽走视口里的行 */
+  pureModeHoldTrimBoundary?: boolean;
+  /** 暂缓边界时固定最早完整保留的轮次身份，由 useFoldedTimeline 维护 */
+  pureModeTrimStartTurnId?: string | null;
   /** 待审批计划对应行 key：含该行的轮次不自动折叠，避免审批框最小化后正文被吞；手动覆盖仍优先 */
   pendingPlanKey?: string | null;
   collapseCompletedActivity?: boolean;
@@ -2541,6 +2608,11 @@ export type TimelineFoldOptions = TimelinePrep & {
   /** collapseLiveActivity 打开时，这些 anchor 才可以折进行中的尾段 */
   releasedLiveActivity?: ReadonlySet<string>;
 };
+
+/** foldTimeline 的附带产物：纯净裁剪代码需要读回实际生效的边界轮次 */
+export interface TimelineFoldMeta {
+  pureTrimStartTurnId: string | null;
+}
 
 /** 探索组取配对前的第一行，mark 收进 explore- 组后身份不变。 */
 function activityAnchor(row: TimelineItem): string {
@@ -2727,6 +2799,7 @@ function prepareTimeline(
   lastUserIndex: number;
   liveFrom: number;
   pureKeptKeys: ReadonlySet<string> | null;
+  pureTrimStartTurnId: string | null;
 } {
   // 先于轮次折叠配对：折叠会吞掉 turn_discard 而留下投递行
   const items = pairTurnDiscards(rawItems, expandedKeys);
@@ -2789,11 +2862,23 @@ function prepareTimeline(
     sourceItems = nextItems;
   }
   let pureKeptKeys: ReadonlySet<string> | null = null;
+  let pureTrimStartTurnId: string | null = null;
   if (prep.pureModeKeepTurns !== undefined && prep.pureModeKeepTurns > 0) {
-    const trimmed = trimPureTurns(sourceItems, prep.pureModeKeepTurns, pendingPlanKey);
+    const expandedTurnIds = new Set<string>();
+    if (turnOverrides) {
+      for (const [turnId, collapsed] of turnOverrides) {
+        if (collapsed === false) expandedTurnIds.add(turnId);
+      }
+    }
+    const trimmed = trimPureTurns(sourceItems, prep.pureModeKeepTurns, pendingPlanKey, {
+      expandedTurnIds,
+      trimStartTurnId: prep.pureModeTrimStartTurnId ?? null,
+      pinTrimBoundary: prep.pureModeHoldTrimBoundary === true,
+    });
     if (trimmed) {
       sourceItems = trimmed.items;
       pureKeptKeys = trimmed.keptKeys;
+      pureTrimStartTurnId = trimmed.trimStartTurnId;
     }
   }
   sourceItems = pairExploreFolds(sourceItems, expandedKeys, prep.compact === true);
@@ -2805,7 +2890,7 @@ function prepareTimeline(
     lastUserIndex,
     sourceItems.findLastIndex((item) => item.kind === 'text')
   );
-  return { sourceItems, lastUserIndex, liveFrom, pureKeptKeys };
+  return { sourceItems, lastUserIndex, liveFrom, pureKeptKeys, pureTrimStartTurnId };
 }
 
 /**
@@ -3285,7 +3370,8 @@ export function foldTimeline(
   items: TimelineItem[],
   running: boolean,
   expandedKeys: ReadonlySet<string>,
-  options: TimelineFoldOptions = {}
+  options: TimelineFoldOptions = {},
+  meta?: TimelineFoldMeta
 ): TimelineItem[] {
   const surfaced = foldSecretarySurface(
     items.map((item) =>
@@ -3295,12 +3381,9 @@ export function foldTimeline(
     expandedKeys,
     options.foldToolOnlyTurns === true
   );
-  const { sourceItems, lastUserIndex, liveFrom, pureKeptKeys } = prepareTimeline(
-    surfaced,
-    running,
-    expandedKeys,
-    options
-  );
+  const { sourceItems, lastUserIndex, liveFrom, pureKeptKeys, pureTrimStartTurnId } =
+    prepareTimeline(surfaced, running, expandedKeys, options);
+  if (meta) meta.pureTrimStartTurnId = pureTrimStartTurnId;
   const readableCards = options.readableToolCards === true;
   const merged = mergeRuns(
     sourceItems,
