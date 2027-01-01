@@ -1,3 +1,4 @@
+import { zhTranslations } from '@shared/i18n';
 import { parseHTML } from 'linkedom';
 import { act, type ComponentProps, createElement, createRef, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -332,14 +333,19 @@ describe('纯净模式历史阅读（虚拟化）', () => {
 
   it('被裁轮次可单轮展开并在收起时回到纯净视图', async () => {
     settings.pureModeKeepTurns = 1;
+    expect(zhTranslations.Collapse).toBe('收起');
     await renderTimeline({ items: [...turnRows('1'), ...turnRows('2'), ...turnRows('3')] });
     expect(renderedKeys()).not.toContain('thinku1');
     const expand = container.querySelector<HTMLButtonElement>('[data-enso="pure-turn-expand"]');
     expect(expand).not.toBeNull();
+    expect(expand?.textContent?.trim()).toBe('Expand');
+    expect(expand?.getAttribute('title')).toBe('Expand');
     await act(async () => expand?.click());
     expect(renderedKeys()).toContain('thinku1');
     const collapse = container.querySelector<HTMLButtonElement>('[data-enso="pure-turn-collapse"]');
     expect(collapse).not.toBeNull();
+    expect(collapse?.textContent?.trim()).toBe('Collapse');
+    expect(collapse?.getAttribute('title')).toBe('Collapse');
     await act(async () => collapse?.click());
     expect(renderedKeys()).not.toContain('thinku1');
     expect(useTurnCollapseStore.getState().byConversation.c1).toBeUndefined();
