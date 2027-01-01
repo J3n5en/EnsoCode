@@ -235,6 +235,30 @@ describe('会话级纯净模式覆盖', () => {
     store().forgetConversation('c1');
     expect(store().pureModeByConversation.c1).toBeUndefined();
   });
+
+  it('清除会话覆盖后重新跟随全局，清不存在的覆盖不换引用', () => {
+    store().setPureMode('c1', false);
+    store().setPureMode('c2', true);
+    const before = store().pureModeByConversation;
+    store().clearPureModeOverride('missing');
+    expect(store().pureModeByConversation).toBe(before);
+    store().clearPureModeOverride('c1');
+    expect(store().pureModeByConversation).toEqual({ c2: true });
+  });
+});
+
+describe('轮次显式覆盖清除', () => {
+  it('clearTurnCollapsed 删掉单轮覆盖，回到默认折叠/裁剪规则', () => {
+    store().setTurnCollapsed('c1', 'entry-a', false);
+    store().setTurnCollapsed('c1', 'entry-b', true);
+    const before = store().byConversation;
+    store().clearTurnCollapsed('c1', 'missing');
+    expect(store().byConversation).toBe(before);
+    store().clearTurnCollapsed('c1', 'entry-a');
+    expect(store().byConversation).toEqual({ c1: { 'entry-b': true } });
+    store().clearTurnCollapsed('c1', 'entry-b');
+    expect(store().byConversation.c1).toBeUndefined();
+  });
 });
 
 describe('带图工具行的收起选择', () => {

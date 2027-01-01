@@ -255,6 +255,42 @@ describe('settleThinkingCollapseAnchor', () => {
     handle();
   });
 
+  it('键盘滚动键停止补偿，不再与用户键盘滚动抢位置', () => {
+    const { window } = parseHTML(
+      '<html><body><div data-virtuoso-scroller><div id="row"><button>head</button></div></div></body></html>'
+    );
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const scroller = window.document.querySelector('[data-virtuoso-scroller]') as HTMLElement;
+    const head = window.document.querySelector('button') as HTMLElement;
+    let scrollTop = 500;
+    const writes: number[] = [];
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+        writes.push(value);
+      },
+    });
+    Object.assign(scroller, { scrollHeight: 4000, clientHeight: 600 });
+    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 600 }) as DOMRect;
+    let headTop = 700;
+    head.getBoundingClientRect = () =>
+      ({ top: headTop - scrollTop, bottom: headTop - scrollTop + 24 }) as DOMRect;
+    // 初始位置正好在锚点上，不产生写入
+    const handle = settleThinkingCollapseAnchor(
+      { scroller, offset: 200, pinned: false, clampOffscreen: false },
+      head
+    );
+    expect(writes).toEqual([]);
+    const event = new window.Event('keydown', { bubbles: true });
+    Object.defineProperty(event, 'key', { value: 'PageUp' });
+    scroller.dispatchEvent(event);
+    headTop = 900;
+    handle.kick();
+    expect(writes).toEqual([]);
+  });
+
   it('落位后连续两帧不再移动才回调一次 onSettled，kick 可立即再校准', async () => {
     const { window } = parseHTML(
       '<html><body><div data-virtuoso-scroller><div id="row"><button>head</button></div></div></body></html>'

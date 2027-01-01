@@ -290,7 +290,7 @@ describe('虚拟化纯净模式冻结遮罩', () => {
     ).toBe(true);
   });
 
-  it('卸载、wheel、touchstart 都会撤掉遮罩', async () => {
+  it('卸载、wheel、touchstart、键盘滚动都会撤掉遮罩', async () => {
     await render();
     await enablePureMode();
     expect(overlay()).not.toBeNull();
@@ -307,6 +307,16 @@ describe('虚拟化纯净模式冻结遮罩', () => {
     await enablePureMode();
     expect(overlay()).not.toBeNull();
     await act(async () => root.unmount());
+    expect(overlay()).toBeNull();
+  });
+
+  it('PageUp 等键盘滚动会立即撤掉遮罩', async () => {
+    await render();
+    await enablePureMode();
+    expect(overlay()).not.toBeNull();
+    const event = new window.Event('keydown', { bubbles: true });
+    Object.defineProperty(event, 'key', { value: 'PageUp' });
+    window.document.dispatchEvent(event);
     expect(overlay()).toBeNull();
   });
 

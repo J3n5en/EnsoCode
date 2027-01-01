@@ -45,6 +45,8 @@ interface TurnCollapseState {
   /** 最近改过折叠记录的会话 id，最近的在末尾。老数据里没有的会话视为最久未用。 */
   recent: string[];
   setTurnCollapsed: (conversationId: string, turnId: string, collapsed: boolean) => void;
+  /** 清掉某轮的显式覆盖，回到默认折叠/纯净裁剪规则 */
+  clearTurnCollapsed: (conversationId: string, turnId: string) => void;
   setTurnsCollapsed: (
     conversationId: string,
     turnIds: readonly string[],
@@ -57,6 +59,8 @@ interface TurnCollapseState {
     collapsed: boolean | null
   ) => void;
   setPureMode: (conversationId: string, enabled: boolean) => void;
+  /** 清掉会话级纯净模式覆盖，重新跟随全局开关 */
+  clearPureModeOverride: (conversationId: string) => void;
   /** 把该会话里所有长消息的显式展开覆盖清掉，回到默认收起 */
   clearMessageCollapses: (conversationId: string) => void;
   forgetConversation: (conversationId: string) => void;
@@ -243,6 +247,19 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
           );
         }),
 
+      clearTurnCollapsed: (conversationId, turnId) =>
+        set((state) => {
+          const current = state.byConversation[conversationId];
+          if (!current || !(turnId in current)) return state;
+          const next = { ...current };
+          delete next[turnId];
+          const { [conversationId]: _cleared, ...rest } = state.byConversation;
+          return {
+            byConversation:
+              Object.keys(next).length > 0 ? { ...rest, [conversationId]: next } : rest,
+          };
+        }),
+
       setTurnsCollapsed: (conversationId, turnIds, collapsed) => {
         if (turnIds.length === 0) return;
         set((state) => {
@@ -293,6 +310,14 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
             state.recent,
             conversationId
           );
+        }),
+
+      clearPureModeOverride: (conversationId) =>
+        set((state) => {
+          if (!(conversationId in state.pureModeByConversation)) return state;
+          const { [conversationId]: _cleared, ...pureModeByConversation } =
+            state.pureModeByConversation;
+          return { pureModeByConversation };
         }),
 
       clearMessageCollapses: (conversationId) => {

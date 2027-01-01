@@ -126,4 +126,19 @@ describe('session-tabs 纯净模式 icon 按钮', () => {
     expect(button()?.getAttribute('aria-pressed')).toBe('true');
     expect(button()?.getAttribute('aria-label')).toBe('Exit pure mode');
   });
+
+  it('有会话覆盖时提供跟随全局的重置入口，点击后清除覆盖', async () => {
+    settings.pureModeEnabled = true;
+    await render();
+    const reset = () => container.querySelector<HTMLButtonElement>('[data-enso="pure-mode-reset"]');
+    expect(reset()).toBeNull();
+    await act(async () => button()?.click());
+    expect(useTurnCollapseStore.getState().pureModeByConversation.c1).toBe(false);
+    expect(reset()).not.toBeNull();
+    expect(reset()?.getAttribute('title')).toBe('Follow global pure mode');
+    await act(async () => reset()?.click());
+    expect(useTurnCollapseStore.getState().pureModeByConversation.c1).toBeUndefined();
+    expect(button()?.getAttribute('aria-pressed')).toBe('true');
+    expect(reset()).toBeNull();
+  });
 });

@@ -9,6 +9,8 @@ export type TimelineScrollState =
   | {
       atBottom: false;
       anchor: TimelineScrollAnchor | null;
+      /** 当前视口内依次可见的行，锚点行消失时用来找最近的仍然存在的行 */
+      candidates?: TimelineScrollAnchor[];
       scrollTop: number;
     };
 
@@ -50,15 +52,35 @@ export function pickScrollAnchor(
 }
 
 export function captureScrollAnchor(scroller: HTMLElement): TimelineScrollAnchor | null {
+  return captureScrollAnchors(scroller, 1)[0] ?? null;
+}
+
+/** 视口里从顶部开始依次可见的行（最多 limit 条），每条带它当时相对视口顶部的偏移 */
+export function captureScrollAnchors(scroller: HTMLElement, limit = 16): TimelineScrollAnchor[] {
   const viewportTop = scroller.getBoundingClientRect().top;
-  const rows: ScrollRowMetrics[] = [];
+  const anchors: TimelineScrollAnchor[] = [];
   for (const row of scroller.querySelectorAll<HTMLElement>('[data-nav-key]')) {
     const key = row.getAttribute('data-nav-key');
     if (!key) continue;
     const rect = row.getBoundingClientRect();
-    rows.push({ key, top: rect.top, bottom: rect.bottom });
+    if (rect.bottom <= viewportTop) continue;
+    anchors.push({ key, offset: rect.top - viewportTop });
+    if (anchors.length >= limit) break;
   }
-  return pickScrollAnchor(rows, viewportTop);
+  return anchors;
+}
+
+/** 按顺序取第一个仍存在于时间线里的锚点 */
+export function pickExistingScrollAnchor(
+  saved: readonly (TimelineScrollAnchor | null | undefined)[],
+  indexOf: (key: string) => number
+): { anchor: TimelineScrollAnchor; index: number } | null {
+  for (const anchor of saved) {
+    if (!anchor) continue;
+    const index = indexOf(anchor.key);
+    if (index >= 0) return { anchor, index };
+  }
+  return null;
 }
 
 /** 让锚点行回到保存时的视口偏移所需的 scrollTop；锚点行不在 DOM 时返回 null */

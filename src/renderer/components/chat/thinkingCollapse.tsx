@@ -62,6 +62,13 @@ const SETTLE_FRAMES = 12;
 /** 贴底判定（px）：离底这么多以内仍算贴底 */
 const PIN_THRESHOLD = 40;
 
+/** 会滚动视口的按键：用户一动键盘就交还控制权，和 wheel / touchstart 一样 */
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+
+export function isScrollKey(key: string): boolean {
+  return SCROLL_KEYS.has(key);
+}
+
 /** 程序改 scrollTop 后同步通知滚动容器；测试渲染器（linkedom）事件不兼容时静默跳过 */
 export function notifyScrollerScroll(scroller: HTMLElement): void {
   try {
@@ -141,6 +148,11 @@ export function settleThinkingCollapseAnchor(
     observer = null;
     scroller.removeEventListener('wheel', stop);
     scroller.removeEventListener('touchstart', stop);
+    scroller.removeEventListener('keydown', onKeyDown);
+    scroller.ownerDocument?.removeEventListener('keydown', onKeyDown);
+  };
+  const onKeyDown = (event: Event) => {
+    if (isScrollKey((event as KeyboardEvent).key)) stop();
   };
   /** 落一次值；返回「还要不要继续跟」 */
   const apply = (): boolean => {
@@ -201,6 +213,8 @@ export function settleThinkingCollapseAnchor(
   };
   scroller.addEventListener('wheel', stop, { passive: true, once: true });
   scroller.addEventListener('touchstart', stop, { passive: true, once: true });
+  scroller.addEventListener('keydown', onKeyDown);
+  scroller.ownerDocument?.addEventListener('keydown', onKeyDown);
   if (typeof ResizeObserver === 'function') {
     observer = new ResizeObserver(() => {
       apply();
