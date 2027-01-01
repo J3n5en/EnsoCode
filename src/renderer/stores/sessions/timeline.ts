@@ -2350,7 +2350,9 @@ function trimPureTurns(
     if (frozen >= 0) trimBefore = Math.min(naturalTrimBefore, frozen);
   }
   const trimStartTurnId = allTurns[trimBefore]?.identity ?? null;
-  if (trimBefore <= 0) return { items, keptKeys: null, trimStartTurnId };
+  const firstTurnStart = allTurns[0].kind === 'user' ? allTurns[0].start : allTurns[0].groupIndex;
+  const trimStrayPrefix = firstTurnStart > 0 && allTurns.length >= keep;
+  if (trimBefore <= 0 && !trimStrayPrefix) return { items, keptKeys: null, trimStartTurnId };
   const oldUserTurns = new Map<number, Extract<PureTurnEntry, { kind: 'user' }>>();
   const oldReminderIndices = new Map<number, Set<number>>();
   for (let ordinal = 0; ordinal < trimBefore; ordinal += 1) {
@@ -2369,6 +2371,26 @@ function trimPureTurns(
   const out: TimelineItem[] = [];
   const keptKeys = new Set<string>();
   let index = 0;
+  if (trimStrayPrefix) {
+    // 尾窗首读等场景下排在首轮之前、且已落在最近 N 轮阈值外的游离前缀行，沿用同一纯净谓词；
+    // 遇到 plugin-message / discarded-turn 停止，不擅自裁剪插件轮次。
+    let prefixEnd = 0;
+    while (
+      prefixEnd < firstTurnStart &&
+      items[prefixEnd].kind !== 'plugin-message' &&
+      items[prefixEnd].kind !== 'discarded-turn'
+    ) {
+      prefixEnd += 1;
+    }
+    const prefixRows = items.slice(0, prefixEnd);
+    const prefixFinalTextKey = pureFinalTextKey(prefixRows);
+    for (const row of prefixRows) {
+      if (!isPureKeptRow(row, pendingPlanKey, prefixFinalTextKey)) continue;
+      if (row.kind === 'tool') keptKeys.add(row.key);
+      out.push(row);
+    }
+    index = prefixEnd;
+  }
   while (index < items.length) {
     const item = items[index];
     if (item.kind === 'reminder-turns') {
