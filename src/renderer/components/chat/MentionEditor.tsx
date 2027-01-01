@@ -22,7 +22,7 @@ import {
   type MentionSegment,
   type QuoteSegment,
 } from './mentionComposer';
-import { quoteLineCount, quotePreview } from './quoteSelection';
+import { quoteFromClipboardHtml, quoteLineCount, quotePreview } from './quoteSelection';
 import { type SlashKind, slashChipClass, slashKind, slashLabel } from './SlashChip';
 import { extractSkillQuery, type SlashCompletion, slashCompletionFrom } from './skillCompletion';
 
@@ -1015,17 +1015,35 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       (build: () => Node, replaceToken: boolean) => {
         const root = rootRef.current;
         if (!root) return;
-        root.focus();
         const range = document.createRange();
         const token = replaceToken ? activeTokenRange('@') : null;
+        const selection = window.getSelection();
+        const selected =
+          selection &&
+          selection.rangeCount > 0 &&
+          root.contains(selection.getRangeAt(0).commonAncestorContainer)
+            ? selection.getRangeAt(0).cloneRange()
+            : null;
+        root.focus();
         if (token) {
           range.setStart(token.node, token.start);
           range.setEnd(token.node, token.end);
           range.deleteContents();
+        } else if (
+          selected &&
+          !selected.collapsed &&
+          root.contains(selected.commonAncestorContainer)
+        ) {
+          range.setStart(selected.startContainer, selected.startOffset);
+          range.setEnd(selected.endContainer, selected.endOffset);
+          range.deleteContents();
         } else {
-          const caret = caretContext(root);
+          const caret =
+            selected && selected.startContainer.nodeType === Node.TEXT_NODE
+              ? { node: selected.startContainer as Text, offset: selected.startOffset }
+              : caretContext(root);
           if (caret) {
-            range.setStart(caret.node, caret.offset);
+            range.setStart(caret.node, Math.min(caret.offset, caret.node.length));
             range.collapse(true);
           } else {
             range.selectNodeContents(root);
@@ -1391,6 +1409,11 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           }
           // 强制纯文本粘贴,防止外来 HTML 污染段模型
           event.preventDefault();
+          const quote = quoteFromClipboardHtml(event.clipboardData.getData('text/html'));
+          if (quote) {
+            insertNodeAtCaret(() => buildChip(quote, labelsRef.current), false);
+            return;
+          }
           const text = event.clipboardData.getData('text/plain');
           if (!text) return;
           if (onPasteText?.(text)) return;

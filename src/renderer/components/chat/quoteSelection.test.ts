@@ -8,8 +8,12 @@ import { CodeBlock } from './CodeBlock';
 import { createEditorPayload, serializeSegments, splitInlineMentions } from './mentionComposer';
 import {
   buildQuoteSegment,
+  decodeQuoteHtml,
+  encodeQuoteHtml,
+  formatQuoteMarkdown,
   QUOTE_MAX_LINES,
   quoteButtonPosition,
+  quoteFromClipboardHtml,
   quotePreview,
   selectionQuoteText,
 } from './quoteSelection';
@@ -43,6 +47,80 @@ describe('buildQuoteSegment 超长截断', () => {
     const quote = buildQuoteSegment(`\`\`\`ts\n${lines(300)}\n\`\`\``);
     expect(quote?.text.endsWith('\n```')).toBe(true);
     expect(quote?.text.match(/^```/gm)).toHaveLength(2);
+  });
+});
+
+describe('复制引用 → Markdown 引用块', () => {
+  it('每行前缀 > ，空行只留 >', () => {
+    expect(formatQuoteMarkdown('hello world')).toBe('> hello world');
+    expect(formatQuoteMarkdown('a\n\nb')).toBe('> a\n>\n> b');
+    expect(formatQuoteMarkdown('')).toBe('>');
+  });
+
+  it('代码块保留语言围栏，围栏行同样按 Markdown 引用块前缀 > ', () => {
+    const quote = buildQuoteSegment('```ts\nconst a = 1;\nconst b = 2;\n```')!;
+    expect(formatQuoteMarkdown(quote.text)).toBe('> ```ts\n> const a = 1;\n> const b = 2;\n> ```');
+  });
+
+  it('超长引用沿用 200 行截断，输出 200 行 Markdown 引用块', () => {
+    const quote = buildQuoteSegment(lines(260))!;
+    const markdown = formatQuoteMarkdown(quote.text);
+    expect(markdown.split('\n')).toHaveLength(QUOTE_MAX_LINES);
+    expect(markdown.startsWith('> line 1\n> line 2')).toBe(true);
+    expect(markdown.endsWith('> line 200')).toBe(true);
+    expect(markdown).not.toContain('line 201');
+  });
+});
+
+describe('引用 HTML 标记编解码', () => {
+  it('往返保留正文特殊字符、换行、代码围栏与 originalLines', () => {
+    const text = '```html\n<img src=x onerror="alert(1)"> & </pre>\n```';
+    const html = encodeQuoteHtml({ text, originalLines: 250 });
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('</pre>\n```');
+    expect(html).toContain('data-enso-quote="1"');
+    expect(html).toContain('data-original-lines="250"');
+    expect(decodeQuoteHtml(html)).toEqual({ text, originalLines: 250 });
+  });
+
+  it('不带 originalLines 时不输出截断属性，解码也不带截断信息', () => {
+    const html = encodeQuoteHtml({ text: 'a < b && c > d' });
+    expect(html).not.toContain('data-original-lines');
+    expect(decodeQuoteHtml(html)).toEqual({ text: 'a < b && c > d' });
+  });
+
+  it('外部普通 HTML / 缺失内部标记 / 畸形标记都不识别', () => {
+    expect(decodeQuoteHtml('<p>&gt; hello</p>')).toBeNull();
+    expect(decodeQuoteHtml('<div><pre>hello</pre></div>')).toBeNull();
+    expect(decodeQuoteHtml('<div data-enso-quote="0"><pre>hello</pre></div>')).toBeNull();
+    expect(decodeQuoteHtml('<div data-enso-quote="1"><pre>hello</div>')).toBeNull();
+    expect(decodeQuoteHtml('plain > hello')).toBeNull();
+  });
+
+  it('粘贴解析走 buildQuoteSegment 校验：代码围栏、空白与截断规则一致', () => {
+    const raw = '```ts\nconst a = 1;\n```';
+    const roundtrip = quoteFromClipboardHtml(encodeQuoteHtml(buildQuoteSegment(raw)!));
+    expect(roundtrip).toEqual({ type: 'quote', text: raw });
+    expect(quoteFromClipboardHtml(encodeQuoteHtml({ text: '   \n\t' }))).toBeNull();
+    expect(quoteFromClipboardHtml(encodeQuoteHtml({ text: '\n\nhello\n\n' }))).toEqual({
+      type: 'quote',
+      text: 'hello',
+    });
+  });
+
+  it('已截断引用粘贴回来保留 originalLines 徽标信息，不重复截断', () => {
+    const quote = buildQuoteSegment(lines(260))!;
+    const restored = quoteFromClipboardHtml(encodeQuoteHtml(quote));
+    expect(restored?.text).toBe(quote.text);
+    expect(restored?.originalLines).toBe(260);
+    expect(restored?.text.split('\n')).toHaveLength(QUOTE_MAX_LINES);
+  });
+
+  it('外部伪造超长正文仍按 200 行截断并记录原始行数', () => {
+    const restored = quoteFromClipboardHtml(encodeQuoteHtml({ text: lines(260) }));
+    expect(restored?.text.split('\n')).toHaveLength(QUOTE_MAX_LINES);
+    expect(restored?.originalLines).toBe(260);
+    expect(restored?.text).not.toContain('line 201');
   });
 });
 

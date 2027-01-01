@@ -6,8 +6,11 @@ import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
 import { useSettingsStore } from '@/stores/settings';
 import { insertComposerQuote } from './composerMentionBridge';
+import type { QuoteSegment } from './mentionComposer';
 import {
   buildQuoteSegment,
+  encodeQuoteHtml,
+  formatQuoteMarkdown,
   type QuoteAnchorRect,
   quoteButtonPosition,
   selectionQuoteText,
@@ -51,7 +54,7 @@ function execCommandCopyPreservingSelection(text: string): boolean {
   }
 }
 
-function writeQuotedClipboard(text: string): Promise<boolean> {
+function writePlainClipboard(text: string): Promise<boolean> {
   const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
   if (!clipboard?.writeText) return Promise.resolve(execCommandCopyPreservingSelection(text));
   try {
@@ -62,6 +65,26 @@ function writeQuotedClipboard(text: string): Promise<boolean> {
   } catch {
     return Promise.resolve(execCommandCopyPreservingSelection(text));
   }
+}
+
+async function writeQuotedClipboard(quote: QuoteSegment): Promise<boolean> {
+  const text = formatQuoteMarkdown(quote.text);
+  const html = encodeQuoteHtml(quote);
+  const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+  if (clipboard?.write && typeof ClipboardItem !== 'undefined') {
+    try {
+      await clipboard.write([
+        new ClipboardItem({
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+          'text/html': new Blob([html], { type: 'text/html' }),
+        }),
+      ]);
+      return true;
+    } catch {
+      // 双格式写入失败时退回只写 text/plain 的 Markdown 引用块
+    }
+  }
+  return writePlainClipboard(text);
 }
 
 /** 视口内的消息操作行 / 模型抬头：按钮不能压在它们上面 */
@@ -231,7 +254,7 @@ export function QuoteSelectionButton({
     const key = anchorKey;
     const quote = buildQuoteSegment(anchor.text);
     if (!quote) return;
-    void writeQuotedClipboard(quote.text).then((ok) => {
+    void writeQuotedClipboard(quote).then((ok) => {
       if (!mountedRef.current) return;
       if (!ok) {
         addToast({ type: 'error', title: t('Copy failed') });

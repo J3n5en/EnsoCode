@@ -33,6 +33,68 @@ export function buildQuoteSegment(raw: string): QuoteSegment | null {
   return { type: 'quote', text: kept, originalLines: total };
 }
 
+/** 引用正文 → Markdown 引用块：每行加 `> `，空行写 `>`，代码围栏行同样前缀 `> ` */
+export function formatQuoteMarkdown(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => (line.length === 0 ? '>' : `> ${line}`))
+    .join('\n');
+}
+
+const QUOTE_HTML_ELEMENT =
+  /<div\b([^>]*\bdata-enso-quote="1"[^>]*)>\s*<pre>([\s\S]*?)<\/pre>\s*<\/div>/i;
+const QUOTE_HTML_ORIGINAL_LINES = /\bdata-original-lines="(\d+)"/;
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function unescapeHtml(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/** 引用 + 截断元数据 → 带内部标记的 text/html（正文 HTML 转义，不产生可执行标签） */
+export function encodeQuoteHtml(quote: { text: string; originalLines?: number }): string {
+  const original =
+    quote.originalLines && quote.originalLines > 0
+      ? ` data-original-lines="${Math.floor(quote.originalLines)}"`
+      : '';
+  return `<div data-enso-quote="1"${original}><pre>${escapeHtml(quote.text)}</pre></div>`;
+}
+
+/** text/html → 带内部标记的引用数据；只认 `data-enso-quote` 标记，外部普通 HTML 返回 null */
+export function decodeQuoteHtml(html: string): { text: string; originalLines?: number } | null {
+  const match = QUOTE_HTML_ELEMENT.exec(html);
+  if (!match) return null;
+  const lines = QUOTE_HTML_ORIGINAL_LINES.exec(match[1]);
+  const originalLines = lines ? Number(lines[1]) : 0;
+  return {
+    text: unescapeHtml(match[2]),
+    ...(originalLines > 0 ? { originalLines } : {}),
+  };
+}
+
+/** 粘贴回输入框：按内部标记解析文本，再走 buildQuoteSegment 统一截断 / 围栏校验 */
+export function quoteFromClipboardHtml(html: string): QuoteSegment | null {
+  const decoded = decodeQuoteHtml(html);
+  if (!decoded) return null;
+  const segment = buildQuoteSegment(decoded.text);
+  if (!segment) return null;
+  const keptLines = quoteLineCount(segment.text);
+  const originalLines = Math.max(segment.originalLines ?? 0, decoded.originalLines ?? 0);
+  return originalLines > keptLines ? { ...segment, originalLines } : segment;
+}
+
 export function quotePreview(text: string): { preview: string; clipped: boolean } {
   const lines = text.split('\n');
   if (lines.length <= PREVIEW_LINES) return { preview: text, clipped: false };
