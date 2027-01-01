@@ -1688,11 +1688,11 @@ export function Sidebar({
           onEditGroup={(id) => setGroupEditor({ mode: 'edit', id })}
         />
 
-        {/* 右侧不留 padding：8px 滚动条槽就是右边距，滚动条不再多占一列、挤到卡片边上 */}
+        {/* 左右不留 padding：左侧条目选中态贴齐卡片左边缘，右侧 8px 滚动条槽就是右边距 */}
         <div
           ref={sidebarScrollRef}
           data-enso="sidebar-scroll"
-          className="min-h-0 flex-1 overflow-y-auto pt-0.5 pb-2 pl-1.5 [scrollbar-gutter:stable]"
+          className="min-h-0 flex-1 overflow-y-auto pt-0.5 pb-2 [scrollbar-gutter:stable]"
         >
           {customize.showSecretary &&
             (multiSecretary && secretaryEntries.length > 0 ? (
