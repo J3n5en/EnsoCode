@@ -1120,4 +1120,205 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     // 第 3 条没有对应宿主收尾提醒，属于用户自己贴的文本，不得误剥
     expect(users[2]?.text).toBe(`${W}\n\nuser pasted literally`);
   });
+
+  it('首读尾窗首轮之前游离的旧 session-custom / task-note / error / interrupted 在纯净模式阈值外被裁掉，保留 generation 与最近轮次', () => {
+    const msg = (
+      role: string,
+      content: unknown[],
+      timestamp: number,
+      extra: Record<string, unknown> = {}
+    ) => ({ role, content, timestamp, ...extra }) as unknown as ProjectedMessage;
+    const tailMessages: ProjectedMessage[] = [
+      msg(
+        'user',
+        [{ type: 'text', text: '<background-task-update>\n旧后台完成\n</background-task-update>' }],
+        400
+      ),
+      msg('assistant', [], 450, { errorMessage: 'earlier boom' }),
+      msg('user', [{ type: 'text', text: 'q1' }], 1000, { entryId: 'u1' }),
+      msg('assistant', [{ type: 'text', text: 'final1' }], 1100),
+      msg('user', [{ type: 'text', text: 'q2' }], 2000, { entryId: 'u2' }),
+      msg('assistant', [{ type: 'text', text: 'final2' }], 2100),
+      msg('user', [{ type: 'text', text: 'q3' }], 3000, { entryId: 'u3' }),
+      msg('assistant', [{ type: 'text', text: 'final3' }], 3100),
+    ];
+    const entries: AgentSessionCustomEntry[] = [
+      { kind: 'task-wrap-up-nudge', count: 2, at: 200 },
+      {
+        kind: 'agent-failed',
+        child: {
+          sessionId: 's',
+          generation: 'g',
+          instanceId: 'i',
+          instanceName: 'w',
+          typeKey: 'builtin:worker',
+        },
+        errorCode: 'x',
+        message: 'old child fail',
+        at: 300,
+      },
+      { kind: 'task-wrap-up-nudge', count: 1, at: 3050 },
+    ];
+    const built = buildTimeline(tailMessages, false, entries, undefined, {
+      historyBaseIndex: 20,
+      priorGenerations: [{ kind: 'generation', at: 150, generationIndex: 1 }],
+    });
+    const withLeadingInterrupted: TimelineItem[] = [
+      {
+        kind: 'interrupted',
+        key: 'pre-intr',
+        at: 480,
+        exitKind: 'quit',
+        unfinishedTools: [],
+      } as unknown as TimelineItem,
+      ...built,
+    ];
+
+    // 3 轮对话，keepTurns=1 与边界 keepTurns=3 时，allTurns[0] 之前的游离旧行均在阈值外，应被裁掉
+    for (const keepTurns of [1, 3]) {
+      const folded = foldTimeline(withLeadingInterrupted, false, new Set(), {
+        collapseCompletedActivity: false,
+        pureModeKeepTurns: keepTurns,
+      });
+      expect(folded.some((item) => item.kind === 'generation')).toBe(true);
+      expect(folded.some((item) => item.kind === 'task-note')).toBe(false);
+      expect(folded.some((item) => item.kind === 'error')).toBe(false);
+      expect(folded.some((item) => item.kind === 'interrupted')).toBe(false);
+      const customs = folded.filter((item) => item.kind === 'session-custom');
+      // 早于首轮的 task-wrap-up-nudge(at=200) 与 agent-failed(at=300) 被裁掉；最近轮 q3 内的 nudge(at=3050) 保留
+      expect(customs).toHaveLength(1);
+      expect(customs[0]?.kind === 'session-custom' && customs[0].entry).toEqual({
+        kind: 'task-wrap-up-nudge',
+        count: 1,
+        at: 3050,
+      });
+      expect(
+        folded
+          .filter((item): item is Extract<TimelineItem, { kind: 'user' }> => item.kind === 'user')
+          .map((item) => item.text)
+      ).toEqual(['q1', 'q2', 'q3']);
+    }
+
+    // 轮次数未达阈值（3 < 5）或离底未捕获边界时，不裁剪前缀
+    const underThreshold = foldTimeline(withLeadingInterrupted, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 5,
+    });
+    expect(underThreshold.filter((item) => item.kind === 'session-custom')).toHaveLength(3);
+    expect(underThreshold.some((item) => item.kind === 'task-note')).toBe(true);
+    expect(underThreshold.some((item) => item.kind === 'error')).toBe(true);
+
+    const heldUnbound = foldTimeline(withLeadingInterrupted, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+      pureModeHoldTrimBoundary: true,
+      pureModeTrimStartTurnId: null,
+    });
+    expect(heldUnbound.filter((item) => item.kind === 'session-custom')).toHaveLength(3);
+
+    // 非纯净模式保持原样
+    const plain = foldTimeline(withLeadingInterrupted, false, new Set(), {
+      collapseCompletedActivity: false,
+    });
+    expect(plain.filter((item) => item.kind === 'session-custom')).toHaveLength(3);
+    expect(plain.some((item) => item.kind === 'task-note')).toBe(true);
+    expect(plain.some((item) => item.kind === 'error')).toBe(true);
+    expect(plain.some((item) => item.kind === 'interrupted')).toBe(true);
+  });
+
+  it('游离前缀位于提醒聚合行之前、含半截轮次交付物、或紧接 plugin-message 轮次时边界正确', () => {
+    const injection = (id: string, label: string) =>
+      `<agent-notification>\nReminder ${id} "${label}" is due: you set it yourself with remind_me at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00. The note:\n巡检\n</agent-notification>`;
+    const msg = (
+      role: string,
+      content: unknown[],
+      timestamp: number,
+      extra: Record<string, unknown> = {}
+    ) => ({ role, content, timestamp, ...extra }) as unknown as ProjectedMessage;
+
+    // 1. 首轮是 reminder-turns 聚合行，其前的游离 session-custom 同样被裁掉
+    const reminderBuilt = buildTimeline(
+      [
+        msg('user', [{ type: 'text', text: injection('r00000031', '巡检') }], 1000),
+        msg('assistant', [{ type: 'text', text: '巡检1' }], 1100),
+        msg('user', [{ type: 'text', text: injection('r00000032', '巡检') }], 2000),
+        msg('assistant', [{ type: 'text', text: '巡检2' }], 2100),
+        msg('user', [{ type: 'text', text: 'q3' }], 3000),
+        msg('assistant', [{ type: 'text', text: 'final3' }], 3100),
+      ],
+      false,
+      [{ kind: 'task-wrap-up-nudge', count: 1, at: 500 }]
+    );
+    const reminderFolded = foldTimeline(reminderBuilt, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 2,
+    });
+    expect(reminderFolded.some((item) => item.kind === 'session-custom')).toBe(false);
+
+    // 2. 半截前置轮次只留最终正文与交付物，交付物不被过程折叠吞进 tool-group
+    const fragmentItems: TimelineItem[] = [
+      {
+        kind: 'session-custom',
+        key: 'pre-nudge',
+        entry: { kind: 'task-wrap-up-nudge', count: 1, at: 100 },
+      },
+      thinkingItem('pre-think'),
+      toolItem('pre-bash', 'bash'),
+      artifactTool('pre-art'),
+      namedText('pre-mid', '中间进度'),
+      namedText('pre-final', '半截最终结论'),
+      errorRow('pre-err'),
+      userItem('u1'),
+      namedText('final1', '结论1'),
+      userItem('u2'),
+      namedText('final2', '结论2'),
+    ];
+    const fragmentFolded = foldTimeline(fragmentItems, false, new Set(), {
+      collapseCompletedActivity: true,
+      pureModeKeepTurns: 1,
+    });
+    expect(fragmentFolded.map((item) => item.key)).toEqual([
+      'pre-art',
+      'pre-final',
+      'u1',
+      'final1',
+      'u2',
+      'final2',
+    ]);
+
+    // 3. 前缀里出现 plugin-message 时，只裁其之前的游离行，不擅自裁剪 plugin-message 轮次本身
+    const withPlugin: TimelineItem[] = [
+      {
+        kind: 'session-custom',
+        key: 'pre-nudge',
+        entry: { kind: 'task-wrap-up-nudge', count: 1, at: 100 },
+      },
+      {
+        kind: 'plugin-message',
+        key: 'pm1',
+        text: '来自插件的投递',
+        pluginId: 'p1',
+        pluginName: 'Plugin',
+      },
+      thinkingItem('pm-think'),
+      namedText('pm-reply', '插件回复'),
+      userItem('u1'),
+      namedText('final1', '结论1'),
+      userItem('u2'),
+      namedText('final2', '结论2'),
+    ];
+    const pluginFolded = foldTimeline(withPlugin, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    expect(pluginFolded.map((item) => item.key)).toEqual([
+      'pm1',
+      'pm-think',
+      'pm-reply',
+      'u1',
+      'final1',
+      'u2',
+      'final2',
+    ]);
+  });
 });
