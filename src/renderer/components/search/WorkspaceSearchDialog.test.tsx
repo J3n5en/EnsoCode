@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { zhTranslations } from '@shared/i18n';
-import { act, createElement, type ReactNode } from 'react';
+import { act, type CSSProperties, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -52,7 +52,24 @@ vi.mock('@/components/ui/command', () => {
     },
     CommandDialog: ({ children }: { open?: boolean; children?: ReactNode }) =>
       createElement('div', null, children),
-    CommandDialogPopup: Pass,
+    CommandDialogPopup: ({
+      children,
+      className,
+      style,
+      decorations,
+    }: {
+      children?: ReactNode;
+      className?: string;
+      style?: CSSProperties;
+      decorations?: ReactNode;
+      viewportClassName?: string;
+    }) =>
+      createElement(
+        'div',
+        { className, style },
+        ...(Array.isArray(children) ? children : [children]),
+        decorations
+      ),
     CommandEmpty: Pass,
     CommandFooter: Pass,
     CommandGroup: Pass,
@@ -153,6 +170,7 @@ vi.mock('lucide-react', () => {
 });
 
 import { useSessionsStore } from '@/stores/sessions';
+import { SEARCH_DIALOG_SIZE_STORAGE_KEY } from './searchDialogSize';
 import { WorkspaceSearchDialog } from './WorkspaceSearchDialog';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -176,12 +194,44 @@ const conversation = (id: string, text: string, title = id) => ({
   started: true,
 });
 
+function createMemoryStorage(): Storage {
+  const entries = new Map<string, string>();
+  return {
+    get length() {
+      return entries.size;
+    },
+    clear: () => entries.clear(),
+    getItem: (key) => entries.get(key) ?? null,
+    key: (index) => [...entries.keys()][index] ?? null,
+    removeItem: (key) => {
+      entries.delete(key);
+    },
+    setItem: (key, value) => {
+      entries.set(key, value);
+    },
+  };
+}
+
 describe('WorkspaceSearchDialog cold query', () => {
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
     vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+    window.localStorage.clear();
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1440,
+    });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      writable: true,
+      value: 900,
+    });
     queryMock.mockClear();
     commandMock.onItemHighlighted = undefined;
     settingsMock.state.projects = [];
@@ -234,6 +284,26 @@ describe('WorkspaceSearchDialog cold query', () => {
     Array.from(container.querySelectorAll('button')).find((button) =>
       new RegExp(`^${label}\\d*$`).test(button.textContent?.trim() ?? '')
     );
+
+  const setViewport = async (width: number, height: number) => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: width,
+    });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      writable: true,
+      value: height,
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+  };
+
+  const popup = () => container.querySelector('.workspace-search-dialog') as HTMLElement;
+  const handle = (edge: string) =>
+    container.querySelector(`[data-search-dialog-resize="${edge}"]`) as HTMLElement;
 
   it('会话内容流式更新但热会话集合未变时，不重复取消并重发冷查询', async () => {
     await act(async () => {
@@ -469,5 +539,133 @@ describe('WorkspaceSearchDialog cold query', () => {
     expect(container.textContent).toContain('alpha.ts');
     await typeQuery('beta');
     expect(container.textContent).not.toContain('alpha.ts');
+  });
+
+  it('默认尺寸为 960×672，并渲染八个拖拽手柄', async () => {
+    await renderDialog();
+    expect(popup().style.width).toBe('960px');
+    expect(popup().style.height).toBe('672px');
+    expect(container.querySelectorAll('[data-search-dialog-resize]')).toHaveLength(8);
+    const layer = container.querySelector('[data-search-dialog-resize-layer]') as HTMLElement;
+    expect(layer.style.left).toBe('240px');
+    expect(layer.style.top).toBe('114px');
+    expect(layer.style.width).toBe('960px');
+    expect(layer.style.height).toBe('672px');
+  });
+
+  it('首帧直接读取已保存尺寸并按视口 clamp，不先闪默认尺寸', async () => {
+    window.localStorage.setItem(
+      SEARCH_DIALOG_SIZE_STORAGE_KEY,
+      JSON.stringify({ width: 800, height: 600 })
+    );
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 700 });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      writable: true,
+      value: 500,
+    });
+    await renderDialog();
+    expect(popup().style.width).toBe('668px');
+    expect(popup().style.height).toBe('468px');
+  });
+
+  it('拖拽东边调整宽度，拖拽期间显示遮罩，松开后持久化', async () => {
+    await renderDialog();
+    const edge = handle('e');
+    await act(async () => {
+      edge.dispatchEvent(
+        new window.MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          clientX: 500,
+          clientY: 300,
+        })
+      );
+    });
+    await act(async () => {
+      document.dispatchEvent(
+        new window.MouseEvent('mousemove', { bubbles: true, clientX: 540, clientY: 300 })
+      );
+    });
+    expect(popup().style.width).toBe('1040px');
+    expect(popup().style.height).toBe('672px');
+    expect(container.querySelector('[data-search-dialog-resize-overlay]')).not.toBeNull();
+    await act(async () => {
+      document.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }));
+    });
+    expect(container.querySelector('[data-search-dialog-resize-overlay]')).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem(SEARCH_DIALOG_SIZE_STORAGE_KEY) ?? '')).toEqual({
+      width: 1040,
+      height: 672,
+    });
+  });
+
+  it('拖拽右下角同时调整宽高，并受视口上限约束', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 900 });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      writable: true,
+      value: 700,
+    });
+    await renderDialog();
+    expect(popup().style.width).toBe('868px');
+    expect(popup().style.height).toBe('668px');
+    const corner = handle('se');
+    await act(async () => {
+      corner.dispatchEvent(
+        new window.MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          clientX: 800,
+          clientY: 600,
+        })
+      );
+      document.dispatchEvent(
+        new window.MouseEvent('mousemove', { bubbles: true, clientX: 900, clientY: 700 })
+      );
+    });
+    expect(popup().style.width).toBe('868px');
+    expect(popup().style.height).toBe('668px');
+    await act(async () => {
+      document.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true }));
+    });
+    expect(JSON.parse(window.localStorage.getItem(SEARCH_DIALOG_SIZE_STORAGE_KEY) ?? '')).toEqual({
+      width: 868,
+      height: 668,
+    });
+  });
+
+  it('窗口 resize 时只 clamp 显示尺寸，不覆盖已保存偏好', async () => {
+    await renderDialog();
+    expect(popup().style.width).toBe('960px');
+    expect(popup().style.height).toBe('672px');
+    await setViewport(700, 500);
+    expect(popup().style.width).toBe('668px');
+    expect(popup().style.height).toBe('468px');
+    expect(window.localStorage.getItem(SEARCH_DIALOG_SIZE_STORAGE_KEY)).toBeNull();
+    await setViewport(1440, 900);
+    expect(popup().style.width).toBe('960px');
+    expect(popup().style.height).toBe('672px');
+  });
+
+  it('双击拖拽手柄恢复默认尺寸并持久化', async () => {
+    window.localStorage.setItem(
+      SEARCH_DIALOG_SIZE_STORAGE_KEY,
+      JSON.stringify({ width: 800, height: 600 })
+    );
+    await renderDialog();
+    expect(popup().style.width).toBe('800px');
+    expect(popup().style.height).toBe('600px');
+    await act(async () => {
+      handle('n').dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(popup().style.width).toBe('960px');
+    expect(popup().style.height).toBe('672px');
+    expect(JSON.parse(window.localStorage.getItem(SEARCH_DIALOG_SIZE_STORAGE_KEY) ?? '')).toEqual({
+      width: 960,
+      height: 672,
+    });
   });
 });
