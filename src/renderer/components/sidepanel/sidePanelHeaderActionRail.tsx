@@ -39,18 +39,28 @@ function readPadding(style: CSSStyleDeclaration): { left: number; right: number 
   };
 }
 
-/** 直接子节点里属于“固定占用”的宽度：排除弹性 void 占位与包含本动作栏的那一支；
- *  rowBranch（dockview 的 .dv-right-actions-container）内部还会 prepend tab 溢出下拉等兄弟，也要扣掉。 */
-function fixedSiblingsWidth(root: HTMLElement, row: HTMLElement): number {
+function findRowBranch(root: HTMLElement, row: HTMLElement): HTMLElement {
   let rowBranch: HTMLElement = root;
   while (rowBranch.parentElement && rowBranch.parentElement !== row) {
     rowBranch = rowBranch.parentElement;
   }
+  return rowBranch;
+}
+
+/** 直接子节点里属于“固定占用”的宽度：排除弹性 void 占位、可滚动标签条与包含本动作栏的那一支；
+ *  rowBranch（dockview 的 .dv-right-actions-container）内部还会 prepend tab 溢出下拉等兄弟，也要扣掉。 */
+function fixedSiblingsWidth(root: HTMLElement, row: HTMLElement): number {
+  const rowBranch = findRowBranch(root, row);
   let total = 0;
   for (const child of Array.from(row.children)) {
     if (child === rowBranch) continue;
     if (!(child instanceof HTMLElement)) continue;
-    if (child.classList.contains('dv-void-container')) continue;
+    if (
+      child.classList.contains('dv-void-container') ||
+      child.classList.contains('dv-tabs-container') ||
+      child.classList.contains('dv-scrollable')
+    )
+      continue;
     total += child.getBoundingClientRect().width;
   }
   if (rowBranch !== root && rowBranch.parentElement === row) {
@@ -92,12 +102,14 @@ export function SidePanelHeaderActionRail({
   const widthsRef = useRef(new Map<string, number>());
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const measureRef = useRef<() => void>(() => {});
+  const hasTrailing = Boolean(trailing);
 
   measureRef.current = () => {
     const root = rootRef.current;
     if (!root) return;
     const row = findHeaderRow(root);
     if (!row) return;
+    if (row.clientWidth === 0 && row.clientHeight === 0) return;
     const rowStyle = window.getComputedStyle(row);
     const padding = readPadding(rowStyle);
     const rowContent = Math.max(0, row.clientWidth - padding.left - padding.right);
@@ -144,15 +156,21 @@ export function SidePanelHeaderActionRail({
     const row = findHeaderRow(root);
     const run = () => measureRef.current();
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(run) : null;
-    if (observer && row) observer.observe(row);
-    const spacer = root.querySelector<HTMLElement>('[data-header-caption-spacer]');
+    if (observer && row) {
+      observer.observe(row);
+      const rowBranch = findRowBranch(root, row);
+      if (rowBranch !== root) observer.observe(rowBranch);
+    }
+    const spacer = hasTrailing
+      ? root.querySelector<HTMLElement>('[data-header-caption-spacer]')
+      : null;
     if (observer && spacer) observer.observe(spacer);
     window.addEventListener('resize', run);
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', run);
     };
-  }, []);
+  }, [hasTrailing]);
 
   return (
     <div

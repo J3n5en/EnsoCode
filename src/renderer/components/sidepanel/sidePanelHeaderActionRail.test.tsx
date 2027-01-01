@@ -15,9 +15,13 @@ const originalRect = HTMLElement.prototype.getBoundingClientRect;
 const originalComputedStyle = window.getComputedStyle;
 
 let rowContentWidth = 0;
+let rowHidden = false;
 let spacerWidth = 0;
 let fixedSiblingWidth = 0;
+let tabsStripWidth = 0;
+let overflowDropdownWidth = 0;
 let resizeCallbacks: (() => void)[] = [];
+let observedElements = new Set<Element>();
 
 const WIDTHS: Record<string, number> = {
   'custom-a': 24,
@@ -33,10 +37,15 @@ class FakeResizeObserver {
     this.callback = () => callback([], this as unknown as ResizeObserver);
     resizeCallbacks.push(this.callback);
   }
-  observe() {}
-  unobserve() {}
+  observe(target: Element) {
+    observedElements.add(target);
+  }
+  unobserve(target: Element) {
+    observedElements.delete(target);
+  }
   disconnect() {
     resizeCallbacks = resizeCallbacks.filter((entry) => entry !== this.callback);
+    observedElements.clear();
   }
 }
 
@@ -86,7 +95,7 @@ beforeAll(() => {
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
     configurable: true,
     get(this: HTMLElement) {
-      if (this.hasAttribute('data-test-row')) return rowContentWidth + 16;
+      if (this.hasAttribute('data-test-row')) return rowHidden ? 0 : rowContentWidth + 16;
       return 0;
     },
   });
@@ -96,6 +105,13 @@ beforeAll(() => {
     if (id) width = WIDTHS[id] ?? 0;
     else if (this.hasAttribute?.('data-header-caption-spacer')) width = spacerWidth;
     else if (this.hasAttribute?.('data-test-fixed')) width = fixedSiblingWidth;
+    else if (
+      this.classList?.contains('dv-scrollable') ||
+      this.classList?.contains('dv-tabs-container')
+    )
+      width = tabsStripWidth;
+    else if (this.classList?.contains('dv-tabs-overflow-dropdown-root'))
+      width = overflowDropdownWidth;
     return {
       x: 0,
       y: 0,
@@ -137,9 +153,13 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   rowContentWidth = 0;
+  rowHidden = false;
   spacerWidth = 0;
   fixedSiblingWidth = 0;
+  tabsStripWidth = 0;
+  overflowDropdownWidth = 0;
   resizeCallbacks = [];
+  observedElements = new Set();
 });
 
 afterEach(async () => {
@@ -220,6 +240,70 @@ describe('SidePanelHeaderActionRail', () => {
     // 固定项变小后动作重新恢复，证明可用宽度是动态测量的
     await act(async () => {
       fixedSiblingWidth = 0;
+      triggerResize();
+    });
+    expect(visibleIds(container)).toEqual(actions.map((action) => action.id));
+  });
+
+  it('不把 dockview 可滚动标签条（dv-scrollable / dv-tabs-container）当成固定占位扣减，只扣溢出下拉等固定兄弟', async () => {
+    setRowContentWidth(200);
+    tabsStripWidth = 140;
+    overflowDropdownWidth = 30;
+    await act(async () => {
+      root.render(
+        <div data-test-row className="dv-tabs-and-actions-container">
+          <div className="dv-scrollable">
+            <div className="dv-tabs-container" />
+          </div>
+          <div className="dv-void-container" />
+          <div className="dv-right-actions-container">
+            <div className="dv-tabs-overflow-dropdown-root" />
+            <SidePanelHeaderActionRail actions={actions} />
+          </div>
+        </div>
+      );
+    });
+    // 可用宽度应为 200 - 30 = 170 >= 136，不应把 140px 的可滚动标签条当成固定占位扣掉
+    expect(visibleIds(container)).toEqual(actions.map((action) => action.id));
+    // .dv-right-actions-container 应被 ResizeObserver 监听，溢出下拉增删时能触发重算
+    const rightActions = container.querySelector('.dv-right-actions-container');
+    expect(rightActions && observedElements.has(rightActions)).toBe(true);
+  });
+
+  it('trailing 占位在首次挂载后延迟出现时，ResizeObserver 仍会重新监听它', async () => {
+    setRowContentWidth(200);
+    await act(async () => {
+      root.render(
+        <div data-test-row className="enso-side-dock-header">
+          <SidePanelHeaderActionRail actions={actions} />
+        </div>
+      );
+    });
+    expect(container.querySelector('[data-header-caption-spacer]')).toBeNull();
+
+    spacerWidth = 50;
+    await act(async () => {
+      root.render(
+        <div data-test-row className="enso-side-dock-header">
+          <SidePanelHeaderActionRail
+            actions={actions}
+            trailing={<span data-header-caption-spacer />}
+          />
+        </div>
+      );
+    });
+    const spacer = container.querySelector('[data-header-caption-spacer]');
+    expect(spacer).not.toBeNull();
+    expect(spacer && observedElements.has(spacer)).toBe(true);
+  });
+
+  it('容器被隐藏（display:none 导致 clientWidth/clientHeight 均为 0）时保留上次可见状态，不清空按钮', async () => {
+    setRowContentWidth(136);
+    await renderRail();
+    expect(visibleIds(container)).toEqual(actions.map((action) => action.id));
+
+    await act(async () => {
+      rowHidden = true;
       triggerResize();
     });
     expect(visibleIds(container)).toEqual(actions.map((action) => action.id));
