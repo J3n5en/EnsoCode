@@ -1575,4 +1575,101 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     expect(plainJson).toContain('Command exited with code 1');
     expect(plain.some((item) => item.kind === 'tool-group')).toBe(true);
   });
+
+  it('连续多条 plugin-message 合并计为一轮：不挤占 keepTurns 名额，旧轮保留全部投递行并裁过程行', () => {
+    const keptTwo: TimelineItem[] = [
+      userItem('u1'),
+      thinkingItem('u1-think'),
+      namedText('u1-final', '结论1'),
+      {
+        kind: 'plugin-message',
+        key: 'pm1',
+        text: '插件投递1',
+        pluginId: 'p1',
+        pluginName: 'Plugin',
+      },
+      {
+        kind: 'plugin-message',
+        key: 'pm2',
+        text: '插件投递2',
+        pluginId: 'p1',
+        pluginName: 'Plugin',
+      },
+      thinkingItem('pm-think'),
+      namedText('pm-reply', '合并插件结论'),
+    ];
+    const foldedTwo = foldTimeline(keptTwo, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 2,
+    });
+    expect(foldedTwo.map((item) => item.key)).toEqual([
+      'u1',
+      'u1-think',
+      'u1-final',
+      'pm1',
+      'pm2',
+      'pm-think',
+      'pm-reply',
+    ]);
+
+    const trimmedOld: TimelineItem[] = [
+      {
+        kind: 'plugin-message',
+        key: 'pm1',
+        text: '插件投递1',
+        pluginId: 'p1',
+        pluginName: 'Plugin',
+      },
+      {
+        kind: 'plugin-message',
+        key: 'pm2',
+        text: '插件投递2',
+        pluginId: 'p1',
+        pluginName: 'Plugin',
+      },
+      thinkingItem('pm-think'),
+      namedText('pm-reply', '合并插件结论'),
+      userItem('u2'),
+      namedText('u2-final', '结论2'),
+    ];
+    const foldedOld = foldTimeline(trimmedOld, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    expect(foldedOld.map((item) => item.key)).toEqual(['pm1', 'pm2', 'pm-reply', 'u2', 'u2-final']);
+  });
+
+  it('显式展开旧轮次时，仅按末尾独立命令结局行过滤失败 bash，不误杀正文提及退出码的成功命令', () => {
+    const items: TimelineItem[] = [
+      userItem('u1'),
+      {
+        ...(toolItem('bash-ok-body', 'bash') as Extract<TimelineItem, { kind: 'tool' }>),
+        state: 'ok',
+        output:
+          "src/test.ts:12: expect(out).toContain('Command exited with code 1')\nExit code 1 in docs\n退出码 2 说明\nCommand exited with code 0",
+      },
+      {
+        ...(toolItem('bash-fail-colon', 'bash') as Extract<TimelineItem, { kind: 'tool' }>),
+        state: 'ok',
+        output: 'fatal: bad ref\nExit code: 2',
+      },
+      {
+        ...(toolItem('bash-fail-timeout', 'bash') as Extract<TimelineItem, { kind: 'tool' }>),
+        state: 'ok',
+        output: 'running...\n\nCommand timed out after 0.3 seconds\n\n[deadline] killed',
+      },
+      namedText('final1', '结论1'),
+      userItem('u2'),
+      namedText('final2', '结论2'),
+    ];
+    const expanded = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: true,
+      pureModeKeepTurns: 1,
+      turnOverrides: new Map([['u1', false]]),
+    });
+    const keys = expanded.map((item) => item.key);
+    expect(keys).toContain('bash-ok-body');
+    expect(keys).not.toContain('bash-fail-colon');
+    expect(keys).not.toContain('bash-fail-timeout');
+  });
 });

@@ -2198,19 +2198,27 @@ function isShellToolName(name: string): boolean {
   return name === 'bash' || name === 'powershell';
 }
 
-/** 命令输出里的非零退出 / 失败结局（兼容 pi 状态行与 renderer 徽章文本） */
+const SHELL_ANNOTATION_LINE = /^\[[^\]]+\]/;
+const SHELL_EXIT_STATUS_LINE =
+  /^(?:Command exited with code|Exit code|退出码)\s*[:：]?\s*(-?\d+)\.?$/;
+const SHELL_END_STATUS_LINE =
+  /^Command (?:aborted|timed out after \d+(?:\.\d+)? seconds|terminated without an exit code)\b/;
+
+/** 命令输出末尾的独立非零退出 / 失败结局行（兼容 pi 状态行与 renderer 徽章文本，避免误匹配正文） */
 function shellOutputFailed(output: string | null | undefined): boolean {
   if (!output) return false;
-  const exit = output.match(/(?:Command exited with code|Exit code|退出码)\s*(-?\d+)/g);
-  if (exit) {
-    for (const match of exit) {
-      const code = Number(match.match(/-?\d+/)?.[0]);
-      if (Number.isFinite(code) && code !== 0) return true;
+  const lines = output.split(/\r?\n/);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index].trim();
+    if (!line || SHELL_ANNOTATION_LINE.test(line)) continue;
+    const exit = line.match(SHELL_EXIT_STATUS_LINE);
+    if (exit) {
+      const code = Number(exit[1]);
+      return Number.isFinite(code) && code !== 0;
     }
+    return SHELL_END_STATUS_LINE.test(line);
   }
-  return /^Command (?:aborted|timed out after \d+ seconds|terminated without an exit code)\b/m.test(
-    output
-  );
+  return false;
 }
 
 function isFailedShellTool(item: Extract<TimelineItem, { kind: 'tool' }>): boolean {
@@ -2341,8 +2349,8 @@ function trimPureTurns(
     | {
         kind: 'plugin';
         start: number;
+        bodyStart: number;
         end: number;
-        item: Extract<TimelineItem, { kind: 'plugin-message' }>;
         identity: string;
       }
     | {
@@ -2370,13 +2378,15 @@ function trimPureTurns(
       continue;
     }
     if (item.kind === 'plugin-message') {
-      let end = index + 1;
+      let bodyStart = index + 1;
+      while (bodyStart < items.length && items[bodyStart].kind === 'plugin-message') bodyStart += 1;
+      let end = bodyStart;
       while (end < items.length && !isPureBoundary(items[end])) end += 1;
       allTurns.push({
         kind: 'plugin',
         start: index,
+        bodyStart,
         end,
-        item,
         identity: item.key,
       });
       index = end;
@@ -2562,7 +2572,7 @@ function trimPureTurns(
       continue;
     }
     const end = pluginTurn.end;
-    const turnRows = items.slice(index + 1, end);
+    const turnRows = items.slice(pluginTurn.bodyStart, end);
     const finalTextKey = pureFinalTextKey(turnRows);
     const keptRows: TimelineItem[] = [];
     for (const row of turnRows) {
@@ -2570,7 +2580,7 @@ function trimPureTurns(
       if (row.kind === 'tool') keptKeys.add(row.key);
       keptRows.push(row);
     }
-    out.push(pluginTurn.item);
+    out.push(...items.slice(pluginTurn.start, pluginTurn.bodyStart));
     out.push(...keptRows);
     index = end;
   }
