@@ -215,6 +215,12 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description: 'Built-in and plugin themes; each one is a set of color tokens',
   },
   {
+    id: 'appearance.uiStyle.classic',
+    category: 'appearance',
+    title: 'Classic',
+    description: 'Familiar solid workspace with high contrast and minimal distraction.',
+  },
+  {
     id: 'appearance.uiStyle.ensoSumi',
     category: 'appearance',
     title: 'Ensō Sumi Ink',
@@ -237,8 +243,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     id: 'appearance.uiStyles',
     category: 'appearance',
     title: 'Interface style',
-    description:
-      'Choose one style for this device. Turn off the active style to return to the classic interface.',
+    description: 'Choose one interface style for this device.',
   },
   {
     id: 'appearance.userCss',

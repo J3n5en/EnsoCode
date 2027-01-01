@@ -61,6 +61,9 @@ vi.mock('@/components/oauth/OauthCredentialBootstrap', () => ({
   OauthCredentialBootstrap: harness.none,
 }));
 vi.mock('@/components/onboarding/Onboarding', () => ({ Onboarding: harness.none }));
+vi.mock('@/components/onboarding/UiStyleOnboarding', () => ({
+  UiStyleOnboarding: harness.none,
+}));
 vi.mock('@/components/settings/SettingsView', () => ({ SettingsView: harness.none }));
 vi.mock('@/components/sidepanel/SidePanel', () => ({
   SidePanel: ({ card, titleRow }: { card: boolean; titleRow: boolean }) => (

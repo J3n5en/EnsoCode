@@ -203,6 +203,7 @@ export const CLI_FIELD_POLICY = {
   memoryDecayMaxImportance: 'default',
   memoryDecayIntervalDays: 'default',
   onboarded: 'default',
+  uiStyleOnboarded: 'default',
   keybindings: 'default',
   projects: 'hidden',
   projectGroups: 'hidden',

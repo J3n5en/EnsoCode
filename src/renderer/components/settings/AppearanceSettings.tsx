@@ -470,6 +470,26 @@ function UserCssRow() {
   );
 }
 
+function ClassicSwatch({ active }: { active: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-ui-slot="ui-style-swatch"
+      data-style="default"
+      className={cn(
+        'relative flex h-8 w-11 shrink-0 overflow-hidden rounded-lg bg-muted/70 inset-ring transition-shadow',
+        active ? 'inset-ring-primary/70 ring-2 ring-primary/30' : 'inset-ring-border/80'
+      )}
+    >
+      <span className="grid flex-1 grid-cols-[1fr_2fr_1fr]">
+        <span className="border-r border-border/70 bg-muted" />
+        <span className="bg-background" />
+        <span className="border-l border-border/70 bg-muted/60" />
+      </span>
+    </span>
+  );
+}
+
 function LiquidGlassSwatch({ active }: { active: boolean }) {
   return (
     <span
@@ -516,8 +536,10 @@ function UiStylesSection() {
   const { t } = useI18n();
   const uiStyle = useSettingsStore((s) => s.uiStyle);
   const setUiStyle = useSettingsStore((s) => s.setUiStyle);
+  const setUiStyleOnboarded = useSettingsStore((s) => s.setUiStyleOnboarded);
   const nativeLiquidGlass = useSettingsStore((s) => s.nativeLiquidGlass);
   const setNativeLiquidGlass = useSettingsStore((s) => s.setNativeLiquidGlass);
+  const classicActive = uiStyle === 'default';
   const glassActive = uiStyle === 'liquid-glass';
   const sumiActive = uiStyle === 'enso-sumi';
   const isRemote = Boolean(window.electronAPI.remote);
@@ -530,10 +552,29 @@ function UiStylesSection() {
     <SettingsSection
       rowId="appearance.uiStyles"
       title={t('Interface style')}
-      description={t(
-        'Choose one style for this device. Turn off the active style to return to the classic interface.'
-      )}
+      description={t('Choose one interface style for this device.')}
     >
+      <SettingsRow
+        rowId="appearance.uiStyle.classic"
+        leading={<ClassicSwatch active={classicActive} />}
+        label={t('Classic')}
+        description={t('Familiar solid workspace with high contrast and minimal distraction.')}
+        status={
+          <Badge size="sm" variant="outline">
+            {t('Original')}
+          </Badge>
+        }
+      >
+        <SettingsSwitch
+          checked={classicActive}
+          onCheckedChange={(checked) => {
+            if (checked === true) {
+              setUiStyle('default');
+              setUiStyleOnboarded(true);
+            }
+          }}
+        />
+      </SettingsRow>
       <SettingsRow
         rowId="appearance.uiStyle.liquidGlass"
         leading={<LiquidGlassSwatch active={glassActive} />}
@@ -549,9 +590,10 @@ function UiStylesSection() {
       >
         <SettingsSwitch
           checked={glassActive}
-          onCheckedChange={(checked) =>
-            setUiStyle(toggleUiStyle(uiStyle, 'liquid-glass', checked === true))
-          }
+          onCheckedChange={(checked) => {
+            setUiStyle(toggleUiStyle(uiStyle, 'liquid-glass', checked === true));
+            setUiStyleOnboarded(true);
+          }}
         />
       </SettingsRow>
       <SettingsRow
@@ -595,9 +637,10 @@ function UiStylesSection() {
       >
         <SettingsSwitch
           checked={sumiActive}
-          onCheckedChange={(checked) =>
-            setUiStyle(toggleUiStyle(uiStyle, 'enso-sumi', checked === true))
-          }
+          onCheckedChange={(checked) => {
+            setUiStyle(toggleUiStyle(uiStyle, 'enso-sumi', checked === true));
+            setUiStyleOnboarded(true);
+          }}
         />
       </SettingsRow>
     </SettingsSection>

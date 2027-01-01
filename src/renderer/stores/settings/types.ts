@@ -468,6 +468,8 @@ export interface SettingsState {
 
   /** 是否已完成首次运行引导；老用户（已有配置）视为已完成 */
   onboarded: boolean;
+  /** 是否已完成升级后的界面风格选择引导（仅本机生效） */
+  uiStyleOnboarded: boolean;
 
   /** 快捷键覆盖(action → 绑定串);只存与默认不同的项 */
   keybindings: Record<string, string>;
@@ -721,6 +723,7 @@ export interface SettingsState {
 
   // 首次运行引导
   setOnboarded: (value: boolean) => void;
+  setUiStyleOnboarded: (value: boolean) => void;
 
   // 快捷键操作
   setKeybinding: (action: string, binding: string) => void;

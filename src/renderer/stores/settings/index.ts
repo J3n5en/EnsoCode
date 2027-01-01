@@ -431,6 +431,7 @@ const initialState = {
   disabledWorkflowPresets: [] as string[],
   subagentAllowedModes: ['task', 'coworker'] as import('@shared/types/agent').AgentMode[],
   onboarded: false,
+  uiStyleOnboarded: false,
   keybindings: {} as Record<string, string>,
   projects: [] as import('@shared/types').Project[],
   projectGroups: [] as import('@shared/types').ProjectGroup[],
@@ -1218,6 +1219,7 @@ export const useSettingsStore = create<SettingsState>()(
         set({ subagentAllowedModes: normalizeSubagentAllowedModes(modes) }),
 
       setOnboarded: (onboarded) => set({ onboarded }),
+      setUiStyleOnboarded: (uiStyleOnboarded) => set({ uiStyleOnboarded }),
 
       setKeybinding: (action, binding) =>
         set((state) => ({ keybindings: { ...state.keybindings, [action]: binding } })),

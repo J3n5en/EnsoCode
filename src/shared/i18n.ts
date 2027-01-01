@@ -217,6 +217,7 @@ export const zhTranslations: Record<string, string> = {
   'Interface style': '界面风格',
   'Choose one style for this device. Turn off the active style to return to the classic interface.':
     '只在当前设备生效。关闭正在使用的风格即可恢复经典界面。',
+  'Choose one interface style for this device.': '只在当前设备生效，选择一种界面风格。',
   'Liquid Glass': '液态玻璃',
   'Separate glass panels for sessions, chat and tools. Your wallpaper replaces the built-in gradient.':
     '会话、对话和工具各用一块玻璃面板。开启壁纸后，壁纸会取代内置渐变。',
@@ -229,6 +230,24 @@ export const zhTranslations: Record<string, string> = {
   'Ensō Sumi Ink': '圆相·墨',
   'Warm rice-paper canvas, sumi-ink typography, hairline dividers, vermilion seal accents, and an ensō brush progress ring.':
     '温润宣纸底色、墨韵衬线排版、极细墨线分隔、朱印点缀与圆相水墨进度环。',
+  'Choose your interface style': '选择你喜欢的界面风格',
+  'Click a card to preview the workspace live behind this window. Applies to this device only.':
+    '点击卡片即可在背后实时预览工作台效果，仅对当前设备生效。',
+  'Hold to peek': '按住看全屏',
+  'Hold to preview the full workspace': '按住查看完整工作台效果',
+  Classic: '经典界面',
+  Original: '原版',
+  'Familiar solid workspace with high contrast and minimal distraction.':
+    '熟悉的实色工作台，低干扰、高对比度，专注代码与对话。',
+  'Separate glass panels for sessions, chat, and tools with wallpaper depth.':
+    '会话、对话与工具各用一块玻璃面板，支持壁纸与通透层次。',
+  'Warm rice-paper canvas, sumi-ink typography, hairline dividers, and vermilion accents.':
+    '温润宣纸底色、墨韵衬线排版、极细墨线分隔与朱印点缀。',
+  'Change anytime in Settings → Appearance → Interface style':
+    '随时可在「设置 → 外观 → 界面风格」中更改',
+  'Restore Classic': '恢复经典界面',
+  'Maybe later': '稍后再说',
+  'Use {{style}}': '使用{{style}}',
   'Used for running state, checkmarks and plan mode': '用于运行状态、勾选与计划模式',
   'Custom CSS': '自定义 CSS',
   'Inject user.css into every window; saved changes apply immediately':

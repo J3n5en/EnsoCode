@@ -304,6 +304,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   },
   subagentAllowedModes: { mode: 'portable' },
   onboarded: { mode: 'excluded', reason: 'device onboarding state' },
+  uiStyleOnboarded: { mode: 'excluded', reason: 'device-local UI style onboarding state' },
   keybindings: { mode: 'portable' },
   projects: { mode: 'excluded', reason: 'device-local paths and authority records' },
   projectGroups: { mode: 'excluded', reason: 'device-local project grouping' },

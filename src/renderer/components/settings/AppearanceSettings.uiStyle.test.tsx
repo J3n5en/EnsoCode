@@ -96,16 +96,21 @@ afterEach(async () => {
 
 describe('AppearanceSettings Experimental UI Styles switches', () => {
   it('默认打开液态玻璃，能切回经典或选择圆相·墨', async () => {
+    const classic = () => rowSwitch('appearance.uiStyle.classic');
     const glass = () => rowSwitch('appearance.uiStyle.liquidGlass');
     const sumi = () => rowSwitch('appearance.uiStyle.ensoSumi');
 
+    expect(classic().getAttribute('aria-checked')).toBe('false');
     expect(glass().getAttribute('aria-checked')).toBe('true');
     expect(sumi().getAttribute('aria-checked')).toBe('false');
     expect(document.documentElement.dataset.uiStyle).toBe('liquid-glass');
+
+    // 直接点击经典界面开关切换回经典界面
     await act(async () => {
-      glass().click();
+      classic().click();
     });
     expect(useSettingsStore.getState().uiStyle).toBe('default');
+    expect(classic().getAttribute('aria-checked')).toBe('true');
     expect(glass().getAttribute('aria-checked')).toBe('false');
     expect(sumi().getAttribute('aria-checked')).toBe('false');
     expect(document.documentElement.getAttribute('data-ui-style')).toBeNull();
@@ -115,6 +120,7 @@ describe('AppearanceSettings Experimental UI Styles switches', () => {
       glass().click();
     });
     expect(useSettingsStore.getState().uiStyle).toBe('liquid-glass');
+    expect(classic().getAttribute('aria-checked')).toBe('false');
     expect(glass().getAttribute('aria-checked')).toBe('true');
     expect(sumi().getAttribute('aria-checked')).toBe('false');
     expect(document.documentElement.getAttribute('data-ui-style')).toBe('liquid-glass');
@@ -124,6 +130,7 @@ describe('AppearanceSettings Experimental UI Styles switches', () => {
       sumi().click();
     });
     expect(useSettingsStore.getState().uiStyle).toBe('enso-sumi');
+    expect(classic().getAttribute('aria-checked')).toBe('false');
     expect(glass().getAttribute('aria-checked')).toBe('false');
     expect(sumi().getAttribute('aria-checked')).toBe('true');
     expect(document.documentElement.getAttribute('data-ui-style')).toBe('enso-sumi');
@@ -133,6 +140,7 @@ describe('AppearanceSettings Experimental UI Styles switches', () => {
       sumi().click();
     });
     expect(useSettingsStore.getState().uiStyle).toBe('default');
+    expect(classic().getAttribute('aria-checked')).toBe('true');
     expect(glass().getAttribute('aria-checked')).toBe('false');
     expect(sumi().getAttribute('aria-checked')).toBe('false');
     expect(document.documentElement.getAttribute('data-ui-style')).toBeNull();

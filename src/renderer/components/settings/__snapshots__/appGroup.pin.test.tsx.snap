@@ -749,7 +749,22 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
       {
         "api": [],
         "store": {
+          "uiStyle": "default",
+          "uiStyleOnboarded": true,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.uiStyle.classic",
+  },
+  {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
           "uiStyle": "enso-sumi",
+          "uiStyleOnboarded": true,
         },
       },
     ],
@@ -763,6 +778,7 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
         "api": [],
         "store": {
           "uiStyle": "default",
+          "uiStyleOnboarded": true,
         },
       },
     ],
@@ -2254,7 +2270,22 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
       {
         "api": [],
         "store": {
+          "uiStyle": "default",
+          "uiStyleOnboarded": true,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.uiStyle.classic",
+  },
+  {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
           "uiStyle": "enso-sumi",
+          "uiStyleOnboarded": true,
         },
       },
     ],
@@ -2268,6 +2299,7 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
         "api": [],
         "store": {
           "uiStyle": "default",
+          "uiStyleOnboarded": true,
         },
       },
     ],
@@ -2696,6 +2728,7 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "appearance.root",
   "appearance.theme",
   "appearance.themeGallery",
+  "appearance.uiStyle.classic",
   "appearance.uiStyle.ensoSumi",
   "appearance.uiStyle.liquidGlass",
   "appearance.uiStyle.nativeLiquidGlass",

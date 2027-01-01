@@ -160,6 +160,11 @@ const BackgroundTasksPage = lazy(() =>
 const Onboarding = lazy(() =>
   import('@/components/onboarding/Onboarding').then((m) => ({ default: m.Onboarding }))
 );
+const UiStyleOnboarding = lazy(() =>
+  import('@/components/onboarding/UiStyleOnboarding').then((m) => ({
+    default: m.UiStyleOnboarding,
+  }))
+);
 const SecretaryWelcome = lazy(() =>
   import('@/components/secretary/SecretaryWelcome').then((m) => ({
     default: m.SecretaryWelcome,
@@ -196,6 +201,7 @@ const MAX_WIDTH = 420;
 
 export default function App() {
   const onboarded = useSettingsStore((s) => s.onboarded);
+  const uiStyleOnboarded = useSettingsStore((s) => s.uiStyleOnboarded);
   // 水合前 onboarded 恒为 false：浏览器版经隧道读设置要好几秒，不能先弹引导
   const settingsHydrated = useSyncExternalStore(
     (onChange) => useSettingsStore.persist?.onFinishHydration?.(onChange) ?? (() => {}),
@@ -1135,6 +1141,11 @@ export default function App() {
       {settingsHydrated && !onboarded && !window.electronAPI.remote && (
         <Suspense fallback={null}>
           <Onboarding />
+        </Suspense>
+      )}
+      {settingsHydrated && onboarded && !uiStyleOnboarded && !window.electronAPI.remote && (
+        <Suspense fallback={null}>
+          <UiStyleOnboarding />
         </Suspense>
       )}
       <AppTransientDialogs
