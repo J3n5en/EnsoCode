@@ -340,12 +340,18 @@ describe('纯净模式历史阅读（虚拟化）', () => {
     expect(expand).not.toBeNull();
     expect(expand?.textContent?.trim()).toBe('Expand');
     expect(expand?.getAttribute('title')).toBe('Expand');
+    expect(expand?.closest('[data-enso="message-actions"]')).not.toBeNull();
     await act(async () => expand?.click());
     expect(renderedKeys()).toContain('thinku1');
     const collapse = container.querySelector<HTMLButtonElement>('[data-enso="pure-turn-collapse"]');
     expect(collapse).not.toBeNull();
     expect(collapse?.textContent?.trim()).toBe('Collapse');
     expect(collapse?.getAttribute('title')).toBe('Collapse');
+    // 复用现有操作条按钮位：不新增独立按钮区，同轮展开后只有一个收起入口
+    expect(collapse?.closest('[data-enso="message-actions"]')).toBe(
+      expand?.closest('[data-enso="message-actions"]')
+    );
+    expect(container.querySelectorAll('[data-enso="pure-turn-collapse"]')).toHaveLength(1);
     await act(async () => collapse?.click());
     expect(renderedKeys()).not.toContain('thinku1');
     expect(useTurnCollapseStore.getState().byConversation.c1).toBeUndefined();
