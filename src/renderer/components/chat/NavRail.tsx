@@ -20,10 +20,9 @@ const MAX_BARS = 40;
 
 /** Codex 风格的轮次快速导航条：每条 user 轮次一条小横线，hover 预览问答，点击跳转 */
 export function NavRail({ items, activeKey, onJump }: NavRailProps) {
-  const chatWide = useSettingsStore((s) => s.chatWide);
   const side = navRailSideOf(useSettingsStore((s) => s.navRailSide));
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  if (!navRailEnabled(side, chatWide, items.length)) return null;
+  if (!navRailEnabled(side, items.length)) return null;
   const right = side === 'right';
 
   // 轮次超过容量时，以 active 为中心截取窗口；首尾渐隐提示还有更多
@@ -49,17 +48,27 @@ export function NavRail({ items, activeKey, onJump }: NavRailProps) {
   };
 
   return (
-    // 默认隐藏：鼠标进入所选一侧的感应带才淡入；容器宽不足（对话区顶满）时整体不显示，
+    // 外层只负责 hover 分组，整体指针穿透，不挡正文的选区、按钮和滚轮。
+    // 贴边感应带只占正文 16px 内边距里的一条窄带，负责触发显示；容器宽不足时整体不显示，
     // 阈值 = 列宽 42rem + 两侧留白，由父级 @container 提供查询上下文
     <div
+      onMouseLeave={() => setHoverIndex(null)}
+      data-ui-slot="nav-rail"
       className={cn(
-        'group/rail absolute top-0 z-30 hidden h-full w-14 @min-[52rem]:block',
+        'group/rail pointer-events-none absolute top-0 z-30 hidden h-full w-14 @min-[52rem]:block',
         right ? 'right-0' : 'left-0'
       )}
     >
+      {/* 感应带落在正文左/右 16px 内边距里；右侧让开 8px 滚动条命中区 */}
       <div
+        aria-hidden="true"
+        data-ui-slot="nav-rail-sensor"
+        className={cn('pointer-events-auto absolute inset-y-0 w-3', right ? 'right-2' : 'left-0')}
+      />
+      <div
+        data-ui-slot="nav-rail-bars"
         className={cn(
-          'absolute top-1/2 -translate-y-1/2 opacity-0 transition-opacity duration-200 group-hover/rail:opacity-100',
+          'pointer-events-none absolute top-1/2 -translate-y-1/2 opacity-0 transition-opacity duration-200 group-hover/rail:pointer-events-auto group-hover/rail:opacity-100',
           right ? 'right-2' : 'left-2'
         )}
         onMouseLeave={() => setHoverIndex(null)}

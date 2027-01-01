@@ -147,8 +147,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     id: 'appearance.navRailSide',
     category: 'conversation',
     title: 'Turn marks',
-    description:
-      'Marks along the conversation for each turn. Hover to preview, click to jump. Hidden when the chat uses the full width.',
+    description: 'Marks along the conversation for each turn. Hover to preview, click to jump.',
   },
   {
     id: 'appearance.openChangesOnFileEdit',
