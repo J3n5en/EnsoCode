@@ -66,7 +66,7 @@ export function BackgroundTasksButtonView({
         data-slot="background-tasks-count"
         data-idle={idle > 0 || undefined}
         className={cn(
-          'absolute top-0.5 right-0 min-w-3.5 rounded-full bg-muted px-[3px] text-center font-medium text-[9px] leading-3.5 tabular-nums',
+          'pointer-events-none absolute -top-2 right-0 min-w-3.5 rounded-full border border-border/60 bg-popover/75 px-[3px] text-center font-medium text-[9px] leading-3 tabular-nums shadow-2xs backdrop-blur-md',
           idle > 0 ? 'text-warning' : 'text-muted-foreground'
         )}
       >

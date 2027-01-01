@@ -155,9 +155,6 @@
   .enso-side-dock [data-side-tab] [data-side-tab-overlay] {
     display: none;
   }
-  .enso-side-dock [data-side-tab][data-active] {
-    padding-right: 1.5rem;
-  }
   .enso-side-dock [data-side-tab][data-active] [data-side-tab-overlay] {
     display: flex;
   }

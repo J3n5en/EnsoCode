@@ -1,5 +1,4 @@
-/** pinned tab 的 ×/pin 不得占布局宽度：非 hover 时 tab 宽度 = 图标+标题+pin 指示器的固有宽度。
- *  hover/focus-visible 时 overlay 并排浮出 pin/unpin 与 ×，盖住指示器位置，不留任何预留 padding。
+/** 图标、标题、pin/unpin 与 × 参与同一 flex 布局并保持固定 gap：短标题不压字、长标题截断。
  *  shell 还必须把 ref/className/...rest 透传到根 div，否则 ContextMenuTrigger 的右键菜单失效。 */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -16,7 +15,7 @@ import {
 } from '@/components/ui/context-menu';
 import { SidePanelTabShell } from './sidePanelTabShell';
 
-/** 与 SidePanel.tsx 的 SidePanelTab 同构的 props：静态 pin 指示器 + overlay 内 pin/unpin 按钮 */
+/** 与 SidePanel.tsx 的 SidePanelTab 同构的 props：flex 操作组内的 pin/unpin 与 × 按钮 */
 const tabUnderTest = (pinned: boolean, onToggle?: () => void) => (
   <SidePanelTabShell
     panelId="changes"
@@ -24,15 +23,6 @@ const tabUnderTest = (pinned: boolean, onToggle?: () => void) => (
     pinned={pinned}
     icon={<i data-test-icon />}
     title={<span className="min-w-0 max-w-32 truncate">enso-code</span>}
-    pinIndicator={
-      pinned ? (
-        <span
-          aria-hidden
-          data-pinned-indicator
-          className="inline-flex shrink-0 p-0.5 text-primary transition-opacity duration-100 group-hover/tab:opacity-0 group-has-[:focus-visible]/tab:opacity-0"
-        />
-      ) : undefined
-    }
     pinHoverButton={
       <button
         type="button"
@@ -49,44 +39,35 @@ const tabUnderTest = (pinned: boolean, onToggle?: () => void) => (
 
 const shell = (pinned: boolean) => renderToStaticMarkup(tabUnderTest(pinned));
 
-describe('pinned tab 零占位布局', () => {
-  it('tab 根没有为 hover 按钮预留的 padding/padding-right', () => {
+describe('tab 操作组参与 flex 布局', () => {
+  it('图标、标题与操作组固定 gap，操作组在流内、不覆盖标题', () => {
     for (const html of [shell(false), shell(true)]) {
       const rootTag = html.slice(0, html.indexOf('>') + 1);
-      expect(rootTag).not.toMatch(/pr-\d|pr-\[|padding-right|padding-inline-end/);
-    }
-  });
-
-  it('pinned 的静态 pin 指示器是 flex 流内的普通子节点：在 overlay 之前、无 absolute', () => {
-    const html = shell(true);
-    const pinIndex = html.indexOf('data-pinned-indicator');
-    expect(pinIndex).toBeGreaterThan(-1);
-    // overlay 容器在指示器之后出现（指示器不在 overlay 里）
-    const overlayIndex = html.indexOf('pointer-events-none absolute inset-y-0 right-0');
-    expect(overlayIndex).toBeGreaterThan(-1);
-    expect(pinIndex).toBeLessThan(overlayIndex);
-  });
-
-  it('overlay 贴右缘右零偏移：pinned 与否一致，不存在让位 pin 槽的 right-[ 变体', () => {
-    for (const html of [shell(false), shell(true)]) {
-      expect(html).toContain('absolute inset-y-0 right-0');
+      expect(rootTag).toContain('gap-1.5');
+      expect(html).toContain('data-side-tab-overlay');
+      expect(html).not.toContain('absolute inset-y-0 right-0');
+      expect(html).not.toContain('pointer-events-none absolute');
+      expect(html).not.toContain('bg-linear-to-l');
       expect(html).not.toContain('right-[');
+      expect(html).toMatch(
+        /data-side-tab-overlay[^>]*class="[^"]*flex shrink-0 items-center gap-1\.5/
+      );
     }
   });
 
-  it('渐变蒙版始终渲染且覆盖到双按钮（from-65% 保证 pin/unpin 与 × 都落在可读区）', () => {
-    for (const html of [shell(false), shell(true)]) {
-      expect(html).toContain('bg-linear-to-l');
-      expect(html).toContain('from-muted/95');
-      expect(html).toContain('from-65%');
-    }
+  it('操作组内 pin/unpin 与 × 相邻且同 gap，× 是最后一个子节点', () => {
+    const { document } = parseHTML(`<div>${shell(true)}</div>`);
+    const overlay = document.querySelector('[data-side-tab-overlay]');
+    expect(overlay?.children).toHaveLength(2);
+    expect(overlay?.lastElementChild?.getAttribute('aria-label')).toBe('close');
+    expect(overlay?.firstElementChild?.getAttribute('aria-label')).toBe('Unpin default tab');
   });
 
-  it('sidepanel-dock.css 不为 pinned tab 预留任何 padding', () => {
+  it('sidepanel-dock.css 不为 tab 预留右侧 padding', () => {
     const css = readFileSync(resolve(__dirname, 'sidepanel-dock.css'), 'utf8');
-    const blocks = css.match(/\[data-side-tab\]\[data-pinned\][^{]*\{[^}]*\}/g) ?? [];
+    const blocks = css.match(/\[data-side-tab\][^{]*\{[^}]*\}/g) ?? [];
     for (const block of blocks) {
-      expect(block).not.toContain('padding');
+      expect(block).not.toMatch(/padding-(right|inline-end)/);
     }
     // 历史回归：2.75rem 预留曾撑宽 pinned tab
     expect(css).not.toContain('2.75rem');
@@ -96,8 +77,8 @@ describe('pinned tab 零占位布局', () => {
 /**
  * 触屏（手机/iPad PWA）没有 hover：Tailwind 的 group-hover 包在 @media (hover: hover) 里永不命中，
  * overlay 里的 × 一直 pointer-events:none；globals.css 窄屏触屏规则还会把它强制显形（看得见点不着）。
- * 触屏契约放在 sidepanel-dock.css 的 @media (pointer: coarse)：激活 tab 常显可点的 ×、只为它留右侧空间，
- * 其余 overlay 不显示。桌面（精确指针）的零占位契约不受影响。
+ * 触屏契约放在 sidepanel-dock.css 的 @media (pointer: coarse)：激活 tab 常显可点的 ×，
+ * 其余操作不显示。操作组在 flex 流内，无需额外右侧 padding。
  */
 describe('触屏：激活 tab 的 × 一次点击可关', () => {
   type Rule = { selector: string; body: string; media: string[] };
@@ -167,16 +148,11 @@ describe('触屏：激活 tab 的 × 一次点击可关', () => {
     expect(others).toBeDefined();
   });
 
-  it('只在触屏为激活 tab 留右侧空间；精确指针下任何 tab 都不留', () => {
+  it('触屏不再为 tab 额外预留右侧 padding（操作组参与 flex 布局）', () => {
     const padded = rules().filter(
       (r) => /\[data-side-tab\]/.test(r.selector) && /padding-(right|inline-end)/.test(r.body)
     );
-    expect(padded.length).toBeGreaterThan(0);
-    for (const r of padded) {
-      expect(coarse(r)).toBe(true);
-      expect(r.selector).toContain('[data-active]');
-      expect(r.selector).not.toContain('[data-pinned]');
-    }
+    expect(padded).toHaveLength(0);
   });
 });
 
@@ -252,7 +228,7 @@ describe('真实 DOM 回归', () => {
     expect(tab?.hasAttribute('data-popup-open')).toBe(true);
   });
 
-  it('pinned：overlay 内并排 Unpin（aria-pressed=true）与 ×，全 DOM 只有一个 Unpin 按钮', async () => {
+  it('pinned：操作组内并排 Unpin（aria-pressed=true）与 ×，全 DOM 只有一个 Unpin 按钮', async () => {
     const onToggle = vi.fn();
     await act(async () => root.render(tabUnderTest(true, onToggle)));
     const unpin = buttons('Unpin default tab');
@@ -260,21 +236,17 @@ describe('真实 DOM 回归', () => {
     expect(unpin[0]?.getAttribute('aria-pressed')).toBe('true');
     const close = buttons('close');
     expect(close).toHaveLength(1);
-    // 两个按钮同在 absolute 贴右缘的 overlay 里并排
+    // 两个按钮同在 flex 流内的操作组里并排，不再有静态指示器重影
     const overlay = unpin[0]?.parentElement;
-    expect(overlay?.className).toContain('absolute inset-y-0 right-0');
+    expect(overlay?.className).toContain('flex shrink-0 items-center gap-1.5');
+    expect(overlay?.className).not.toContain('absolute');
     expect(close[0]?.parentElement).toBe(overlay);
-    // 静态指示器非交互、hover 淡出，不与 overlay 的 Unpin 成重影
-    const indicator = container.querySelector('[data-pinned-indicator]');
-    expect(indicator).not.toBeNull();
-    expect(indicator?.tagName.toLowerCase()).not.toBe('button');
-    expect(indicator?.getAttribute('aria-hidden')).toBe('true');
-    expect(indicator?.className).toContain('group-hover/tab:opacity-0');
+    expect(container.querySelector('[data-pinned-indicator]')).toBeNull();
     unpin[0]?.click();
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
-  it('unpinned：无静态指示器，overlay 内并排 Pin（aria-pressed=false）与 ×', async () => {
+  it('unpinned：操作组内并排 Pin（aria-pressed=false）与 ×', async () => {
     await act(async () => root.render(tabUnderTest(false)));
     expect(container.querySelector('[data-pinned-indicator]')).toBeNull();
     const pin = buttons('Pin as default tab');
@@ -283,5 +255,6 @@ describe('真实 DOM 回归', () => {
     const close = buttons('close');
     expect(close).toHaveLength(1);
     expect(close[0]?.parentElement).toBe(pin[0]?.parentElement);
+    expect(pin[0]?.parentElement?.className).not.toContain('absolute');
   });
 });

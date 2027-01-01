@@ -565,18 +565,6 @@ export function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string
       })
     );
   };
-  const pinIndicator =
-    pinned && pinnableTab && !liveGlobal ? (
-      // 常显 pin 指示器留在 flex 流里贴右缘：参与 tab 固有宽度，无 padding 预留；
-      // 非交互，hover/聚焦时淡出，让位给 overlay 里真正可点的 Unpin，避免重影
-      <span
-        aria-hidden
-        data-pinned-indicator
-        className="inline-flex shrink-0 p-0.5 text-primary transition-opacity duration-100 group-hover/tab:opacity-0 group-has-[:focus-visible]/tab:opacity-0"
-      >
-        <Pin className="h-3 w-3" />
-      </span>
-    ) : undefined;
   const pinHoverButton =
     pinnableTab && !liveGlobal ? (
       <button
@@ -585,8 +573,10 @@ export function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string
         aria-pressed={pinned}
         title={pinned ? t('Unpin default tab') : t('Pin as default tab')}
         className={cn(
-          'relative shrink-0 rounded p-0.5 opacity-0 transition-opacity duration-100 hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-has-[:focus-visible]/tab:pointer-events-auto group-has-[:focus-visible]/tab:opacity-100',
-          pinned ? 'text-primary' : 'text-muted-foreground'
+          'relative shrink-0 rounded p-0.5 transition-opacity duration-100 hover:text-foreground group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-has-[:focus-visible]/tab:pointer-events-auto group-has-[:focus-visible]/tab:opacity-100',
+          pinned
+            ? 'pointer-events-auto text-primary opacity-100'
+            : 'pointer-events-none text-muted-foreground opacity-0'
         )}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
@@ -637,12 +627,12 @@ export function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string
         )
       }
       title={<SideTabTitle title={title} global={pluginPanel && shared} />}
-      pinIndicator={pinIndicator}
       pinHoverButton={pinHoverButton}
       closeButton={
         <button
           type="button"
-          className="relative shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity duration-100 hover:text-destructive group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-has-[:focus-visible]/tab:pointer-events-auto group-has-[:focus-visible]/tab:opacity-100"
+          aria-label={t('Close')}
+          className="pointer-events-none relative shrink-0 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity duration-100 hover:text-destructive group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-has-[:focus-visible]/tab:pointer-events-auto group-has-[:focus-visible]/tab:opacity-100"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.preventDefault();

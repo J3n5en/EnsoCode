@@ -44,4 +44,11 @@ describe('ArchiveEntryButton', () => {
   it('超过 99 条显示 99+', () => {
     expect(render(120)).toContain('>99+</span>');
   });
+
+  it('角标是毛玻璃样式并收在按钮内侧，不向相邻按钮溢出', () => {
+    const html = render(120);
+    expect(html).toContain('backdrop-blur-md');
+    expect(html).toMatch(/data-slot="archived-count"[^>]*class="[^"]*right-0/);
+    expect(html).not.toMatch(/data-slot="archived-count"[^>]*class="[^"]*-right-/);
+  });
 });
