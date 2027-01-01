@@ -23,7 +23,7 @@ import {
 import { unwrapUntrustedForDisplay } from '@shared/secretary/transcript';
 import { splitSkillBlocks } from '@shared/skillCommands';
 import { nestedToolCallParent } from '@shared/toolCallId';
-import { leadingTaskWrapUp, TASK_WRAP_UP_TAG } from '@shared/turnNotes';
+import { leadingTaskWrapUp, TASK_WRAP_UP_TAG, withoutTaskWrapUp } from '@shared/turnNotes';
 import type {
   AgentSessionCustomEntry,
   ApprovalRequestInfo,
@@ -275,6 +275,7 @@ export type TimelineItem = (
       /** 每次触发：原用户行 key（回退/复制用）、触发时间、整轮用时、注入原文、这一轮的回复行 */
       turns: {
         key: string;
+        turnId?: string;
         messageIndex?: number;
         at?: number;
         durationMs?: number;
@@ -2241,6 +2242,8 @@ function isPureKeptRow(
 ): boolean {
   // 纯净裁剪不保留 error / 警告类行（会话错误、应用打断提示等一律裁掉）
   if (item.kind === 'error' || item.kind === 'interrupted') return false;
+  // 后台任务收尾提醒 / 完成通知（session-custom、task-note）等系统提示不是保留行
+  if (item.kind === 'session-custom' || item.kind === 'task-note') return false;
   // 上下文分代分隔线不属于过程行，纯净裁剪也要保留（这里只影响纯净路径，不改普通折叠）
   if (item.kind === 'generation') return true;
   if (!isTurnSwallowable(item)) return true;
@@ -2250,9 +2253,39 @@ function isPureKeptRow(
   return false;
 }
 
+/** 去掉宿主搭在消息正文里的后台任务收尾清单（含 /skill 块之后的写法） */
+function withoutHostTaskWrapUp(text: string): string {
+  const direct = withoutTaskWrapUp(text);
+  if (direct !== text) return direct;
+  const trimmedStart = text.trimStart();
+  if (trimmedStart !== text) {
+    const directTrimmed = withoutTaskWrapUp(trimmedStart);
+    if (directTrimmed !== trimmedStart) return directTrimmed;
+  }
+  const skills = splitSkillBlocks(trimmedStart);
+  if (!skills) return text;
+  const rest = withoutTaskWrapUp(skills.rest);
+  if (rest === skills.rest) return text;
+  const start = trimmedStart.lastIndexOf(skills.rest);
+  if (start < 0) return text;
+  const head = trimmedStart.slice(0, start);
+  if (!rest) return head.trimEnd();
+  return `${head}${rest}${trimmedStart.slice(start + skills.rest.length)}`;
+}
+
+/** 纯净裁剪旧轮次时，用户行上由宿主注入的后台任务收尾卡片不属于保留画面 */
+function stripPureHostTaskWrapUp(
+  item: Extract<TimelineItem, { kind: 'user' }>
+): Extract<TimelineItem, { kind: 'user' }> {
+  if (item.hostTaskWrapUp !== true) return item;
+  const { hostTaskWrapUp: _hostTaskWrapUp, ...rest } = item;
+  return { ...rest, text: withoutHostTaskWrapUp(item.text) };
+}
+
 /**
  * 纯净裁剪：只作用于阈值之外的完整历史轮次。
- * 已由现有轮次折叠收起的轮次原样保留；最近 N 轮原样保留；开关关闭时不调用。
+ * 已由现有轮次折叠收起的轮次仍去掉错误/打断等可见状态行；最近 N 轮原样保留；
+ * 开关关闭时不调用。
  */
 function trimPureTurns(
   items: TimelineItem[],
@@ -2268,56 +2301,158 @@ function trimPureTurns(
   keptKeys: ReadonlySet<string> | null;
   trimStartTurnId: string | null;
 } | null {
-  const turns: {
-    start: number;
-    end: number;
-    item: Extract<TimelineItem, { kind: 'user' }>;
-    identity: string;
-  }[] = [];
+  type PureTurnEntry =
+    | {
+        kind: 'user';
+        start: number;
+        end: number;
+        item: Extract<TimelineItem, { kind: 'user' }>;
+        identity: string;
+      }
+    | {
+        kind: 'reminder';
+        groupIndex: number;
+        turnIndex: number;
+        identity: string;
+      };
+  const allTurns: PureTurnEntry[] = [];
   for (let index = 0; index < items.length; ) {
     const item = items[index];
+    if (item.kind === 'reminder-turns') {
+      for (let turnIndex = 0; turnIndex < item.turns.length; turnIndex += 1) {
+        const turn = item.turns[turnIndex];
+        allTurns.push({
+          kind: 'reminder',
+          groupIndex: index,
+          turnIndex,
+          identity: turn.turnId ?? turn.key,
+        });
+      }
+      index += 1;
+      continue;
+    }
     if (item.kind !== 'user' || item.deliveryState) {
       index += 1;
       continue;
     }
     let end = index + 1;
     while (end < items.length && !isTurnBoundary(items[end])) end += 1;
-    turns.push({ start: index, end, item, identity: item.turnId ?? item.key });
+    allTurns.push({ kind: 'user', start: index, end, item, identity: item.turnId ?? item.key });
     index = end;
   }
-  if (turns.length === 0) return null;
+  if (allTurns.length === 0) return null;
   const keep = Math.max(1, Math.floor(keepTurns));
-  const naturalTrimBefore = Math.max(0, turns.length - keep);
+  const naturalTrimBefore = Math.max(0, allTurns.length - keep);
   let trimBefore = naturalTrimBefore;
   if (options.pinTrimBoundary && !options.trimStartTurnId) return null;
   if (options.trimStartTurnId) {
-    const frozen = turns.findIndex((turn) => turn.identity === options.trimStartTurnId);
+    const frozen = allTurns.findIndex((turn) => turn.identity === options.trimStartTurnId);
     if (frozen >= 0) trimBefore = Math.min(naturalTrimBefore, frozen);
   }
-  const trimStartTurnId = turns[trimBefore]?.identity ?? null;
+  const trimStartTurnId = allTurns[trimBefore]?.identity ?? null;
   if (trimBefore <= 0) return { items, keptKeys: null, trimStartTurnId };
-  const turnByStart = new Map(turns.map((turn) => [turn.start, turn]));
+  const oldUserTurns = new Map<number, Extract<PureTurnEntry, { kind: 'user' }>>();
+  const oldReminderIndices = new Map<number, Set<number>>();
+  for (let ordinal = 0; ordinal < trimBefore; ordinal += 1) {
+    const entry = allTurns[ordinal];
+    if (entry.kind === 'user') {
+      oldUserTurns.set(entry.start, entry);
+    } else {
+      let set = oldReminderIndices.get(entry.groupIndex);
+      if (!set) {
+        set = new Set<number>();
+        oldReminderIndices.set(entry.groupIndex, set);
+      }
+      set.add(entry.turnIndex);
+    }
+  }
   const out: TimelineItem[] = [];
   const keptKeys = new Set<string>();
-  let turnOrdinal = -1;
   let index = 0;
   while (index < items.length) {
     const item = items[index];
-    const turn = turnByStart.get(index);
+    if (item.kind === 'reminder-turns') {
+      const oldIndices = oldReminderIndices.get(index);
+      if (!oldIndices) {
+        out.push(item);
+        index += 1;
+        continue;
+      }
+      const droppedFlatKeys = item.expanded ? new Set<string>() : null;
+      let itemChanged = false;
+      const turns = item.turns.map((turn, turnIndex) => {
+        if (!oldIndices.has(turnIndex)) return turn;
+        const finalTextKey = pureFinalTextKey(turn.rows);
+        const rows: TimelineItem[] = [];
+        let turnChanged = false;
+        for (const row of turn.rows) {
+          if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) {
+            droppedFlatKeys?.add(row.key);
+            itemChanged = true;
+            turnChanged = true;
+            continue;
+          }
+          if (row.kind === 'tool') keptKeys.add(row.key);
+          rows.push(row);
+        }
+        return turnChanged ? { ...turn, rows } : turn;
+      });
+      out.push(itemChanged ? { ...item, turns } : item);
+      index += 1;
+      if (item.expanded) {
+        const flatEnd = Math.min(
+          items.length,
+          index + item.turns.reduce((sum, turn) => sum + 1 + turn.rows.length, 0)
+        );
+        while (index < flatEnd && !isTurnBoundary(items[index])) {
+          const flatRow = items[index];
+          if (flatRow.kind === 'reminder-turn' || !droppedFlatKeys?.has(flatRow.key))
+            out.push(flatRow);
+          index += 1;
+        }
+      }
+      if (oldIndices.has(item.turns.length - 1)) {
+        // 聚合行末轮被 REMINDER_RUN_BREAKERS（如 error/interrupted）打断时，紧跟聚合行后的残留错误/提醒行一并裁掉
+        while (index < items.length && !isTurnBoundary(items[index])) {
+          const tail = items[index];
+          if (tail.kind === 'plugin-message' || tail.kind === 'discarded-turn') break;
+          if (
+            tail.kind === 'error' ||
+            tail.kind === 'interrupted' ||
+            tail.kind === 'session-custom' ||
+            tail.kind === 'task-note'
+          ) {
+            index += 1;
+            continue;
+          }
+          out.push(tail);
+          index += 1;
+        }
+      }
+      continue;
+    }
+    const turn = oldUserTurns.get(index);
     if (!turn) {
       out.push(item);
       index += 1;
       continue;
     }
-    turnOrdinal += 1;
     const end = turn.end;
-    if (turnOrdinal >= trimBefore || turn.item.collapsed === true) {
-      out.push(...items.slice(index, end));
+    const turnRows = items.slice(index + 1, end);
+    const finalTextKey = pureFinalTextKey(turnRows);
+    const pureTurnItem = stripPureHostTaskWrapUp(turn.item);
+    if (turn.item.collapsed === true) {
+      // 已折叠的旧轮次只隐藏了普通过程行，错误/打断等仍被轮次折叠保留下来，纯净裁剪照样去掉
+      const keptRows: TimelineItem[] = [];
+      for (const row of turnRows) {
+        if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) continue;
+        if (row.kind === 'tool') keptKeys.add(row.key);
+        keptRows.push(row);
+      }
+      out.push(pureTurnItem, ...keptRows);
       index = end;
       continue;
     }
-    const turnRows = items.slice(index + 1, end);
-    const finalTextKey = pureFinalTextKey(turnRows);
     if (options.expandedTurnIds?.has(turn.identity)) {
       const hasTrimmable = turnRows.some(
         (row) => !isPureKeptRow(row, pendingPlanKey, finalTextKey)
@@ -2337,11 +2472,11 @@ function trimPureTurns(
       if (row.kind === 'tool') keptKeys.add(row.key);
       keptRows.push(row);
     }
-    out.push(removed ? { ...turn.item, pureTrimmed: true } : turn.item);
+    out.push(removed ? { ...pureTurnItem, pureTrimmed: true } : pureTurnItem);
     out.push(...keptRows);
     index = end;
   }
-  return { items: out, keptKeys, trimStartTurnId };
+  return { items: out, keptKeys: keptKeys.size ? keptKeys : null, trimStartTurnId };
 }
 
 const SEARCH_TOOLS = new Set(['grep', 'find', 'glob', 'ls']);
@@ -2736,6 +2871,7 @@ function foldReminderTurns(
         if (!own || !ownFirst || reminderInjectionKey(own) !== seriesKey) break;
         turns.push({
           key: row.key,
+          ...(row.turnId ? { turnId: row.turnId } : {}),
           ...(row.messageIndex !== undefined ? { messageIndex: row.messageIndex } : {}),
           ...(row.timestamp !== undefined ? { at: row.timestamp } : {}),
           ...(row.turnDurationMs !== undefined ? { durationMs: row.turnDurationMs } : {}),
