@@ -1,16 +1,12 @@
-import type { ProjectedMessage } from '@shared/types/agent';
+import type { AgentSessionCustomEntry, ProjectedMessage } from '@shared/types/agent';
 import { parseHTML } from 'linkedom';
 import { act, type ComponentProps, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  buildTimeline,
-  foldTimeline,
-  type TimelineItem,
-  type TimelinePrep,
-} from '@/stores/sessions/timeline';
+import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { MessageTimeline } from './MessageTimeline';
+import { clearTimelineScrollMemory } from './timelineScrollMemory';
 
 const settings = {
   autoCollapseTurns: false,
@@ -83,14 +79,6 @@ vi.mock('./ReadFileView', () => ({ ReadFileView: () => null }));
 vi.mock('./TerminalOutput', () => ({
   TerminalOutput: ({ output }: { output: string }) => createElement('pre', null, output),
 }));
-vi.mock('./useFoldedTimeline', () => ({
-  useFoldedTimeline: (
-    rows: TimelineItem[],
-    running: boolean,
-    expandedGroups: ReadonlySet<string>,
-    prep: TimelinePrep
-  ) => foldTimeline(rows, running, expandedGroups, prep),
-}));
 
 const messages = [
   { role: 'user', entryId: 'u1', content: [{ type: 'text', text: 'Q1' }] },
@@ -152,6 +140,7 @@ beforeEach(() => {
   hydrated = true;
   hydrationListeners.clear();
   memoryStorage.clear();
+  clearTimelineScrollMemory();
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
     value: {
@@ -213,11 +202,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const render = () =>
+const render = (rows: TimelineItem[] = items) =>
   act(async () =>
     root.render(
       createElement(MessageTimeline, {
-        items,
+        items: rows,
         busy: false,
         running: false,
         emptyTitle: 'Project',
@@ -313,5 +302,117 @@ describe('会话纯净模式', () => {
     expect(thinkingCount()).toBe(1);
     expect(toolRowCount()).toBe(0);
     expect(pureButton()).toBeNull();
+  });
+
+  it('纯净模式旧轮次不渲染 task-wrap-up-nudge DOM 标记与文案，最近保留轮次仍渲染', async () => {
+    const msg = (role: string, text: string, timestamp: number) =>
+      ({ role, content: [{ type: 'text', text }], timestamp }) as unknown as ProjectedMessage;
+    const messages: ProjectedMessage[] = [
+      msg('user', 'Q1', 1000),
+      msg('assistant', 'A1', 2000),
+      msg('user', 'Q2', 3000),
+      msg('assistant', 'A2', 4000),
+      msg('user', 'Q3', 5000),
+      msg('assistant', 'A3', 6000),
+    ];
+    const entries = [
+      { kind: 'task-wrap-up-nudge', count: 2, at: 1500 },
+      { kind: 'task-wrap-up-nudge', count: 3, at: 3500 },
+      { kind: 'task-wrap-up-nudge', count: 4, at: 5500 },
+    ] as AgentSessionCustomEntry[];
+    const rows = buildTimeline(messages, false, entries);
+
+    settings.pureModeEnabled = true;
+    settings.pureModeKeepTurns = 1;
+    await render(rows);
+    const nudges = [...container.querySelectorAll('[data-enso="task-wrap-up-nudge"]')];
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0]?.textContent).toContain('4 background tasks are still undeclared');
+    expect(container.textContent).not.toContain('2 background tasks are still undeclared');
+    expect(container.textContent).not.toContain('3 background tasks are still undeclared');
+
+    settings.pureModeEnabled = false;
+    await render(rows);
+    const plainNudges = [...container.querySelectorAll('[data-enso="task-wrap-up-nudge"]')];
+    expect(plainNudges).toHaveLength(3);
+    for (const count of [2, 3, 4]) {
+      expect(container.textContent).toContain(`${count} background tasks are still undeclared`);
+    }
+  });
+
+  it('提醒轮次聚合行里的 task-wrap-up-nudge 在纯净旧轮次收起与展开均不渲染，非纯净展开后仍可见', async () => {
+    const injection = (id: string) =>
+      `<agent-notification>\nReminder ${id} "巡检" is due: you set it yourself with remind_me at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00. The note:\n巡检\n</agent-notification>`;
+    const msg = (role: string, text: string, timestamp: number) =>
+      ({ role, content: [{ type: 'text', text }], timestamp }) as unknown as ProjectedMessage;
+    const rows = buildTimeline(
+      [
+        msg('user', injection('r0000000a'), 1000),
+        msg('assistant', '巡检完成1', 2000),
+        msg('user', injection('r0000000b'), 3000),
+        msg('assistant', '巡检完成2', 4000),
+        msg('user', 'Q2', 5000),
+        msg('assistant', 'A2', 6000),
+      ],
+      false,
+      [{ kind: 'task-wrap-up-nudge', count: 2, at: 3500 }]
+    );
+
+    settings.pureModeEnabled = true;
+    settings.pureModeKeepTurns = 1;
+    await render(rows);
+    const groupRow = () => container.querySelector('[data-enso="reminder-turns"]');
+    expect(groupRow()?.getAttribute('data-open')).toBe('false');
+    expect(container.querySelector('[data-enso="task-wrap-up-nudge"]')).toBeNull();
+    expect(container.textContent).not.toContain('2 background tasks are still undeclared');
+
+    await act(async () => {
+      const toggle = groupRow()?.querySelector<HTMLButtonElement>('button');
+      toggle?.click();
+    });
+    expect(groupRow()?.getAttribute('data-open')).toBe('true');
+    expect(container.querySelector('[data-enso="reminder-turn"]')).not.toBeNull();
+    expect(container.textContent).toContain('巡检完成2');
+    expect(container.querySelector('[data-enso="task-wrap-up-nudge"]')).toBeNull();
+    expect(container.textContent).not.toContain('2 background tasks are still undeclared');
+
+    settings.pureModeEnabled = false;
+    await render(rows);
+    const plain = container.querySelector('[data-enso="task-wrap-up-nudge"]');
+    expect(plain?.textContent).toContain('2 background tasks are still undeclared');
+  });
+
+  it('自动折叠旧轮次开启时，纯净模式仍不渲染旧轮次的 task-wrap-up-nudge，最近轮次仍渲染', async () => {
+    const msg = (role: string, text: string, timestamp: number) =>
+      ({ role, content: [{ type: 'text', text }], timestamp }) as unknown as ProjectedMessage;
+    const rows = buildTimeline(
+      [
+        msg('user', 'Q1', 1000),
+        msg('assistant', 'A1', 2000),
+        msg('user', 'Q2', 3000),
+        msg('assistant', 'A2', 4000),
+      ],
+      false,
+      [
+        { kind: 'task-wrap-up-nudge', count: 2, at: 1500 },
+        { kind: 'task-wrap-up-nudge', count: 3, at: 3500 },
+      ]
+    );
+
+    settings.pureModeEnabled = true;
+    settings.pureModeKeepTurns = 1;
+    settings.autoCollapseTurns = true;
+    await render(rows);
+    const nudges = [...container.querySelectorAll('[data-enso="task-wrap-up-nudge"]')];
+    expect(container.textContent).not.toContain('A1');
+    expect(container.textContent).toContain('A2');
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0]?.textContent).toContain('3 background tasks are still undeclared');
+    expect(container.textContent).not.toContain('2 background tasks are still undeclared');
+
+    settings.pureModeEnabled = false;
+    settings.autoCollapseTurns = false;
+    await render(rows);
+    expect(container.querySelectorAll('[data-enso="task-wrap-up-nudge"]')).toHaveLength(2);
   });
 });
