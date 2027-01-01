@@ -24,6 +24,7 @@ import { isPureModeKeepTurns } from '@shared/pureMode';
 import { parseSmartCompactMode } from '@shared/smartCompactMode';
 import { STATUS_LINE_SEGMENT_IDS } from '@shared/statusLine';
 import { parseSubagentRequestBudget } from '@shared/subagentRequestBudget';
+import { isTurnCollapseRetentionDays } from '@shared/turnCollapseRetention';
 import { isSessionThinkingLevel, THINKING_LEVELS } from '@shared/types/agentConstants';
 import { BUILTIN_AGENT_TYPES, DEFAULT_PRESET_ID } from '@shared/types/assets';
 import { BUILTIN_TOOLS } from '@shared/types/builtinTools';
@@ -139,6 +140,7 @@ const STATE_KEYS = [
   'autoCollapseOldTurnsHours',
   'pureModeEnabled',
   'pureModeKeepTurns',
+  'turnCollapseRetentionDays',
   'planApprovalFullText',
   'quoteSelectionButton',
   'reminderBarVisible',
@@ -1216,6 +1218,12 @@ export function validateBundle(
   }
   if (state.pureModeKeepTurns !== undefined && !isPureModeKeepTurns(state.pureModeKeepTurns)) {
     throw new Error('Invalid state.pureModeKeepTurns');
+  }
+  if (
+    state.turnCollapseRetentionDays !== undefined &&
+    !isTurnCollapseRetentionDays(state.turnCollapseRetentionDays)
+  ) {
+    throw new Error('Invalid state.turnCollapseRetentionDays');
   }
   if (
     state.navRailSide !== undefined &&

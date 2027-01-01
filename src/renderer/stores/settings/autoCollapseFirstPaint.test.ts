@@ -73,4 +73,18 @@ describe('localStorage 写不进去时的「自动折叠轮次」', () => {
     store.setPureModeKeepTurns(999);
     expect(settings.useSettingsStore.getState().pureModeKeepTurns).toBe(5);
   });
+
+  it('轮次折叠覆盖保留时长默认 30 天，可配置 1/7/30/永不过期，非法值回落 30', () => {
+    const store = settings.useSettingsStore.getState();
+    expect(store.turnCollapseRetentionDays).toBe(30);
+
+    store.setTurnCollapseRetentionDays(7);
+    expect(settings.useSettingsStore.getState().turnCollapseRetentionDays).toBe(7);
+
+    store.setTurnCollapseRetentionDays(0);
+    expect(settings.useSettingsStore.getState().turnCollapseRetentionDays).toBe(0);
+
+    store.setTurnCollapseRetentionDays(2);
+    expect(settings.useSettingsStore.getState().turnCollapseRetentionDays).toBe(30);
+  });
 });

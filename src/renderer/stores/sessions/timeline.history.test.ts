@@ -7,7 +7,7 @@ import {
   historyPageChrome,
   shouldPrefetchOlderHistory,
 } from './timeline';
-import { user, userByText, users } from './timeline.testUtils';
+import { turnOverrides, user, userByText, users } from './timeline.testUtils';
 
 describe('historyPageChrome', () => {
   it('空时间线不占 Header，避免盖住 Preparing / 空态', () => {
@@ -125,7 +125,7 @@ describe('buildTimeline', () => {
         canCollapse: false,
       });
       const folded = foldTimeline(timeline, true, new Set(), {
-        turnOverrides: new Map([
+        turnOverrides: turnOverrides([
           ['0', true],
           ['2', true],
         ]),
@@ -633,7 +633,7 @@ describe('buildTimeline', () => {
       expect(user1.kind).toBe('user');
 
       const folded = foldTimeline(timeline, false, new Set(), {
-        turnOverrides: new Map([[user1.key, true]]),
+        turnOverrides: turnOverrides([[user1.key, true]]),
       });
 
       // 折叠后：第一轮只剩 user 项，且标注 collapsed: true，保留 timestamp 与 turnDurationMs
@@ -663,7 +663,7 @@ describe('buildTimeline', () => {
     it('未折叠的轮次中 user 项标记 collapsed 为 false，回复内容完整平铺', () => {
       const timeline = buildTimeline(fixtureMessages, false);
       const folded = foldTimeline(timeline, false, new Set(), {
-        turnOverrides: new Map(),
+        turnOverrides: turnOverrides(),
       });
       const userItems = users(folded);
       expect(userItems[0].collapsed).toBeFalsy();
@@ -676,7 +676,7 @@ describe('buildTimeline', () => {
 
       // 即使 turnOverrides 显式要求折叠最新轮次
       const folded = foldTimeline(timeline, true, new Set(), {
-        turnOverrides: new Map([[user2.key, true]]),
+        turnOverrides: turnOverrides([[user2.key, true]]),
       });
 
       const user2Folded = userByText(folded, '问题2');
@@ -690,12 +690,12 @@ describe('buildTimeline', () => {
       const user1 = timeline[0];
 
       const collapsed = foldTimeline(timeline, false, new Set(), {
-        turnOverrides: new Map([[user1.key, true]]),
+        turnOverrides: turnOverrides([[user1.key, true]]),
       });
       expect(collapsed.map((item) => item.kind)).toEqual(['user', 'user', 'text']);
 
       const expanded = foldTimeline(timeline, false, new Set(), {
-        turnOverrides: new Map(),
+        turnOverrides: turnOverrides(),
       });
       expect(expanded.length).toBeGreaterThan(collapsed.length);
       expect(users(expanded)[0].collapsed).toBeFalsy();
@@ -771,7 +771,7 @@ describe('buildTimeline', () => {
         const user1Key = completedTimeline[0].key;
         const folded = foldTimeline(completedTimeline, false, new Set(), {
           autoCollapseCompletedTurns: true,
-          turnOverrides: new Map([[user1Key, false]]),
+          turnOverrides: turnOverrides([[user1Key, false]]),
         });
 
         const user1 = userByText(folded, '问题1');
@@ -786,7 +786,7 @@ describe('buildTimeline', () => {
         // 通过 turnOverrides 显式收起最后一轮
         const foldedWithCollapsedLast = foldTimeline(completedTimeline, false, new Set(), {
           autoCollapseCompletedTurns: true,
-          turnOverrides: new Map([[user2.key, true]]),
+          turnOverrides: turnOverrides([[user2.key, true]]),
         });
         const user2ExplicitlyCollapsed = userByText(foldedWithCollapsedLast, '问题2');
         expect(user2ExplicitlyCollapsed.collapsed).toBe(true);
@@ -865,7 +865,7 @@ describe('buildTimeline', () => {
           userByText(completedTimeline, '问题2').key;
         const expandedOld = foldTimeline(completedTimeline, false, new Set(), {
           oldTurnCutoff: 6000,
-          turnOverrides: new Map([[user1Key, false]]),
+          turnOverrides: turnOverrides([[user1Key, false]]),
         });
         expect(userByText(expandedOld, '问题1').collapsed).toBeFalsy();
         expect(expandedOld.some((item) => item.kind === 'text' && item.text === '回答1')).toBe(
@@ -874,7 +874,7 @@ describe('buildTimeline', () => {
 
         const collapsedRecent = foldTimeline(completedTimeline, false, new Set(), {
           oldTurnCutoff: 3000,
-          turnOverrides: new Map([[user2Key, true]]),
+          turnOverrides: turnOverrides([[user2Key, true]]),
         });
         expect(userByText(collapsedRecent, '问题1').collapsed).toBe(true);
         expect(userByText(collapsedRecent, '问题2').collapsed).toBe(true);
@@ -993,7 +993,7 @@ describe('老代轮次的折叠态跨上滑翻页稳定', () => {
   });
 
   it('展开过的老代轮次在前置更早一页后仍然展开', () => {
-    const overrides = new Map([['g3-u', false]]);
+    const overrides = turnOverrides([['g3-u', false]]);
     const before = foldTimeline(build(gen3), false, new Set(), {
       autoCollapseCompletedTurns: true,
       turnOverrides: overrides,
@@ -1012,7 +1012,7 @@ describe('老代轮次的折叠态跨上滑翻页稳定', () => {
   it('没记录的老代轮次仍按默认值折叠：展开态只跟显式操作走', () => {
     const folded = foldTimeline(build([...gen2, ...gen3]), false, new Set(), {
       autoCollapseCompletedTurns: true,
-      turnOverrides: new Map(),
+      turnOverrides: turnOverrides(),
     });
     expect(userByText(folded, 'g3 问题').collapsed).toBe(true);
     expect(folded.some((item) => item.kind === 'text' && item.text === 'g2 回答')).toBe(false);

@@ -32,8 +32,13 @@ installSessionGlobals();
 
 const buckets = (id: string) => {
   const state = useTurnCollapseStore.getState();
+  const turns = state.byConversation[id];
   return {
-    turns: state.byConversation[id],
+    turns: turns
+      ? Object.fromEntries(
+          Object.entries(turns).map(([turnId, value]) => [turnId, value.collapsed])
+        )
+      : undefined,
     rows: state.toolRowsByConversation[id],
   };
 };
@@ -221,5 +226,38 @@ describe('会话离开投影时清掉折叠分桶', () => {
 
     expect(sessionsModule.useSessionsStore.getState().conversations[parentId]).toBeDefined();
     expect(buckets(parentId)).toEqual({ turns: { entry: true }, rows: { call: true } });
+  });
+
+  it('rewind-done 后清掉被截断轮次的覆盖，保留仍存在的轮次', () => {
+    const id = sessionsModule.useSessionsStore.getState().activeId;
+    if (!id) throw new Error('parent missing');
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        [id]: {
+          ...state.conversations[id],
+          started: true,
+          spawning: false,
+          status: 'idle' as const,
+          generation: 'g1',
+          messages: [
+            { role: 'user', entryId: 'entry-keep', content: [{ type: 'text', text: 'keep' }] },
+            { role: 'user', entryId: 'entry-drop', content: [{ type: 'text', text: 'drop' }] },
+          ],
+        },
+      },
+    }));
+    useTurnCollapseStore.getState().setTurnCollapsed(id, 'entry-keep', true);
+    useTurnCollapseStore.getState().setTurnCollapsed(id, 'entry-drop', true);
+    useTurnCollapseStore.getState().setTurnCollapsed(id, 'entry-stale', true);
+
+    sessionsModule.useSessionsStore.getState().rewind(id, 0);
+    onAgentEvent?.({
+      type: 'rewind-done',
+      identity: { sessionId: id, generation: 'g1' },
+      seq: 1,
+    });
+
+    expect(buckets(id).turns).toEqual({ 'entry-keep': true });
   });
 });

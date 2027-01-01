@@ -215,6 +215,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description: 'Built-in and plugin themes; each one is a set of color tokens',
   },
   {
+    id: 'appearance.turnCollapseRetentionDays',
+    category: 'conversation',
+    title: 'Remember turn collapse choices',
+    description:
+      'How long manual turn expand or collapse choices stay saved before they are cleared automatically',
+  },
+  {
     id: 'appearance.uiStyle.classic',
     category: 'appearance',
     title: 'Classic',

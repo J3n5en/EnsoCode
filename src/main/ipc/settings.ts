@@ -30,6 +30,7 @@ import { normalizePastedTextFileMinChars } from '@shared/pastedText';
 import { collectPresetPromptIds } from '@shared/presetPrompts';
 import { isPureModeKeepTurns } from '@shared/pureMode';
 import { normalizeSshTimeoutSeconds } from '@shared/sshTimeout';
+import { isTurnCollapseRetentionDays } from '@shared/turnCollapseRetention';
 import { isEditMode, resolveEditMode } from '@shared/types/editMode';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { parseWincExecutablePath } from '@shared/winc';
@@ -153,6 +154,7 @@ export const SETTINGS_STATE_FIELDS = [
   'autoCollapseOldTurnsHours',
   'pureModeEnabled',
   'pureModeKeepTurns',
+  'turnCollapseRetentionDays',
   'planApprovalFullText',
   'quoteSelectionButton',
   'reminderBarVisible',
@@ -957,6 +959,10 @@ export function patchSettingsState(
   } else if (targetField === 'pureModeKeepTurns') {
     if (!isPureModeKeepTurns(value)) {
       return { ok: false, error: 'Invalid pure mode keep turns' };
+    }
+  } else if (targetField === 'turnCollapseRetentionDays') {
+    if (!isTurnCollapseRetentionDays(value)) {
+      return { ok: false, error: 'Invalid turn collapse retention' };
     }
   } else if (targetField === 'planApprovalFullText') {
     if (typeof value !== 'boolean') {

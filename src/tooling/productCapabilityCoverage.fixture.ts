@@ -175,6 +175,9 @@ export const SETTINGS_DATA_COVERAGE = {
   ),
   pureModeEnabled: excluded('Renderer timeline density preference; not an Enso capability.'),
   pureModeKeepTurns: excluded('Renderer timeline density preference; not an Enso capability.'),
+  turnCollapseRetentionDays: excluded(
+    'Renderer timeline density preference; not an Enso capability.'
+  ),
   planApprovalFullText: excluded(
     'Renderer plan review display preference; not an Enso capability.'
   ),
@@ -465,6 +468,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   ),
   setPureModeEnabled: excluded('Renderer timeline density preference; not an Enso capability.'),
   setPureModeKeepTurns: excluded('Renderer timeline density preference; not an Enso capability.'),
+  setTurnCollapseRetentionDays: excluded(
+    'Renderer timeline density preference; not an Enso capability.'
+  ),
   setPlanApprovalFullText: excluded(
     'Renderer plan review display preference; not an Enso capability.'
   ),

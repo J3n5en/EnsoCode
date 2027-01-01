@@ -286,6 +286,7 @@ interface TurnSpans {
   ends: ReadonlyMap<string, string>;
 }
 const NO_TURN_SPANS: TurnSpans = { owners: new Map(), ends: new Map() };
+const EMPTY_JUMP_TURN_IDS: ReadonlySet<string> = new Set();
 
 /** 找 key 所在的折叠后行下标；展开工具组里的子行归到组头，提醒聚合里的行不可直接跳 */
 function foldedIndexForKey(folded: TimelineItem[], key: string): number {
@@ -309,7 +310,13 @@ function expandedCollapsibleTurns(folded: TimelineItem[]): TurnSpans {
     if (item.kind === 'user' || item.kind === 'reminder-turns') {
       // 提醒聚合行自己就是一轮的边界：它和展开后的内容不属于上面的轮次
       close();
-      turn = item.kind === 'user' && !item.collapsed && item.canCollapse === true ? item.key : null;
+      turn =
+        item.kind === 'user' &&
+        !item.collapsed &&
+        item.canCollapse === true &&
+        item.pureTrimmed !== true
+          ? item.key
+          : null;
       last = null;
       if (turn) owners.set(item.key, turn);
     } else if (turn) {
@@ -590,6 +597,46 @@ export function MessageTimeline({
     () => turnOverridesFor(conversationId ? storedTurnOverrides : localTurnOverrides),
     [conversationId, localTurnOverrides, storedTurnOverrides]
   );
+  // 搜索/导航跳转的临时展开只留在本次挂载里：不写 localStorage，也不算纯模式显式展开
+  const [jumpExpandedState, setJumpExpandedState] = useState<{
+    conversationId: string | undefined;
+    ids: ReadonlySet<string>;
+  }>(() => ({ conversationId, ids: EMPTY_JUMP_TURN_IDS }));
+  const jumpExpandedTurnIds =
+    jumpExpandedState.conversationId === conversationId
+      ? jumpExpandedState.ids
+      : EMPTY_JUMP_TURN_IDS;
+  const updateJumpExpanded = useCallback(
+    (turnIds: readonly string[], expanded: boolean) => {
+      if (turnIds.length === 0) return;
+      setJumpExpandedState((prev) => {
+        const base = prev.conversationId === conversationId ? prev.ids : EMPTY_JUMP_TURN_IDS;
+        const next = new Set(base);
+        let changed = false;
+        for (const turnId of turnIds) {
+          if (expanded) {
+            if (!next.has(turnId)) {
+              next.add(turnId);
+              changed = true;
+            }
+          } else if (next.delete(turnId)) {
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        return { conversationId, ids: next.size === 0 ? EMPTY_JUMP_TURN_IDS : next };
+      });
+    },
+    [conversationId]
+  );
+  const effectiveTurnOverrides = useMemo(() => {
+    if (jumpExpandedTurnIds.size === 0) return turnOverrides;
+    const map = new Map(turnOverrides);
+    for (const turnId of jumpExpandedTurnIds) {
+      map.set(turnId, { collapsed: false, source: 'jump', updatedAt: 0 });
+    }
+    return map;
+  }, [jumpExpandedTurnIds, turnOverrides]);
   /*
    * 自动折叠开关来自 settings，而 settings 走 IPC 异步水合：水合前内存里是默认值 false，
    * 照它渲染会让历史轮次先全部展开、等设置回包再收起——重开会话时那一下闪烁。
@@ -667,13 +714,14 @@ export function MessageTimeline({
     autoCollapseCompletedTurns: collapseCompletedTurns,
     oldTurnCutoff,
     pureModeKeepTurns: pureModeActive ? pureModeKeepTurns : undefined,
+    temporaryExpandedTurnIds: jumpExpandedTurnIds,
     pureModeHoldTrimBoundary: pureModeActive && !atBottom && !restorePendingRef.current,
     pendingPlanKey: planPendingKey,
     collapseCompletedActivity,
     collapseLiveActivity,
     liveActivityFoldDelaySec,
     heldOpenTools,
-    turnOverrides,
+    turnOverrides: effectiveTurnOverrides,
     foldToolOnlyTurns: !host && secretaryChat,
     // 必须与 TimelineRow 的卡片判断同源：卡片不进过程组，工具行照旧折
     readableToolCards: secretaryChat,
@@ -722,6 +770,7 @@ export function MessageTimeline({
     for (let i = 0; i < folded.length; i++) {
       const item = folded[i];
       if (item.kind !== 'user' || item.canCollapse !== true || item.deliveryState) continue;
+      if (item.pureTrimmed === true) continue;
       if (running && i === lastUserIndex) continue;
       turns.push(item);
     }
@@ -935,12 +984,13 @@ export function MessageTimeline({
   turnIdByRowRef.current = turnIdByRow;
   // 引用必须稳定：TimelineRow 的 memo 比较不含回调
   const setTurnCollapsed = useCallback(
-    (key: string, collapsed: boolean | null) => {
+    (key: string, collapsed: boolean | null, source: 'manual' | 'jump' | 'batch' = 'manual') => {
       const turnId = turnIdByRowRef.current.get(key) ?? key;
+      updateJumpExpanded([turnId], false);
       if (conversationId) {
         const store = useTurnCollapseStore.getState();
         if (collapsed === null) store.clearTurnCollapsed(conversationId, turnId);
-        else store.setTurnCollapsed(conversationId, turnId, collapsed);
+        else store.setTurnCollapsed(conversationId, turnId, collapsed, source);
         return;
       }
       setLocalTurnOverrides((prev) => {
@@ -950,32 +1000,41 @@ export function MessageTimeline({
           delete next[turnId];
           return next;
         }
-        return prev[turnId] === collapsed ? prev : { ...prev, [turnId]: collapsed };
+        const existing = prev[turnId];
+        if (existing?.collapsed === collapsed && existing.source === source) return prev;
+        return {
+          ...prev,
+          [turnId]: { collapsed, source, updatedAt: Date.now() },
+        };
       });
     },
-    [conversationId]
+    [conversationId, updateJumpExpanded]
   );
   const setTurnsCollapsed = useCallback(
     (keys: readonly string[], collapsed: boolean) => {
       if (keys.length === 0) return;
+      const turnIds = keys.map((key) => turnIdByRowRef.current.get(key) ?? key);
+      updateJumpExpanded(turnIds, false);
       if (conversationId) {
-        const turnIds = keys.map((key) => turnIdByRowRef.current.get(key) ?? key);
-        useTurnCollapseStore.getState().setTurnsCollapsed(conversationId, turnIds, collapsed);
+        useTurnCollapseStore
+          .getState()
+          .setTurnsCollapsed(conversationId, turnIds, collapsed, 'batch');
         return;
       }
       setLocalTurnOverrides((prev) => {
         let changed = false;
         const next = { ...prev };
-        for (const key of keys) {
-          const turnId = turnIdByRowRef.current.get(key) ?? key;
-          if (next[turnId] === collapsed) continue;
-          next[turnId] = collapsed;
+        const now = Date.now();
+        for (const turnId of turnIds) {
+          const existing = next[turnId];
+          if (existing?.collapsed === collapsed && existing.source === 'batch') continue;
+          next[turnId] = { collapsed, source: 'batch', updatedAt: now };
           changed = true;
         }
         return changed ? next : prev;
       });
     },
-    [conversationId]
+    [conversationId, updateJumpExpanded]
   );
   const turnSpans = useMemo(
     () =>
@@ -1183,6 +1242,15 @@ export function MessageTimeline({
     // 收起后的回位滚动属于用户操作，不能被贴底纠正拉回去
     markUserScroll();
     restoreTurnRef.current = { key, align: 'nearest' };
+    const row = folded.find(
+      (item): item is Extract<TimelineItem, { kind: 'user' }> =>
+        item.kind === 'user' && item.key === key
+    );
+    // 纯净展开/跳转临时展开的收起回到纯裁剪，不写成折叠条把结论藏掉
+    if (row && (row.pureExpanded || row.pureJumpExpanded || row.pureTrimmed)) {
+      setTurnCollapsed(key, null);
+      return;
+    }
     setTurnCollapsed(key, true);
   };
   const turnCollapseAllRef = useRef({
@@ -1492,7 +1560,27 @@ export function MessageTimeline({
     restoreTurnRef.current = lastKey
       ? { key: lastKey, align: allCollapsed ? 'start' : 'nearest' }
       : null;
-    setTurnsCollapsed(keys, !allCollapsed);
+    const targetCollapsed = !allCollapsed;
+    if (pureModeActive) {
+      // 纯净模式批量操作：旧轮保持纯裁剪，只展开/收起最近完整轮次；手动纯展开也回到纯裁剪
+      const pureKeys: string[] = [];
+      const normalKeys: string[] = [];
+      for (const key of keys) {
+        const item = folded.find(
+          (row): row is Extract<TimelineItem, { kind: 'user' }> =>
+            row.kind === 'user' && row.key === key
+        );
+        if (item && (item.pureTrimmed || item.pureExpanded || item.pureJumpExpanded)) {
+          pureKeys.push(key);
+        } else {
+          normalKeys.push(key);
+        }
+      }
+      for (const key of pureKeys) setTurnCollapsed(key, null);
+      if (normalKeys.length > 0) setTurnsCollapsed(normalKeys, targetCollapsed);
+      return;
+    }
+    setTurnsCollapsed(keys, targetCollapsed);
   };
   /*
    * 全量渲染下的跟随：内容常在提交之后才继续长高（markdown 渲染、代码高亮、图片），
@@ -1619,14 +1707,54 @@ export function MessageTimeline({
   const pendingJumpRef = useRef<string | null>(null);
   const jumpTo = (key: string) => {
     releaseFollow();
+    const owner = findJumpOwner(items, key);
     // 目标在那串提醒里且还收着：先展开，等 folded 重算后滚到那一行（那一次触发或它的回复）
     const reminderGroup = folded.find(
       (item): item is Extract<TimelineItem, { kind: 'reminder-turns' }> =>
-        item.kind === 'reminder-turns' && reminderGroupHoldsKey(item, key)
+        item.kind === 'reminder-turns' &&
+        (reminderGroupHoldsKey(item, key) ||
+          (owner?.kind === 'user' &&
+            item.turns.some((turn) => turn.key === owner.userKey || turn.turnId === owner.turnId)))
     );
-    if (reminderGroup && !reminderGroup.expanded) {
-      pendingJumpRef.current = key;
-      toggleGroup(reminderGroup.key);
+    if (reminderGroup) {
+      const turn =
+        reminderGroup.turns.find(
+          (candidate) =>
+            candidate.key === key ||
+            candidate.turnId === key ||
+            (owner?.kind === 'user' &&
+              (candidate.key === owner.userKey || candidate.turnId === owner.turnId))
+        ) ??
+        reminderGroup.turns.find((candidate) =>
+          candidate.rows.some(
+            (row) => row.key === key || (row.kind === 'tool-group' && groupContainsKey(row, key))
+          )
+        );
+      const turnKey = turn?.turnId ?? turn?.key;
+      const targetIsTurnKey = turn ? turn.key === key || turn.turnId === key : false;
+      const targetInTurnRows = turn
+        ? turn.rows.some(
+            (row) => row.key === key || (row.kind === 'tool-group' && groupContainsKey(row, key))
+          )
+        : false;
+      const needsTemporaryExpand = Boolean(turnKey) && !targetIsTurnKey && !targetInTurnRows;
+      if (needsTemporaryExpand && turnKey && !jumpExpandedTurnIds.has(turnKey)) {
+        updateJumpExpanded([turnKey], true);
+        pendingJumpRef.current = key;
+        if (!reminderGroup.expanded) toggleGroup(reminderGroup.key);
+        return;
+      }
+      if (!reminderGroup.expanded) {
+        pendingJumpRef.current = key;
+        toggleGroup(reminderGroup.key);
+        return;
+      }
+      if (foldedIndexOf(key) >= 0) {
+        pendingJumpRef.current = null;
+        scrollToFoldedKey(key);
+        return;
+      }
+      pendingJumpRef.current = null;
       return;
     }
     if (revealWorkStep(key)) {
@@ -1638,23 +1766,28 @@ export function MessageTimeline({
       scrollToFoldedKey(key);
       return;
     }
-    let ownerTurnKey: string | null = null;
-    let found = false;
-    for (const item of items) {
-      if (item.kind === 'user') ownerTurnKey = item.key;
-      if (item.key === key) {
-        found = true;
-        break;
-      }
+    if (!owner) {
+      pendingJumpRef.current = null;
+      return;
     }
-    if (!found || !ownerTurnKey) return;
+    const targetTurnId = owner.kind === 'plugin' ? owner.pluginKey : owner.turnId;
+    if (jumpExpandedTurnIds.has(targetTurnId)) {
+      // 已临时展开仍找不到目标（例如失败 shell 行被纯裁剪过滤）：明确 no-op，不留下悬挂 pending
+      pendingJumpRef.current = null;
+      return;
+    }
+    updateJumpExpanded([targetTurnId], true);
     pendingJumpRef.current = key;
-    setTurnCollapsed(ownerTurnKey, false);
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在 folded 重算后消费待跳转 key
   useLayoutEffect(() => {
     const key = pendingJumpRef.current;
-    if (!key || foldedIndexOf(key) < 0 || revealWorkStep(key)) return;
+    if (!key) return;
+    if (revealWorkStep(key)) return;
+    if (foldedIndexOf(key) < 0) {
+      pendingJumpRef.current = null;
+      return;
+    }
     pendingJumpRef.current = null;
     scrollToFoldedKey(key);
   }, [folded]);
@@ -2286,6 +2419,29 @@ function reminderGroupHoldsKey(
         (row) => row.key === key || (row.kind === 'tool-group' && groupContainsKey(row, key))
       )
   );
+}
+
+type JumpOwner =
+  | { kind: 'user'; userKey: string; turnId: string }
+  | { kind: 'plugin'; pluginKey: string };
+
+/**
+ * 按原始时间线找 key 所属轮次：user 行开一轮，连续 plugin-message 合并成 plugin 轮。
+ * 不把 plugin 轮误归给前一个 user 轮，也不把提醒轮次当成普通 user 轮写覆盖。
+ */
+function findJumpOwner(items: readonly TimelineItem[], key: string): JumpOwner | null {
+  let owner: JumpOwner | null = null;
+  let previousKind: TimelineItem['kind'] | null = null;
+  for (const item of items) {
+    if (item.kind === 'user' && !item.deliveryState) {
+      owner = { kind: 'user', userKey: item.key, turnId: item.turnId ?? item.key };
+    } else if (item.kind === 'plugin-message' && previousKind !== 'plugin-message') {
+      owner = { kind: 'plugin', pluginKey: item.key };
+    }
+    if (item.key === key) return owner;
+    previousKind = item.kind;
+  }
+  return null;
 }
 
 function HistoryPageHeader({

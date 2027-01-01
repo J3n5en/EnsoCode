@@ -39,6 +39,7 @@ import type { ProjectedApplyPatchOutcome, ProjectedFileChange } from '@shared/ty
 import { unwrapMcpProxyCall } from '@/lib/mcpToolName';
 import { mergeRuns, usesToolCard } from '@/lib/toolCards';
 import { type ToolImage, toolImageOf } from '@/lib/toolImage';
+import type { TurnCollapseOverride } from '@/stores/turnCollapse';
 import { isTurnInput } from './conversationRewind';
 import type { TimelineMessage } from './reducer';
 
@@ -77,6 +78,8 @@ export type TimelineItem = (
       pureTrimmed?: true;
       /** 纯净模式：该轮在阈值外但被显式展开，完整保留并跳过自动折叠 */
       pureExpanded?: true;
+      /** 纯净模式：跳转临时展开（不持久化，不参与显式展开判定） */
+      pureJumpExpanded?: true;
     }
   | {
       kind: 'text';
@@ -2330,6 +2333,7 @@ function trimPureTurns(
   pendingPlanKey: string | null,
   options: {
     expandedTurnIds?: ReadonlySet<string>;
+    temporaryExpandedTurnIds?: ReadonlySet<string>;
     trimStartTurnId?: string | null;
     pinTrimBoundary?: boolean;
   } = {}
@@ -2337,6 +2341,7 @@ function trimPureTurns(
   items: TimelineItem[];
   keptKeys: ReadonlySet<string> | null;
   trimStartTurnId: string | null;
+  managedTurnIds: ReadonlySet<string>;
 } | null {
   type PureTurnEntry =
     | {
@@ -2414,12 +2419,16 @@ function trimPureTurns(
   const firstTurnStart =
     allTurns[0].kind === 'reminder' ? allTurns[0].groupIndex : allTurns[0].start;
   const trimStrayPrefix = firstTurnStart > 0 && allTurns.length >= keep;
-  if (trimBefore <= 0 && !trimStrayPrefix) return { items, keptKeys: null, trimStartTurnId };
+  if (trimBefore <= 0 && !trimStrayPrefix) {
+    return { items, keptKeys: null, trimStartTurnId, managedTurnIds: new Set() };
+  }
   const oldUserTurns = new Map<number, Extract<PureTurnEntry, { kind: 'user' }>>();
   const oldPluginTurns = new Map<number, Extract<PureTurnEntry, { kind: 'plugin' }>>();
   const oldReminderIndices = new Map<number, Set<number>>();
+  const managedTurnIds = new Set<string>();
   for (let ordinal = 0; ordinal < trimBefore; ordinal += 1) {
     const entry = allTurns[ordinal];
+    managedTurnIds.add(entry.identity);
     if (entry.kind === 'user') {
       oldUserTurns.set(entry.start, entry);
     } else if (entry.kind === 'plugin') {
@@ -2469,6 +2478,24 @@ function trimPureTurns(
       let itemChanged = false;
       const turns = item.turns.map((turn, turnIndex) => {
         if (!oldIndices.has(turnIndex)) return turn;
+        const identity = turn.turnId ?? turn.key;
+        const expanded =
+          options.expandedTurnIds?.has(identity) || options.temporaryExpandedTurnIds?.has(identity);
+        if (expanded) {
+          const rows: TimelineItem[] = [];
+          let turnChanged = false;
+          for (const row of turn.rows) {
+            if (row.kind === 'tool' && isFailedShellTool(row)) {
+              droppedFlatKeys?.add(row.key);
+              itemChanged = true;
+              turnChanged = true;
+              continue;
+            }
+            if (row.kind === 'tool') keptKeys.add(row.key);
+            rows.push(row);
+          }
+          return turnChanged ? { ...turn, rows } : turn;
+        }
         const finalTextKey = pureFinalTextKey(turn.rows);
         const rows: TimelineItem[] = [];
         let turnChanged = false;
@@ -2524,18 +2551,6 @@ function trimPureTurns(
       const turnRows = items.slice(index + 1, end);
       const finalTextKey = pureFinalTextKey(turnRows);
       const pureTurnItem = stripPureHostTaskWrapUp(turn.item);
-      if (turn.item.collapsed === true) {
-        // 已折叠的旧轮次只隐藏了普通过程行，错误/打断等仍被轮次折叠保留下来，纯净裁剪照样去掉
-        const keptRows: TimelineItem[] = [];
-        for (const row of turnRows) {
-          if (!isPureKeptRow(row, pendingPlanKey, finalTextKey)) continue;
-          if (row.kind === 'tool') keptKeys.add(row.key);
-          keptRows.push(row);
-        }
-        out.push(pureTurnItem, ...keptRows);
-        index = end;
-        continue;
-      }
       if (options.expandedTurnIds?.has(turn.identity)) {
         const hasTrimmable = turnRows.some(
           (row) => !isPureKeptRow(row, pendingPlanKey, finalTextKey)
@@ -2543,6 +2558,19 @@ function trimPureTurns(
         out.push(hasTrimmable ? { ...turn.item, pureExpanded: true } : turn.item);
         for (const row of turnRows) {
           // 显式展开的旧轮次仍不显示失败 bash 行，也不把过程重新折成「工作过程」摘要
+          if (row.kind === 'tool' && isFailedShellTool(row)) continue;
+          keptKeys.add(row.key);
+          out.push(row);
+        }
+        index = end;
+        continue;
+      }
+      if (options.temporaryExpandedTurnIds?.has(turn.identity)) {
+        const hasTrimmable = turnRows.some(
+          (row) => !isPureKeptRow(row, pendingPlanKey, finalTextKey)
+        );
+        out.push(hasTrimmable ? { ...turn.item, pureJumpExpanded: true } : turn.item);
+        for (const row of turnRows) {
           if (row.kind === 'tool' && isFailedShellTool(row)) continue;
           keptKeys.add(row.key);
           out.push(row);
@@ -2573,6 +2601,21 @@ function trimPureTurns(
     }
     const end = pluginTurn.end;
     const turnRows = items.slice(pluginTurn.bodyStart, end);
+    const expanded =
+      options.expandedTurnIds?.has(pluginTurn.identity) ||
+      options.temporaryExpandedTurnIds?.has(pluginTurn.identity);
+    if (expanded) {
+      const rows: TimelineItem[] = [];
+      for (const row of turnRows) {
+        if (row.kind === 'tool' && isFailedShellTool(row)) continue;
+        if (row.kind === 'tool') keptKeys.add(row.key);
+        rows.push(row);
+      }
+      out.push(...items.slice(pluginTurn.start, pluginTurn.bodyStart));
+      out.push(...rows);
+      index = end;
+      continue;
+    }
     const finalTextKey = pureFinalTextKey(turnRows);
     const keptRows: TimelineItem[] = [];
     for (const row of turnRows) {
@@ -2584,7 +2627,12 @@ function trimPureTurns(
     out.push(...keptRows);
     index = end;
   }
-  return { items: out, keptKeys: keptKeys.size ? keptKeys : null, trimStartTurnId };
+  return {
+    items: out,
+    keptKeys: keptKeys.size ? keptKeys : null,
+    trimStartTurnId,
+    managedTurnIds,
+  };
 }
 
 const SEARCH_TOOLS = new Set(['grep', 'find', 'glob', 'ls']);
@@ -2821,8 +2869,10 @@ export interface ActivityRelease {
 
 export interface TimelinePrep {
   compact?: boolean;
-  /** 用户显式操作过的轮次：key → 是否折叠；优先于自动折叠默认值 */
-  turnOverrides?: ReadonlyMap<string, boolean>;
+  /** 用户显式操作过的轮次：轮次身份 → 覆盖值（含来源与更新时间）；优先于自动折叠默认值 */
+  turnOverrides?: ReadonlyMap<string, TurnCollapseOverride>;
+  /** 跳转临时展开的轮次身份：只影响本次挂载的渲染，不算纯模式显式展开 */
+  temporaryExpandedTurnIds?: ReadonlySet<string>;
   autoCollapseCompletedTurns?: boolean;
   /** 早于这个时间戳（毫秒）的轮次默认折叠；页签打开/切会话时算一次快照，不做实时计时 */
   oldTurnCutoff?: number;
@@ -3053,7 +3103,33 @@ function prepareTimeline(
   const pendingPlanKey = prep.pendingPlanKey ?? null;
   // 提醒轮次先聚合：聚合行本身就是「一轮已经收好了」，轮次折叠既不碰它也吞不掉它
   let sourceItems: TimelineItem[] = foldReminderTurns(items, expandedKeys);
+  let pureKeptKeys: ReadonlySet<string> | null = null;
+  let pureTrimStartTurnId: string | null = null;
+  let pureManagedTurnIds: ReadonlySet<string> = new Set();
+  if (prep.pureModeKeepTurns !== undefined && prep.pureModeKeepTurns > 0) {
+    const expandedTurnIds = new Set<string>();
+    if (turnOverrides) {
+      for (const [turnId, override] of turnOverrides) {
+        if (override.collapsed === false && override.source === 'manual') {
+          expandedTurnIds.add(turnId);
+        }
+      }
+    }
+    const trimmed = trimPureTurns(sourceItems, prep.pureModeKeepTurns, pendingPlanKey, {
+      expandedTurnIds,
+      temporaryExpandedTurnIds: prep.temporaryExpandedTurnIds,
+      trimStartTurnId: prep.pureModeTrimStartTurnId ?? null,
+      pinTrimBoundary: prep.pureModeHoldTrimBoundary === true,
+    });
+    if (trimmed) {
+      sourceItems = trimmed.items;
+      pureKeptKeys = trimmed.keptKeys;
+      pureTrimStartTurnId = trimmed.trimStartTurnId;
+      pureManagedTurnIds = trimmed.managedTurnIds;
+    }
+  }
   // 正在生成的最新一轮不折叠。自动折叠只作用于历史轮次。压缩标记和错误行不随轮次隐藏。
+  // 纯净模式开启时，阈值外的旧轮已由纯裁剪接管：自动折叠不再给这些轮生成冲突的收起条。
   if (autoCollapse || oldTurnCutoff !== undefined || (turnOverrides && turnOverrides.size > 0)) {
     const lastUserIndex = sourceItems.findLastIndex(
       (item) => item.kind === 'user' && !item.deliveryState
@@ -3084,11 +3160,13 @@ function prepareTimeline(
             (oldTurnCutoff !== undefined &&
               item.timestamp !== undefined &&
               item.timestamp < oldTurnCutoff));
+        const isPureManaged = pureManagedTurnIds.has(item.turnId ?? item.key);
         const isCollapsed =
+          !isPureManaged &&
           !item.deliveryState &&
           !(running && isLastUser) &&
           // 按轮次身份查，不按行 key：老代轮次的行 key 会随上滑翻页重新编号
-          (turnOverrides?.get(item.turnId ?? item.key) ?? defaultCollapsed);
+          (turnOverrides?.get(item.turnId ?? item.key)?.collapsed ?? defaultCollapsed);
         nextItems.push(isCollapsed ? { ...item, collapsed: true } : item);
         idx += 1;
         if (isCollapsed) {
@@ -3104,26 +3182,6 @@ function prepareTimeline(
       }
     }
     sourceItems = nextItems;
-  }
-  let pureKeptKeys: ReadonlySet<string> | null = null;
-  let pureTrimStartTurnId: string | null = null;
-  if (prep.pureModeKeepTurns !== undefined && prep.pureModeKeepTurns > 0) {
-    const expandedTurnIds = new Set<string>();
-    if (turnOverrides) {
-      for (const [turnId, collapsed] of turnOverrides) {
-        if (collapsed === false) expandedTurnIds.add(turnId);
-      }
-    }
-    const trimmed = trimPureTurns(sourceItems, prep.pureModeKeepTurns, pendingPlanKey, {
-      expandedTurnIds,
-      trimStartTurnId: prep.pureModeTrimStartTurnId ?? null,
-      pinTrimBoundary: prep.pureModeHoldTrimBoundary === true,
-    });
-    if (trimmed) {
-      sourceItems = trimmed.items;
-      pureKeptKeys = trimmed.keptKeys;
-      pureTrimStartTurnId = trimmed.trimStartTurnId;
-    }
   }
   sourceItems = pairExploreFolds(sourceItems, expandedKeys, prep.compact === true);
   const lastUserIndex = sourceItems.findLastIndex(
@@ -3431,9 +3489,9 @@ function foldPrepared(
  * - foldToolOnlyTurns：秘书会话里没有实质回复的一轮，工具卡片也收成「已工作」一行。有回复或失败则保持展开。
  * 纯函数。
  */
-/** 轮次边界：user 行开始一轮；提醒聚合行也是一轮已经收好的边界，不被上一轮连坐吞掉 */
+/** 轮次边界：user 行开始一轮；提醒聚合行与插件投递同样是一轮边界，不被上一轮连坐吞掉 */
 function isTurnBoundary(item: TimelineItem): boolean {
-  return item.kind === 'user' || item.kind === 'reminder-turns';
+  return item.kind === 'user' || item.kind === 'reminder-turns' || item.kind === 'plugin-message';
 }
 
 function isTurnStart(item: TimelineItem, previous: TimelineItem | undefined): boolean {

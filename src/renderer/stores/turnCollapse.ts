@@ -1,5 +1,11 @@
 import { normalizeAutoCollapseOldTurnsHours } from '@shared/autoCollapseOldTurns';
 import { normalizePureModeKeepTurns, type PureModeKeepTurns } from '@shared/pureMode';
+import {
+  DEFAULT_TURN_COLLAPSE_RETENTION_DAYS,
+  normalizeTurnCollapseRetentionDays,
+  type TurnCollapseRetentionDays,
+  turnCollapseRetentionMs,
+} from '@shared/turnCollapseRetention';
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 
@@ -16,7 +22,15 @@ import { createJSONStorage, persist, type StateStorage } from 'zustand/middlewar
  * 同一份 store 还记带图工具行/卡片的收起选择（显式覆盖默认态），
  * 以工具调用 id 为键，和轮次折叠态共用落盘、上限与删会话清理。
  */
-export type TurnCollapseMap = Record<string, boolean>;
+export type TurnCollapseSource = 'manual' | 'jump' | 'batch';
+
+export interface TurnCollapseOverride {
+  collapsed: boolean;
+  source: TurnCollapseSource;
+  updatedAt: number;
+}
+
+export type TurnCollapseMap = Record<string, TurnCollapseOverride>;
 
 /** 长消息折叠记录在工具行分桶里的键前缀，避免和工具调用 id 撞键 */
 export const MESSAGE_COLLAPSE_PREFIX = 'message:';
@@ -34,7 +48,7 @@ const AUTO_COLLAPSE_FIRST_PAINT_KEY = 'enso-auto-collapse-turns';
 const AUTO_COLLAPSE_OLD_TURNS_FIRST_PAINT_KEY = 'enso-auto-collapse-old-turns';
 const PURE_MODE_FIRST_PAINT_KEY = 'enso-pure-mode';
 
-export const EMPTY_TURN_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
+export const EMPTY_TURN_OVERRIDES: ReadonlyMap<string, TurnCollapseOverride> = new Map();
 
 interface TurnCollapseState {
   byConversation: Record<string, TurnCollapseMap>;
@@ -44,13 +58,19 @@ interface TurnCollapseState {
   pureModeByConversation: Record<string, boolean>;
   /** 最近改过折叠记录的会话 id，最近的在末尾。老数据里没有的会话视为最久未用。 */
   recent: string[];
-  setTurnCollapsed: (conversationId: string, turnId: string, collapsed: boolean) => void;
+  setTurnCollapsed: (
+    conversationId: string,
+    turnId: string,
+    collapsed: boolean,
+    source?: TurnCollapseSource
+  ) => void;
   /** 清掉某轮的显式覆盖，回到默认折叠/纯净裁剪规则 */
   clearTurnCollapsed: (conversationId: string, turnId: string) => void;
   setTurnsCollapsed: (
     conversationId: string,
     turnIds: readonly string[],
-    collapsed: boolean
+    collapsed: boolean,
+    source?: TurnCollapseSource
   ) => void;
   setToolRowCollapsed: (conversationId: string, rowId: string, collapsed: boolean | null) => void;
   setToolRowsCollapsed: (
@@ -63,7 +83,113 @@ interface TurnCollapseState {
   clearPureModeOverride: (conversationId: string) => void;
   /** 把该会话里所有长消息的显式展开覆盖清掉，回到默认收起 */
   clearMessageCollapses: (conversationId: string) => void;
+  /** 按保留时长清掉过期的轮次覆盖；days 缺省用当前设置值 */
+  pruneExpired: (now?: number, days?: TurnCollapseRetentionDays) => void;
+  /** 回退/分叉后清掉已不存在的轮次覆盖 */
+  pruneMissingTurns: (conversationId: string, validTurnIds: ReadonlySet<string>) => void;
   forgetConversation: (conversationId: string) => void;
+}
+
+let currentRetentionDays: TurnCollapseRetentionDays = DEFAULT_TURN_COLLAPSE_RETENTION_DAYS;
+
+export function currentTurnCollapseRetentionDays(): TurnCollapseRetentionDays {
+  return currentRetentionDays;
+}
+
+function isTurnCollapseSource(value: unknown): value is TurnCollapseSource {
+  return value === 'manual' || value === 'jump' || value === 'batch';
+}
+
+/** 兼容旧 boolean 数据：迁移时按当前时刻打时间戳，视为用户手动操作 */
+export function normalizeTurnCollapseOverride(
+  raw: unknown,
+  now: number
+): TurnCollapseOverride | null {
+  if (typeof raw === 'boolean') {
+    return { collapsed: raw, source: 'manual', updatedAt: now };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Partial<TurnCollapseOverride>;
+  if (typeof value.collapsed !== 'boolean') return null;
+  return {
+    collapsed: value.collapsed,
+    source: isTurnCollapseSource(value.source) ? value.source : 'manual',
+    updatedAt:
+      typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt)
+        ? value.updatedAt
+        : now,
+  };
+}
+
+export function normalizeTurnCollapseMap(raw: unknown, now: number): TurnCollapseMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: TurnCollapseMap = {};
+  for (const [turnId, value] of Object.entries(raw as Record<string, unknown>)) {
+    const override = normalizeTurnCollapseOverride(value, now);
+    if (override) result[turnId] = override;
+  }
+  return result;
+}
+
+function sameTurnCollapseMap(raw: unknown, next: TurnCollapseMap): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return Object.keys(next).length === 0;
+  }
+  const rawObj = raw as Record<string, unknown>;
+  const rawKeys = Object.keys(rawObj);
+  const nextKeys = Object.keys(next);
+  if (rawKeys.length !== nextKeys.length) return false;
+  for (const key of rawKeys) {
+    const a = rawObj[key];
+    const b = next[key];
+    if (!b || !a || typeof a !== 'object' || Array.isArray(a)) return false;
+    const ao = a as Partial<TurnCollapseOverride>;
+    if (ao.collapsed !== b.collapsed || ao.source !== b.source || ao.updatedAt !== b.updatedAt) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function pruneTurnCollapseMap(
+  map: TurnCollapseMap,
+  now: number,
+  retentionMs: number
+): TurnCollapseMap {
+  let changed = false;
+  const result: TurnCollapseMap = {};
+  for (const [turnId, override] of Object.entries(map)) {
+    if (now - override.updatedAt >= retentionMs) {
+      changed = true;
+      continue;
+    }
+    result[turnId] = override;
+  }
+  return changed ? result : map;
+}
+
+function pruneConversationForWrite(
+  raw: unknown,
+  now: number
+): { map: TurnCollapseMap; changed: boolean } {
+  const normalized = normalizeTurnCollapseMap(raw, now);
+  const retentionMs = turnCollapseRetentionMs(currentRetentionDays);
+  const map =
+    retentionMs === null ? normalized : pruneTurnCollapseMap(normalized, now, retentionMs);
+  return { map, changed: !sameTurnCollapseMap(raw, map) };
+}
+
+function replaceConversationMap(
+  byConversation: Record<string, TurnCollapseMap>,
+  conversationId: string,
+  map: TurnCollapseMap
+): Record<string, TurnCollapseMap> {
+  const { [conversationId]: _previous, ...rest } = byConversation;
+  return Object.keys(map).length > 0 ? { ...rest, [conversationId]: map } : rest;
+}
+
+export function isManualTurnExpansion(override: TurnCollapseOverride | undefined): boolean {
+  return override?.collapsed === false && override.source === 'manual';
 }
 
 /** 对象的插入顺序即写入顺序：超限时丢最早写入的那些 */
@@ -233,13 +359,24 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
       pureModeByConversation: {},
       recent: [],
 
-      setTurnCollapsed: (conversationId, turnId, collapsed) =>
+      setTurnCollapsed: (conversationId, turnId, collapsed, source = 'manual') =>
         set((state) => {
-          const current = state.byConversation[conversationId] ?? {};
-          if (current[turnId] === collapsed) return state;
-          const next = capOldest<TurnCollapseMap>({ ...current, [turnId]: collapsed });
+          const now = Date.now();
+          const rawCurrent = state.byConversation[conversationId];
+          const { map: current, changed: pruned } = pruneConversationForWrite(rawCurrent, now);
+          const existing = current[turnId];
+          if (existing && existing.collapsed === collapsed && existing.source === source) {
+            if (!pruned) return state;
+            return {
+              byConversation: replaceConversationMap(state.byConversation, conversationId, current),
+            };
+          }
+          const next = { ...current };
+          // 先删后写以刷新键序：避免此前记过的最新轮次停在队首而被 capOldest 淘汰
+          delete next[turnId];
+          next[turnId] = { collapsed, source, updatedAt: now };
           return boundConversations(
-            { ...state.byConversation, [conversationId]: next },
+            { ...state.byConversation, [conversationId]: capOldest<TurnCollapseMap>(next) },
             state.toolRowsByConversation,
             state.pureModeByConversation,
             state.recent,
@@ -260,13 +397,16 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
           };
         }),
 
-      setTurnsCollapsed: (conversationId, turnIds, collapsed) => {
+      setTurnsCollapsed: (conversationId, turnIds, collapsed, source = 'batch') => {
         if (turnIds.length === 0) return;
         set((state) => {
-          const current = state.byConversation[conversationId] ?? {};
-          let changed = false;
+          const now = Date.now();
+          const rawCurrent = state.byConversation[conversationId];
+          const { map: current, changed: pruned } = pruneConversationForWrite(rawCurrent, now);
+          let changed = pruned;
           for (const turnId of turnIds) {
-            if (current[turnId] !== collapsed) {
+            const existing = current[turnId];
+            if (!existing || existing.collapsed !== collapsed || existing.source !== source) {
               changed = true;
               break;
             }
@@ -276,7 +416,7 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
           for (const turnId of turnIds) {
             // 先删后写以刷新键序：避免此前记过的最新轮次停在队首而被 capOldest 淘汰
             delete next[turnId];
-            next[turnId] = collapsed;
+            next[turnId] = { collapsed, source, updatedAt: now };
           }
           return boundConversations(
             { ...state.byConversation, [conversationId]: capOldest(next) },
@@ -333,6 +473,56 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
         });
       },
 
+      pruneExpired: (now = Date.now(), days = currentRetentionDays) =>
+        set((state) => {
+          const retentionMs = turnCollapseRetentionMs(days);
+          const byConversation: Record<string, TurnCollapseMap> = {};
+          let changed = false;
+          for (const [conversationId, rawMap] of Object.entries(state.byConversation)) {
+            const normalized = normalizeTurnCollapseMap(rawMap, now);
+            const map =
+              retentionMs === null
+                ? normalized
+                : pruneTurnCollapseMap(normalized, now, retentionMs);
+            if (!sameTurnCollapseMap(rawMap, map)) changed = true;
+            if (Object.keys(map).length > 0) byConversation[conversationId] = map;
+            else if (rawMap && Object.keys(rawMap).length > 0) changed = true;
+          }
+          const live = new Set(
+            liveConversationIds(
+              byConversation,
+              state.toolRowsByConversation,
+              state.pureModeByConversation
+            )
+          );
+          const recent = state.recent.filter((id) => live.has(id));
+          if (recent.length !== state.recent.length) changed = true;
+          if (!changed) return state;
+          return { byConversation, recent };
+        }),
+
+      pruneMissingTurns: (conversationId, validTurnIds) =>
+        set((state) => {
+          const current = state.byConversation[conversationId];
+          if (!current) return state;
+          let removed = false;
+          const next: TurnCollapseMap = {};
+          for (const [turnId, override] of Object.entries(current)) {
+            if (validTurnIds.has(turnId)) next[turnId] = override;
+            else removed = true;
+          }
+          if (!removed) return state;
+          const byConversation = replaceConversationMap(state.byConversation, conversationId, next);
+          const emptyBucket = Object.keys(next).length === 0;
+          const recent =
+            emptyBucket &&
+            !(conversationId in state.toolRowsByConversation) &&
+            !(conversationId in state.pureModeByConversation)
+              ? state.recent.filter((id) => id !== conversationId)
+              : state.recent;
+          return { byConversation, recent };
+        }),
+
       forgetConversation: (conversationId) => {
         // 没记录过就别动 state：删会话时的空写会把整份折叠态重写一遍 localStorage
         const current = useTurnCollapseStore.getState();
@@ -361,6 +551,10 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
     {
       name: STORE_NAME,
       storage: createJSONStorage(() => quietStorage),
+      version: 1,
+      migrate: (persisted) => migrateTurnCollapsePersisted(persisted),
+      merge: (persisted, current) =>
+        mergeTurnCollapseState(persisted, current, Date.now(), currentRetentionDays),
       partialize: (state) => ({
         byConversation: state.byConversation,
         toolRowsByConversation: state.toolRowsByConversation,
@@ -372,11 +566,86 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
 );
 
 /** 折叠计算要的 Map；没记录时给同一个空引用，避免每帧换对象。 */
-export function turnOverridesFor(map: TurnCollapseMap | undefined): ReadonlyMap<string, boolean> {
+export function turnOverridesFor(
+  map: TurnCollapseMap | undefined
+): ReadonlyMap<string, TurnCollapseOverride> {
   if (!map) return EMPTY_TURN_OVERRIDES;
-  const overrides = new Map<string, boolean>();
-  for (const [id, collapsed] of Object.entries(map)) overrides.set(id, collapsed);
+  const overrides = new Map<string, TurnCollapseOverride>();
+  for (const [id, override] of Object.entries(map)) overrides.set(id, override);
   return overrides;
+}
+
+/** 旧 boolean 数据迁移：补来源与迁移时间戳，之后由 merge 再按保留时长清理。 */
+export function migrateTurnCollapsePersisted(persisted: unknown, now = Date.now()): unknown {
+  if (!persisted || typeof persisted !== 'object' || Array.isArray(persisted)) return persisted;
+  const source = persisted as Record<string, unknown>;
+  const rawBy = source.byConversation;
+  if (!rawBy || typeof rawBy !== 'object' || Array.isArray(rawBy)) return source;
+  const byConversation: Record<string, TurnCollapseMap> = {};
+  for (const [conversationId, rawMap] of Object.entries(rawBy as Record<string, unknown>)) {
+    const map = normalizeTurnCollapseMap(rawMap, now);
+    if (Object.keys(map).length > 0) byConversation[conversationId] = map;
+  }
+  return { ...source, byConversation };
+}
+
+export function mergeTurnCollapseState<
+  T extends {
+    byConversation: Record<string, TurnCollapseMap>;
+    toolRowsByConversation: Record<string, Record<string, boolean>>;
+    pureModeByConversation: Record<string, boolean>;
+    recent: string[];
+  },
+>(
+  persisted: unknown,
+  current: T,
+  now = Date.now(),
+  days: TurnCollapseRetentionDays = currentRetentionDays
+): T {
+  if (!persisted || typeof persisted !== 'object' || Array.isArray(persisted)) return current;
+  const source = persisted as Record<string, unknown>;
+  const retentionMs = turnCollapseRetentionMs(days);
+  const rawBy = source.byConversation;
+  const byConversation: Record<string, TurnCollapseMap> = {};
+  if (rawBy && typeof rawBy === 'object' && !Array.isArray(rawBy)) {
+    for (const [conversationId, rawMap] of Object.entries(rawBy as Record<string, unknown>)) {
+      const normalized = normalizeTurnCollapseMap(rawMap, now);
+      const map =
+        retentionMs === null ? normalized : pruneTurnCollapseMap(normalized, now, retentionMs);
+      if (Object.keys(map).length > 0) byConversation[conversationId] = map;
+    }
+  }
+  const rawToolRows = source.toolRowsByConversation;
+  const toolRowsByConversation =
+    rawToolRows && typeof rawToolRows === 'object' && !Array.isArray(rawToolRows)
+      ? (rawToolRows as Record<string, Record<string, boolean>>)
+      : current.toolRowsByConversation;
+  const rawPureMode = source.pureModeByConversation;
+  const pureModeByConversation =
+    rawPureMode && typeof rawPureMode === 'object' && !Array.isArray(rawPureMode)
+      ? (rawPureMode as Record<string, boolean>)
+      : current.pureModeByConversation;
+  const rawRecent = Array.isArray(source.recent)
+    ? source.recent.filter((id): id is string => typeof id === 'string')
+    : current.recent;
+  const live = new Set(
+    liveConversationIds(byConversation, toolRowsByConversation, pureModeByConversation)
+  );
+  const recent = rawRecent.filter((id) => live.has(id));
+  return { ...current, byConversation, toolRowsByConversation, pureModeByConversation, recent };
+}
+
+export function configureTurnCollapseRetention(value: unknown): TurnCollapseRetentionDays {
+  currentRetentionDays = normalizeTurnCollapseRetentionDays(value);
+  pruneExpiredTurnCollapses();
+  return currentRetentionDays;
+}
+
+export function pruneExpiredTurnCollapses(
+  now = Date.now(),
+  days: TurnCollapseRetentionDays = currentRetentionDays
+): void {
+  useTurnCollapseStore.getState().pruneExpired(now, days);
 }
 
 /**

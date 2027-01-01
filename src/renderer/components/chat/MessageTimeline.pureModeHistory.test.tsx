@@ -327,8 +327,13 @@ describe('纯净模式历史阅读（虚拟化）', () => {
     expect(renderedKeys()).not.toContain('thinku1');
     await act(async () => timelineRef.current?.scrollToKey('thinku1'));
     expect(renderedKeys()).toContain('thinku1');
-    expect(useTurnCollapseStore.getState().byConversation.c1?.u1).toBe(false);
-    expect(container.querySelector('[data-enso="pure-turn-collapse"]')).not.toBeNull();
+    // 跳转只做临时展开：不写 localStorage 覆盖，也不算纯模式显式展开
+    expect(useTurnCollapseStore.getState().byConversation.c1).toBeUndefined();
+    const collapse = container.querySelector<HTMLButtonElement>('[data-enso="pure-turn-collapse"]');
+    expect(collapse).not.toBeNull();
+    await act(async () => collapse?.click());
+    expect(renderedKeys()).not.toContain('thinku1');
+    expect(useTurnCollapseStore.getState().byConversation.c1).toBeUndefined();
   });
 
   it('被裁轮次可单轮展开并在收起时回到纯净视图', async () => {
@@ -353,6 +358,110 @@ describe('纯净模式历史阅读（虚拟化）', () => {
     expect(container.querySelectorAll('[data-enso="pure-turn-collapse"]')).toHaveLength(1);
     await act(async () => collapse?.click());
     expect(renderedKeys()).not.toContain('thinku1');
+    expect(useTurnCollapseStore.getState().byConversation.c1).toBeUndefined();
+  });
+
+  it('pureExpanded 经底部收起回到 pureTrimmed，不变成隐藏结论的折叠条', async () => {
+    settings.pureModeKeepTurns = 1;
+    settings.autoCollapseTurns = true;
+    const collapsibleTurnRows = (n: string): TimelineItem[] => [
+      { ...userItem(`u${n}`), canCollapse: true },
+      thinkingItem(`thinku${n}`),
+      namedText(`finalu${n}`, `answer ${n}`),
+    ];
+    await renderTimeline({
+      items: [
+        ...collapsibleTurnRows('1'),
+        ...collapsibleTurnRows('2'),
+        ...collapsibleTurnRows('3'),
+      ],
+    });
+    await act(async () =>
+      useTurnCollapseStore.getState().setTurnCollapsed('c1', 'u1', false, 'manual')
+    );
+    expect(renderedKeys()).toContain('thinku1');
+    expect(useTurnCollapseStore.getState().byConversation.c1?.u1).toMatchObject({
+      collapsed: false,
+      source: 'manual',
+    });
+
+    const footer = container.querySelector<HTMLButtonElement>('[data-enso="turn-collapse"]');
+    expect(footer).not.toBeNull();
+    await act(async () => footer?.click());
+    expect(renderedKeys()).not.toContain('thinku1');
+    expect(renderedKeys()).toContain('finalu1');
+    expect(useTurnCollapseStore.getState().byConversation.c1).toBeUndefined();
+  });
+
+  it('纯净模式批量展开/收起只作用于最近完整轮次，旧轮保持纯裁剪', async () => {
+    settings.pureModeKeepTurns = 1;
+    settings.autoCollapseTurns = true;
+    const collapsibleTurnRows = (n: string): TimelineItem[] => [
+      { ...userItem(`u${n}`), canCollapse: true },
+      thinkingItem(`thinku${n}`),
+      namedText(`finalu${n}`, `answer ${n}`),
+    ];
+    await renderTimeline({
+      items: [
+        ...collapsibleTurnRows('1'),
+        ...collapsibleTurnRows('2'),
+        ...collapsibleTurnRows('3'),
+      ],
+    });
+    const bulk = () =>
+      container.querySelector<HTMLButtonElement>('[data-enso="turn-collapse-all"]');
+    expect(bulk()).not.toBeNull();
+    await act(async () => bulk()?.click());
+    // 旧轮仍是纯裁剪，结论可见；最近轮被批量收起
+    expect(renderedKeys()).toContain('finalu1');
+    expect(renderedKeys()).toContain('finalu2');
+    expect(renderedKeys()).not.toContain('finalu3');
+    expect(useTurnCollapseStore.getState().byConversation.c1?.u1).toBeUndefined();
+    expect(useTurnCollapseStore.getState().byConversation.c1?.u3).toMatchObject({
+      collapsed: true,
+      source: 'batch',
+    });
+
+    await act(async () => bulk()?.click());
+    expect(renderedKeys()).toContain('finalu3');
+    expect(renderedKeys()).not.toContain('thinku1');
+    expect(useTurnCollapseStore.getState().byConversation.c1?.u1).toBeUndefined();
+  });
+
+  it('pureExpanded 按 Esc 也回到 pureTrimmed，不生成折叠条', async () => {
+    settings.pureModeKeepTurns = 1;
+    settings.autoCollapseTurns = true;
+    const collapsibleTurnRows = (n: string): TimelineItem[] => [
+      { ...userItem(`u${n}`), canCollapse: true },
+      thinkingItem(`thinku${n}`),
+      namedText(`finalu${n}`, `answer ${n}`),
+    ];
+    await renderTimeline({
+      virtualize: false,
+      items: [
+        ...collapsibleTurnRows('1'),
+        ...collapsibleTurnRows('2'),
+        ...collapsibleTurnRows('3'),
+      ],
+    });
+    await act(async () =>
+      useTurnCollapseStore.getState().setTurnCollapsed('c1', 'u1', false, 'manual')
+    );
+    expect(renderedKeys()).toContain('thinku1');
+    const scroller = container.querySelector<HTMLElement>('.overflow-y-auto');
+    expect(scroller).not.toBeNull();
+    if (!scroller) throw new Error('Missing scroller');
+    Object.defineProperty(scroller, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => rect(0, 600, 400),
+    });
+    const event = new window.Event('keydown', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'key', { value: 'Escape' });
+    await act(async () => {
+      scroller.dispatchEvent(event);
+    });
+    expect(renderedKeys()).not.toContain('thinku1');
+    expect(renderedKeys()).toContain('finalu1');
     expect(useTurnCollapseStore.getState().byConversation.c1).toBeUndefined();
   });
 

@@ -102,6 +102,7 @@ describe('config sync portable preference contract', () => {
       'autoCollapseOldTurnsHours',
       'pureModeEnabled',
       'pureModeKeepTurns',
+      'turnCollapseRetentionDays',
       'planApprovalFullText',
       'collapseCompletedActivity',
       'collapseLiveActivity',
@@ -192,6 +193,7 @@ describe('config sync portable preference contract', () => {
       autoCollapseOldTurnsHours: 168,
       pureModeEnabled: true,
       pureModeKeepTurns: 10,
+      turnCollapseRetentionDays: 7,
       planApprovalFullText: true,
       collapseCompletedActivity: true,
       collapseLiveActivity: true,
@@ -294,6 +296,8 @@ describe('config sync portable preference contract', () => {
       ['autoCollapseOldTurnsHours', 24.5],
       ['pureModeEnabled', 'yes'],
       ['pureModeKeepTurns', 4],
+      ['turnCollapseRetentionDays', 2],
+      ['turnCollapseRetentionDays', '7'],
       ['planApprovalFullText', 'yes'],
       ['liveActivityFoldDelaySec', -1],
       ['liveActivityFoldDelaySec', 61],
@@ -347,12 +351,14 @@ describe('config sync portable preference contract', () => {
         autoCollapseOldTurnsHours: 24,
         pureModeEnabled: false,
         pureModeKeepTurns: 5,
+        turnCollapseRetentionDays: 30,
       },
       bundle({
         autoCollapseOldTurns: true,
         autoCollapseOldTurnsHours: 720,
         pureModeEnabled: true,
         pureModeKeepTurns: 10,
+        turnCollapseRetentionDays: 7,
       }),
       'merge'
     );
@@ -361,6 +367,7 @@ describe('config sync portable preference contract', () => {
       autoCollapseOldTurnsHours: 720,
       pureModeEnabled: true,
       pureModeKeepTurns: 10,
+      turnCollapseRetentionDays: 7,
     });
     expect(result.summary).toContainEqual(
       expect.objectContaining({
@@ -370,6 +377,7 @@ describe('config sync portable preference contract', () => {
           'autoCollapseOldTurnsHours',
           'pureModeEnabled',
           'pureModeKeepTurns',
+          'turnCollapseRetentionDays',
         ]),
       })
     );

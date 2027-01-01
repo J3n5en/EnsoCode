@@ -326,6 +326,7 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
         a.canCollapse !== b.canCollapse ||
         a.pureTrimmed !== b.pureTrimmed ||
         a.pureExpanded !== b.pureExpanded ||
+        a.pureJumpExpanded !== b.pureJumpExpanded ||
         a.hostTaskWrapUp !== b.hostTaskWrapUp
       )
         return false;
@@ -1900,6 +1901,7 @@ export const TimelineRow = memo(function TimelineRow({
               onToggleTurn={onToggleTurn}
               pureTrimmed={item.pureTrimmed === true}
               pureExpanded={item.pureExpanded === true}
+              pureJumpExpanded={item.pureJumpExpanded === true}
             />
           )}
         </div>
@@ -2819,6 +2821,7 @@ function UserMeta({
   deliveryState,
   pureTrimmed,
   pureExpanded,
+  pureJumpExpanded,
   onToggleTurn,
 }: {
   turnKey: string;
@@ -2829,6 +2832,7 @@ function UserMeta({
   deliveryState?: 'pending' | 'rejected' | 'stuck';
   pureTrimmed?: boolean;
   pureExpanded?: boolean;
+  pureJumpExpanded?: boolean;
   onToggleTurn?: (key: string, collapsed: boolean | null) => void;
 }) {
   const { t } = useI18n();
@@ -2873,7 +2877,7 @@ function UserMeta({
           <span>{t('Expand')}</span>
         </button>
       )}
-      {pureExpanded && onToggleTurn && (
+      {(pureExpanded || pureJumpExpanded) && onToggleTurn && (
         <button
           type="button"
           data-enso="pure-turn-collapse"
@@ -2885,17 +2889,22 @@ function UserMeta({
           <span>{t('Collapse')}</span>
         </button>
       )}
-      {autoCollapseTurns && !pureExpanded && canCollapse && onToggleTurn && (
-        <button
-          type="button"
-          onClick={() => onToggleTurn(turnKey, true)}
-          className={cn(userActionClass, 'cursor-pointer')}
-          title={t('Collapse')}
-        >
-          <ChevronDown className="h-3 w-3 shrink-0" />
-          <span>{t('Collapse')}</span>
-        </button>
-      )}
+      {autoCollapseTurns &&
+        !pureExpanded &&
+        !pureTrimmed &&
+        !pureJumpExpanded &&
+        canCollapse &&
+        onToggleTurn && (
+          <button
+            type="button"
+            onClick={() => onToggleTurn(turnKey, true)}
+            className={cn(userActionClass, 'cursor-pointer')}
+            title={t('Collapse')}
+          >
+            <ChevronDown className="h-3 w-3 shrink-0" />
+            <span>{t('Collapse')}</span>
+          </button>
+        )}
       {typeof timestamp === 'number' && <span>{formatClock(timestamp)}</span>}
     </div>
   );

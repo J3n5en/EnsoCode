@@ -213,6 +213,7 @@ import {
   resyncConversationsState,
 } from './remotePatch';
 import { isSecretaryOwned } from './secretaryOwned';
+import { validTurnOverrideIds } from './turnOverrideCleanup';
 import { nextUnread } from './unread';
 import {
   DIRTY_MAIN_TREE,
@@ -2175,6 +2176,10 @@ export const useSessionsStore = create<SessionsState>()(
               ? patched
               : withWorkspaceRevision(state, id, patched);
           });
+          const rewound = get().conversations[id];
+          if (rewound) {
+            useTurnCollapseStore.getState().pruneMissingTurns(id, validTurnOverrideIds(rewound));
+          }
           return;
         }
 
@@ -6743,6 +6748,8 @@ async function forkConversation(
     },
   });
   if (!targetId) return null;
+  // 新分叉会话从干净状态开始；若目标 id 以前留下过折叠桶，先清掉，避免旧轮次覆盖带进新会话
+  useTurnCollapseStore.getState().forgetConversation(targetId);
   localForkTargets.add(targetId);
   onTargetCreated?.(targetId);
   const result = await window.electronAPI.agent.fork(sourceId, targetId, anchor);

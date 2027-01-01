@@ -44,6 +44,7 @@ export function useFoldedTimeline(
     autoCollapseCompletedTurns,
     oldTurnCutoff,
     pureModeKeepTurns,
+    temporaryExpandedTurnIds: prep.temporaryExpandedTurnIds,
     pureModeHoldTrimBoundary: pinTrimBoundary,
     pureModeTrimStartTurnId: frozenTrimStartTurnId,
     pendingPlanKey: prep.pendingPlanKey,

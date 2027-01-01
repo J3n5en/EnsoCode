@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { acquireOverlayGuard, resetOverlayGuard, setOverlayGuardSink } from '@/lib/overlayGuard';
 import type { TimelineItem } from '@/stores/sessions/timeline';
 import {
+  type TurnCollapseOverride,
   useTurnCollapseStore,
   writeAutoCollapseFirstPaint,
   writeAutoCollapseOldTurnsFirstPaint,
@@ -22,7 +23,7 @@ const foldCalls: {
   autoCollapse: boolean;
   oldTurnCutoff?: number;
   pendingPlanKey?: string | null;
-  overrides: ReadonlyMap<string, boolean>;
+  overrides: ReadonlyMap<string, TurnCollapseOverride>;
 }[] = [];
 const memoryStorage = new Map<string, string>();
 
@@ -56,7 +57,7 @@ vi.mock('./useFoldedTimeline', () => ({
       autoCollapseCompletedTurns?: boolean;
       oldTurnCutoff?: number;
       pendingPlanKey?: string | null;
-      turnOverrides: ReadonlyMap<string, boolean>;
+      turnOverrides: ReadonlyMap<string, TurnCollapseOverride>;
     }
   ) => {
     foldCalls.push({
@@ -78,7 +79,8 @@ vi.mock('./useFoldedTimeline', () => ({
           row.timestamp !== undefined &&
           row.timestamp < options.oldTurnCutoff &&
           !(running && isLast);
-        hidden = !row.deliveryState && !(running && isLast) && (override ?? defaultCollapsed);
+        hidden =
+          !row.deliveryState && !(running && isLast) && (override?.collapsed ?? defaultCollapsed);
         out.push(hidden ? { ...row, collapsed: true } : row);
       } else if (!hidden) out.push(row);
     }
@@ -299,7 +301,7 @@ describe('MessageTimeline 旧轮次超过时限默认折叠', () => {
 
     await mount({ items: oldItems, conversationId: 'c1' });
 
-    expect(foldCalls[0]?.overrides.get('q1')).toBe(false);
+    expect(foldCalls[0]?.overrides.get('q1')?.collapsed).toBe(false);
     expect(rowVisible('1-0')).toBe(true);
     expect(rowVisible('3-0')).toBe(false);
   });
@@ -323,7 +325,7 @@ describe('MessageTimeline 旧轮次超过时限默认折叠', () => {
     foldCalls.length = 0;
     root = createRoot(container);
     await mount({ items: oldItems, conversationId: 'c1' });
-    expect(foldCalls[0]?.overrides.get('q1')).toBe(false);
+    expect(foldCalls[0]?.overrides.get('q1')?.collapsed).toBe(false);
     expect(rowVisible('1-0')).toBe(true);
   });
 
@@ -457,7 +459,7 @@ describe('MessageTimeline 轮次折叠态跨重挂/翻页保持', () => {
 
     await mount({ conversationId: 'c1' });
 
-    expect(foldCalls[0]?.overrides.get('q1')).toBe(true);
+    expect(foldCalls[0]?.overrides.get('q1')?.collapsed).toBe(true);
     expect(collapsed()).toBe(true);
   });
 
@@ -472,7 +474,7 @@ describe('MessageTimeline 轮次折叠态跨重挂/翻页保持', () => {
     root = createRoot(container);
     await mount({ conversationId: 'c1' });
 
-    expect(foldCalls[0]?.overrides.get('q1')).toBe(true);
+    expect(foldCalls[0]?.overrides.get('q1')?.collapsed).toBe(true);
     expect(collapsed()).toBe(true);
   });
 
@@ -496,7 +498,7 @@ describe('MessageTimeline 轮次折叠态跨重挂/翻页保持', () => {
     // 滚回来：第一轮的行重挂
     await mount({ conversationId: 'c1' });
 
-    expect(foldCalls.at(-1)?.overrides.get('q1')).toBe(false);
+    expect(foldCalls.at(-1)?.overrides.get('q1')?.collapsed).toBe(false);
     expect(collapsed()).toBe(false);
   });
 

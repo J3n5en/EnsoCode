@@ -744,6 +744,18 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
     "row": "appearance.theme",
   },
   {
+    "current": {
+      "turnCollapseRetentionDays": 30,
+    },
+    "effects": [
+      "{"store":{"turnCollapseRetentionDays":0},"api":[]}",
+      "{"store":{"turnCollapseRetentionDays":1},"api":[]}",
+      "{"store":{"turnCollapseRetentionDays":7},"api":[]}",
+    ],
+    "kind": "choice",
+    "row": "appearance.turnCollapseRetentionDays",
+  },
+  {
     "current": "false",
     "effects": [
       {
@@ -2265,6 +2277,18 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
     "row": "appearance.theme",
   },
   {
+    "current": {
+      "turnCollapseRetentionDays": 30,
+    },
+    "effects": [
+      "{"store":{"turnCollapseRetentionDays":0},"api":[]}",
+      "{"store":{"turnCollapseRetentionDays":1},"api":[]}",
+      "{"store":{"turnCollapseRetentionDays":7},"api":[]}",
+    ],
+    "kind": "choice",
+    "row": "appearance.turnCollapseRetentionDays",
+  },
+  {
     "current": "false",
     "effects": [
       {
@@ -2728,6 +2752,7 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "appearance.root",
   "appearance.theme",
   "appearance.themeGallery",
+  "appearance.turnCollapseRetentionDays",
   "appearance.uiStyle.classic",
   "appearance.uiStyle.ensoSumi",
   "appearance.uiStyle.liquidGlass",
