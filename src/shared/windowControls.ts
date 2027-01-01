@@ -25,6 +25,14 @@ export function nativeCaptionInsetCss(gap = '0px'): string {
   return `calc(100% - env(titlebar-area-width, calc(100% - ${WINDOWS_CAPTION_BUTTONS_WIDTH}px)) + ${gap})`;
 }
 
+/**
+ * 原生窗口按钮区从视口右缘算起的宽度表达式（含 titlebar-area-x 偏移）。
+ * 面板升进顶栏行时右侧动作排也按它让位；拿不到 titlebar-area-* 时按 138 DIP 兜底。
+ */
+export function nativeCaptionWidthCss(): string {
+  return `calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - ${WINDOWS_CAPTION_BUTTONS_WIDTH}px)))`;
+}
+
 /** 原生窗口按钮在页面里占多大（CSS 像素）：系统按 DIP 画，页面缩小时它在页面里反而更大 */
 export function nativeCaptionSize(zoomFactor = 1): { width: number; height: number } {
   return {

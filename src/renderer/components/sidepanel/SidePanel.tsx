@@ -1,6 +1,6 @@
 import { botBrowserChatId } from '@shared/bots/browser';
 import { resolveSideQuestionTitle } from '@shared/btw';
-import { WINDOWS_CAPTION_BUTTONS_WIDTH } from '@shared/windowControls';
+import { nativeCaptionWidthCss } from '@shared/windowControls';
 import type {
   DockviewApi,
   DockviewReadyEvent,
@@ -23,9 +23,7 @@ import {
   Globe,
   Layers,
   LayoutGrid,
-  Maximize2,
   MessageCircle,
-  Minimize2,
   Pin,
   Plus,
   ScrollText,
@@ -118,7 +116,7 @@ import { ChangesView } from './ChangesView';
 import { FilesView } from './FilesView';
 import { GlobalPluginLayer, GlobalPluginSlot } from './GlobalPluginLayer';
 import { nextMountedDockIds } from './mountedDockLru';
-import { headerActionsPinned, headerNewTabPromptAt, newTabAutoPopOpen } from './newTabPromptGate';
+import { headerNewTabPromptAt, newTabAutoPopOpen } from './newTabPromptGate';
 import { overflowTabList, removeOverflowRows, snapshotOverflowRows } from './overflowTabClose';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
 import { type PanelActivitySource, PanelVisibilityProvider } from './panelVisibility';
@@ -127,9 +125,13 @@ import { addSecretaryPanel, createSecretaryConsoleReveal } from './secretaryCons
 import { secretaryPluginPanelsToClose, secretaryPluginViews } from './secretaryPluginViews';
 import { sidePanelCoversMain } from './sidePanelCover';
 import {
-  SIDE_ACTIONS_EXTRA_CLASS,
+  SidePanelHeaderActionRail,
+  type SidePanelHeaderActionRailItem,
+} from './sidePanelHeaderActionRail';
+import {
   SidePanelCloseButton,
   SidePanelCollapseButton,
+  SidePanelFullscreenButton,
 } from './sidePanelHeaderClose';
 import { SidePanelTabShell } from './sidePanelTabShell';
 import { groupPlacement, liftsIntoTitleRow } from './sidePanelTitleRow';
@@ -752,8 +754,9 @@ export function NewTabMenu({
             : 'h-8 gap-1.5 border border-dashed px-3 text-sm hover:border-solid'
         )}
         aria-label={t('New tab')}
+        title={t('New tab')}
       >
-        <Plus className="h-4 w-4" />
+        <Plus aria-hidden className="h-4 w-4" />
         {!compact && <span>{t('New tab')}</span>}
       </MenuTrigger>
       <MenuPopup align={compact ? 'end' : 'center'} className="min-w-36">
@@ -910,145 +913,153 @@ function SidePanelHeaderActions({
     handledFocus.current = focusProposal.at;
     addSecretaryPanel(containerApi, conversationId, projectId, secretaryName);
   }, [focusProposal, secretary, containerApi, conversationId, projectId, secretaryName]);
-  // 顶栏右端三个按钮（+ / 全屏 / 收起）平时收纳成一个「…」省出 tab 条空间：
-  // hover / 键盘聚焦时 + 和全屏从左侧展开，「…」变回收起图标；直接点「…」就是收起。
-  // 只在三个按钮齐全的位置（顶栏行 + 右上角组）收纳，其余位置照旧平铺；触屏不收纳。
+  // 顶栏行右上角组才显示面板收起按钮（接管窗口顶栏的面板开关）；其余位置由窗口顶栏开关负责。
   const collapsible = titleRow && topRight;
-  const [menuOpen, setMenuOpen] = useState(false);
-  const pinned = headerActionsPinned({ menuOpen, promptAt: headerNewTabMenuPromptAt });
-  return (
-    <div
-      className="flex h-full items-center gap-0.5"
-      // 标记所在 tab 条和窗口顶栏同一行，CSS 只给带标记的 tab 条声明拖拽区（上下分屏的下面那组不是）
-      data-title-row-group={(titleRow && placement.top) || undefined}
-    >
-      <div
-        data-side-actions
-        data-expanded={collapsible && pinned ? '' : undefined}
-        className={cn(
-          'flex h-full items-center gap-0.5',
-          // 整组豁免拖窗：顶栏行是 drag 区，按钮间缝隙若可拖，Electron 会吞掉鼠标事件、hover 断档
-          collapsible && 'group/side-actions [-webkit-app-region:no-drag]'
-        )}
-      >
-        <div className={cn('flex items-center gap-0.5', collapsible && SIDE_ACTIONS_EXTRA_CLASS)}>
-          <NewTabMenu
-            compact
-            promptAt={headerNewTabMenuPromptAt}
-            onOpenChange={setMenuOpen}
-            onNewTerminal={
-              secretary
-                ? undefined
-                : () => {
-                    if (group) {
-                      containerApi.addPanel({
-                        id: crypto.randomUUID(),
-                        component: 'terminal',
-                        title: nextTerminalTitle(containerApi, t('Terminal')),
-                        params: { conversationId, projectId },
-                        position: { referenceGroup: group },
-                      });
-                      return;
-                    }
-                    addTerminalPanel(containerApi, conversationId, projectId, t('Terminal'));
+  // 这排按钮只显示图标不显示文字；宽度不足时由 ActionRail 按 tier 依次隐藏。
+  // 当前没有用户自定义/次级工具按钮；后续加进同一排的按钮按 custom/secondary tier 声明即可。
+  const actions: SidePanelHeaderActionRailItem[] = [
+    {
+      id: 'new-tab',
+      tier: 'core',
+      hideRank: 1,
+      content: (
+        <NewTabMenu
+          compact
+          promptAt={headerNewTabMenuPromptAt}
+          onNewTerminal={
+            secretary
+              ? undefined
+              : () => {
+                  if (group) {
+                    containerApi.addPanel({
+                      id: crypto.randomUUID(),
+                      component: 'terminal',
+                      title: nextTerminalTitle(containerApi, t('Terminal')),
+                      params: { conversationId, projectId },
+                      position: { referenceGroup: group },
+                    });
+                    return;
                   }
-            }
-            onNewChanges={
-              secretary
-                ? undefined
-                : () => addChangesPanel(containerApi, conversationId, projectId, t('Changes'))
-            }
-            onNewFiles={
-              secretary
-                ? undefined
-                : () => addFilesPanel(containerApi, conversationId, projectId, t('Files'))
-            }
-            onNewArtifacts={
-              secretary
-                ? undefined
-                : () => addArtifactsPanel(containerApi, conversationId, projectId, t('Artifacts'))
-            }
-            onNewBrowser={
-              browserAvailable
-                ? () => addBrowserPanel(containerApi, conversationId, projectId, t('Browser'))
-                : undefined
-            }
-            onNewBtw={
-              secretary
-                ? undefined
-                : () => {
-                    if (!parentHasMessages) return;
-                    if (group) {
-                      const count = containerApi.panels.filter((panel) =>
-                        panel.id.startsWith('btw:')
-                      ).length;
-                      containerApi.addPanel({
-                        id: `btw:${crypto.randomUUID()}`,
-                        component: 'btw',
-                        title:
-                          count === 0 ? t('Side Question') : `${t('Side Question')} ${count + 1}`,
-                        params: { conversationId, projectId },
-                        position: { referenceGroup: group },
-                      });
-                      return;
-                    }
-                    addBtwPanel(containerApi, conversationId, projectId, t('Side Question'));
+                  addTerminalPanel(containerApi, conversationId, projectId, t('Terminal'));
+                }
+          }
+          onNewChanges={
+            secretary
+              ? undefined
+              : () => addChangesPanel(containerApi, conversationId, projectId, t('Changes'))
+          }
+          onNewFiles={
+            secretary
+              ? undefined
+              : () => addFilesPanel(containerApi, conversationId, projectId, t('Files'))
+          }
+          onNewArtifacts={
+            secretary
+              ? undefined
+              : () => addArtifactsPanel(containerApi, conversationId, projectId, t('Artifacts'))
+          }
+          onNewBrowser={
+            browserAvailable
+              ? () => addBrowserPanel(containerApi, conversationId, projectId, t('Browser'))
+              : undefined
+          }
+          onNewBtw={
+            secretary
+              ? undefined
+              : () => {
+                  if (!parentHasMessages) return;
+                  if (group) {
+                    const count = containerApi.panels.filter((panel) =>
+                      panel.id.startsWith('btw:')
+                    ).length;
+                    containerApi.addPanel({
+                      id: `btw:${crypto.randomUUID()}`,
+                      component: 'btw',
+                      title:
+                        count === 0 ? t('Side Question') : `${t('Side Question')} ${count + 1}`,
+                      params: { conversationId, projectId },
+                      position: { referenceGroup: group },
+                    });
+                    return;
                   }
-            }
-            btwDisabled={!parentHasMessages}
-            btwDisabledTooltip={t(
-              'Send a message in the main conversation first to ask a side question'
-            )}
-            existingSideQuestions={secretary ? undefined : existingSideQuestions}
-            onOpenSideQuestion={secretary ? undefined : openExistingSideQuestion}
-            onNewWorkflow={
-              workflowAvailable && !secretary
-                ? () => addWorkflowPanel(containerApi, conversationId, projectId, t('Workflow'))
-                : undefined
-            }
-            onNewSecretary={
-              secretary
-                ? () => addSecretaryPanel(containerApi, conversationId, projectId, secretaryName)
-                : undefined
-            }
-            secretaryLabel={secretaryName}
-            onNewPluginView={(view) =>
-              addPluginViewPanel(containerApi, conversationId, projectId, view, group)
-            }
-            secretaryPluginIds={secretary ? secretaryPluginIds : undefined}
-          />
-          <button
-            type="button"
-            className={cn(
-              'flex h-6 w-6 items-center justify-center rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
-              isMobile && 'hidden'
-            )}
-            onClick={toggleFullscreen}
-            aria-label={fullscreen ? t('Exit side panel fullscreen') : t('Expand side panel')}
-            title={fullscreen ? t('Exit side panel fullscreen') : t('Expand side panel')}
-          >
-            {fullscreen ? (
-              <Minimize2 className="h-3.5 w-3.5" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" />
-            )}
-          </button>
-        </div>
-        {collapsible && <SidePanelCollapseButton onClick={toggleOpen} />}
-        {/* 窄屏面板全屏盖住工作区：就近给关闭，不必回顶栏找开关 */}
-        {isMobile && <SidePanelCloseButton onClick={toggleOpen} />}
-      </div>
-      {titleRow && topRight && windows && (
-        // 给 Windows 原生最小化/最大化/关闭让位（扣掉工作区 8px 右边距、tab 条右内边距与按钮间距）
-        <span
-          aria-hidden
-          className="shrink-0"
-          style={{
-            width: `calc(100vw - env(titlebar-area-width, calc(100vw - ${WINDOWS_CAPTION_BUTTONS_WIDTH}px)) - 19px)`,
-          }}
+                  addBtwPanel(containerApi, conversationId, projectId, t('Side Question'));
+                }
+          }
+          btwDisabled={!parentHasMessages}
+          btwDisabledTooltip={t(
+            'Send a message in the main conversation first to ask a side question'
+          )}
+          existingSideQuestions={secretary ? undefined : existingSideQuestions}
+          onOpenSideQuestion={secretary ? undefined : openExistingSideQuestion}
+          onNewWorkflow={
+            workflowAvailable && !secretary
+              ? () => addWorkflowPanel(containerApi, conversationId, projectId, t('Workflow'))
+              : undefined
+          }
+          onNewSecretary={
+            secretary
+              ? () => addSecretaryPanel(containerApi, conversationId, projectId, secretaryName)
+              : undefined
+          }
+          secretaryLabel={secretaryName}
+          onNewPluginView={(view) =>
+            addPluginViewPanel(containerApi, conversationId, projectId, view, group)
+          }
+          secretaryPluginIds={secretary ? secretaryPluginIds : undefined}
         />
-      )}
-    </div>
+      ),
+    },
+    ...(!isMobile
+      ? [
+          {
+            id: 'fullscreen',
+            tier: 'core' as const,
+            hideRank: 0,
+            content: (
+              <SidePanelFullscreenButton fullscreen={fullscreen} onClick={toggleFullscreen} />
+            ),
+          },
+        ]
+      : []),
+    ...(collapsible
+      ? [
+          {
+            id: 'toggle-panel',
+            tier: 'core' as const,
+            hideRank: 2,
+            content: <SidePanelCollapseButton onClick={toggleOpen} />,
+          },
+        ]
+      : []),
+    ...(isMobile
+      ? [
+          {
+            id: 'close-panel',
+            tier: 'core' as const,
+            hideRank: 3,
+            content: <SidePanelCloseButton onClick={toggleOpen} />,
+          },
+        ]
+      : []),
+  ];
+  return (
+    <SidePanelHeaderActionRail
+      data-title-row-group={(titleRow && placement.top) || undefined}
+      actions={actions}
+      trailing={
+        titleRow && topRight && windows ? (
+          // 给 Windows 原生最小化/最大化/关闭让位：caption 区宽 + 8px 间距 - 面板已有右内缩。
+          // 面板距窗口右缘 8px + tab 条右内边距 8px = 16px 已在按钮右侧，所以占位 = caption 宽 - 8px，
+          // 不能反过来减：原公式减 19px 只剩 caption 宽 - 3px，右缘正好压进原生命中区。
+          <span
+            aria-hidden
+            data-header-caption-spacer
+            className="shrink-0"
+            style={{ width: `max(0px, calc(${nativeCaptionWidthCss()} - 8px))` }}
+          />
+        ) : undefined
+      }
+    />
   );
 }
 

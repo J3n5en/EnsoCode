@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { headerActionsPinned, headerNewTabPromptAt, newTabAutoPopOpen } from './newTabPromptGate';
+import { headerNewTabPromptAt, newTabAutoPopOpen } from './newTabPromptGate';
 
 describe('哪个顶栏消费 auto-pop 信号', () => {
   const prompt = { conversationId: 'c1', at: 7 };
@@ -37,21 +37,6 @@ describe('哪个顶栏消费 auto-pop 信号', () => {
         secretary: false,
       })
     ).toBeNull();
-  });
-});
-
-describe('顶栏按钮收纳成「…」时的强制展开', () => {
-  it('空闲：收起，只露「…」', () => {
-    expect(headerActionsPinned({ menuOpen: false, promptAt: null })).toBe(false);
-  });
-
-  it('新建菜单开着：保持展开，否则 + 被藏起、弹层锚点 rect 归零漂走', () => {
-    expect(headerActionsPinned({ menuOpen: true, promptAt: null })).toBe(true);
-  });
-
-  it('auto-pop 信号待弹（含动画中按住未弹）：提前展开，让 + 先就位再测量', () => {
-    expect(headerActionsPinned({ menuOpen: false, promptAt: 1 })).toBe(true);
-    expect(headerActionsPinned({ menuOpen: false, promptAt: undefined })).toBe(false);
   });
 });
 
