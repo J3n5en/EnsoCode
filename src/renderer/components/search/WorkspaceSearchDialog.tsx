@@ -41,9 +41,11 @@ import {
 } from 'lucide-react';
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { requestOpenChatFind } from '@/components/chat/ChatFindBar';
@@ -81,6 +83,17 @@ import { openSettings } from '@/stores/appView';
 import { useSessionsStore } from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
 import { openYearInReview, reviewYearOf, useYearInReviewStore } from '@/stores/yearInReview';
+import { SearchDialogResizeHandles } from './SearchDialogResizeHandles';
+import {
+  readStoredSearchDialogSize,
+  resizeSearchDialogSize,
+  resolveSearchDialogSize,
+  SEARCH_DIALOG_DEFAULT_SIZE,
+  type SearchDialogResizeEdge,
+  type SearchDialogSize,
+  type SearchDialogViewport,
+  writeStoredSearchDialogSize,
+} from './searchDialogSize';
 import {
   WorkspaceSearchPreview,
   type WorkspaceSearchPreviewTarget,
@@ -107,6 +120,11 @@ const CATEGORY_TABS: ReadonlyArray<{ id: GlobalSearchCategory; label: string }> 
 
 const ALL_VIEW_GROUP_LIMIT = 4;
 const TOP_HITS_LIMIT = 3;
+
+function readViewport(): SearchDialogViewport {
+  if (typeof window === 'undefined') return { width: 0, height: 0 };
+  return { width: window.innerWidth, height: window.innerHeight };
+}
 
 function Highlighted({ text, query }: { text: string; query: string }) {
   let offset = 0;
@@ -173,6 +191,16 @@ export function WorkspaceSearchDialog({
   const [scope, setScope] = useState<WorkspaceSearchScope>('all');
   const [category, setCategory] = useState<GlobalSearchCategory>('all');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [preferredSize, setPreferredSize] = useState<SearchDialogSize>(() =>
+    readStoredSearchDialogSize()
+  );
+  const [viewport, setViewport] = useState<SearchDialogViewport>(() => readViewport());
+  const [activeResizeEdge, setActiveResizeEdge] = useState<SearchDialogResizeEdge | null>(null);
+  const dialogSize = useMemo(
+    () => resolveSearchDialogSize(preferredSize, viewport),
+    [preferredSize, viewport]
+  );
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   // 冷结果带上发起时的查询键，查询变化后旧结果立即失效，不混进新查询
   const [cold, setCold] = useState<{ key: string; hits: WorkspaceSearchHit[] }>();
   const [browserTabs, setBrowserTabs] = useState<BrowserSearchTab[]>([]);
@@ -196,6 +224,31 @@ export function WorkspaceSearchDialog({
   const fileKey = `${activeId ?? ''}\n${currentProjectId}\n${effectiveQuery}`;
   const fileHits = fileResult?.key === fileKey ? fileResult.hits : NO_FILE_HITS;
   const bindings = effectiveKeybindings(keybindings);
+
+  useEffect(() => {
+    const update = () => setViewport(readViewport());
+    window.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('resize', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('resize', update);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) return;
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
+    setActiveResizeEdge(null);
+  }, [open]);
+
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    },
+    []
+  );
 
   const docs = useMemo(() => {
     if (!open) return [];
@@ -596,6 +649,51 @@ export function WorkspaceSearchDialog({
     event.preventDefault();
     event.stopPropagation();
     onOpenChange(false);
+  };
+
+  const beginResize = (event: ReactMouseEvent<HTMLDivElement>, edge: SearchDialogResizeEdge) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragCleanupRef.current?.();
+    const startSize = resolveSearchDialogSize(preferredSize, readViewport());
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let latest: SearchDialogSize | null = null;
+    function detach() {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      dragCleanupRef.current = null;
+    }
+    function finish() {
+      detach();
+      if (latest) writeStoredSearchDialogSize(latest);
+      setActiveResizeEdge(null);
+    }
+    function onMove(moveEvent: MouseEvent) {
+      if (!latest) setActiveResizeEdge(edge);
+      latest = resizeSearchDialogSize(
+        startSize,
+        { dx: moveEvent.clientX - startX, dy: moveEvent.clientY - startY },
+        edge,
+        readViewport()
+      );
+      setPreferredSize(latest);
+    }
+    function onUp() {
+      finish();
+    }
+    dragCleanupRef.current = () => {
+      detach();
+      if (latest) writeStoredSearchDialogSize(latest);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
+
+  const resetSize = () => {
+    setPreferredSize({ ...SEARCH_DIALOG_DEFAULT_SIZE });
+    writeStoredSearchDialogSize(SEARCH_DIALOG_DEFAULT_SIZE);
   };
 
   const selectCategory = (id: GlobalSearchCategory) => {
@@ -1171,8 +1269,21 @@ export function WorkspaceSearchDialog({
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
       <CommandDialogPopup
-        className="h-[min(36rem,calc(100vh-6rem))] max-h-[min(40rem,calc(100vh-5rem))] max-w-4xl"
+        viewportClassName="justify-center p-4 sm:p-4"
+        className="workspace-search-dialog max-h-[calc(100vh-2rem)] max-w-[calc(100vw-2rem)]"
+        style={{ width: dialogSize.width, height: dialogSize.height }}
         onKeyDown={closeOnEscape}
+        decorations={
+          open ? (
+            <SearchDialogResizeHandles
+              size={dialogSize}
+              viewport={viewport}
+              activeEdge={activeResizeEdge}
+              onStart={beginResize}
+              onReset={resetSize}
+            />
+          ) : null
+        }
       >
         <Command
           onItemHighlighted={(value) => {
