@@ -24,7 +24,6 @@ let resizeCallbacks: (() => void)[] = [];
 let observedElements = new Set<Element>();
 
 const WIDTHS: Record<string, number> = {
-  'custom-a': 24,
   'new-tab': 24,
   'secondary-x': 24,
   fullscreen: 24,
@@ -60,7 +59,6 @@ const makeButton = (label: string) => (
 );
 
 const actions: SidePanelHeaderActionRailItem[] = [
-  { id: 'custom-a', tier: 'custom', content: makeButton('Custom A') },
   { id: 'new-tab', tier: 'core', hideRank: 1, content: makeButton('New tab') },
   { id: 'secondary-x', tier: 'secondary', content: makeButton('Secondary X') },
   { id: 'fullscreen', tier: 'core', hideRank: 0, content: makeButton('Expand side panel') },
@@ -168,29 +166,30 @@ afterEach(async () => {
 });
 
 describe('SidePanelHeaderActionRail', () => {
-  it('宽度足够时全部动作常显，包含自定义按钮', async () => {
-    // 24*4 + 32 + 4*2 = 136
-    setRowContentWidth(136);
+  it('宽度足够时全部动作常显', async () => {
+    // 24*3 + 32 + 3*2 = 110
+    setRowContentWidth(110);
     await renderRail();
     expect(visibleIds(container)).toEqual(actions.map((action) => action.id));
   });
 
-  it('宽度不足时先隐藏自定义按钮，再隐藏次级工具，核心按钮最后隐藏且不挤压', async () => {
-    setRowContentWidth(120);
+  it('宽度不足时先隐藏次级工具，核心按钮最后隐藏且不挤压', async () => {
+    setRowContentWidth(100);
     await renderRail();
-    // 136 > 120，先去掉 custom-a，其余仍可见（110 <= 120）
-    expect(visibleIds(container)).toEqual(['new-tab', 'secondary-x', 'fullscreen', 'toggle-panel']);
+    // 110 > 100，先去掉 secondary-x，其余仍可见（84 <= 100）
+    expect(visibleIds(container)).toEqual(['new-tab', 'fullscreen', 'toggle-panel']);
     // 宽度变化由 ResizeObserver 驱动：直接改容器宽度并触发回调
     await act(async () => {
       setRowContentWidth(80);
       triggerResize();
     });
-    // 110 > 80 -> 去掉 secondary-x(84 > 80) -> 去掉 fullscreen -> new-tab + toggle = 58
+    // 84 > 80 -> 去掉 fullscreen -> new-tab + toggle = 58
     expect(visibleIds(container)).toEqual(['new-tab', 'toggle-panel']);
     await act(async () => {
       setRowContentWidth(40);
       triggerResize();
     });
+    // 58 > 40 -> 去掉 new-tab -> toggle = 32
     expect(visibleIds(container)).toEqual(['toggle-panel']);
     await act(async () => {
       setRowContentWidth(20);
@@ -199,7 +198,7 @@ describe('SidePanelHeaderActionRail', () => {
     expect(visibleIds(container)).toEqual([]);
     // 拉宽后重新按顺序出现
     await act(async () => {
-      setRowContentWidth(136);
+      setRowContentWidth(110);
       triggerResize();
     });
     expect(visibleIds(container)).toEqual(actions.map((action) => action.id));
@@ -207,24 +206,24 @@ describe('SidePanelHeaderActionRail', () => {
 
   it('Windows 窗口按钮安全占位计入可用宽度', async () => {
     spacerWidth = 50;
-    // 容器内容宽 200，扣掉占位 50 与间隔 2 后可用 148；总宽 136 仍能全显
+    // 容器内容宽 200，扣掉占位 50 与间隔 2 后可用 148；总宽 110 仍能全显
     setRowContentWidth(200);
     await renderRail();
     expect(visibleIds(container)).toEqual(actions.map((action) => action.id));
 
-    // 可用宽度 136 - 1 = 135：需要隐藏最右边的自定义按钮
+    // 可用宽度 110 - 1 = 109：需要隐藏次级工具按钮
     await act(async () => {
-      spacerWidth = 63;
+      spacerWidth = 89;
       triggerResize();
     });
-    expect(visibleIds(container)).toEqual(['new-tab', 'secondary-x', 'fullscreen', 'toggle-panel']);
+    expect(visibleIds(container)).toEqual(['new-tab', 'fullscreen', 'toggle-panel']);
   });
 
   it('所有动作都是图标按钮并保留 aria-label', async () => {
-    setRowContentWidth(136);
+    setRowContentWidth(110);
     await renderRail();
     const buttons = [...container.querySelectorAll('button')];
-    expect(buttons).toHaveLength(5);
+    expect(buttons).toHaveLength(4);
     for (const button of buttons) {
       expect(button.getAttribute('aria-label')).toBeTruthy();
       expect(button.textContent?.trim()).toBe('icon');
@@ -232,11 +231,11 @@ describe('SidePanelHeaderActionRail', () => {
   });
 
   it('扣除顶栏其他固定占位（如 tab 溢出下拉）后的可用宽度再决定隐藏', async () => {
-    fixedSiblingWidth = 40;
-    // 容器内容宽 160，固定项 40，剩余给动作栏 120；总宽 136 > 120 -> 先隐藏 custom-a
+    fixedSiblingWidth = 60;
+    // 容器内容宽 160，固定项 60，剩余给动作栏 100；总宽 110 > 100 -> 先隐藏 secondary-x
     setRowContentWidth(160);
     await renderRail();
-    expect(visibleIds(container)).toEqual(['new-tab', 'secondary-x', 'fullscreen', 'toggle-panel']);
+    expect(visibleIds(container)).toEqual(['new-tab', 'fullscreen', 'toggle-panel']);
     // 固定项变小后动作重新恢复，证明可用宽度是动态测量的
     await act(async () => {
       fixedSiblingWidth = 0;
@@ -263,7 +262,7 @@ describe('SidePanelHeaderActionRail', () => {
         </div>
       );
     });
-    // 可用宽度应为 200 - 30 = 170 >= 136，不应把 140px 的可滚动标签条当成固定占位扣掉
+    // 可用宽度应为 200 - 30 = 170 >= 110，不应把 140px 的可滚动标签条当成固定占位扣掉
     expect(visibleIds(container)).toEqual(actions.map((action) => action.id));
     // .dv-right-actions-container 应被 ResizeObserver 监听，溢出下拉增删时能触发重算
     const rightActions = container.querySelector('.dv-right-actions-container');
@@ -298,7 +297,7 @@ describe('SidePanelHeaderActionRail', () => {
   });
 
   it('容器被隐藏（display:none 导致 clientWidth/clientHeight 均为 0）时保留上次可见状态，不清空按钮', async () => {
-    setRowContentWidth(136);
+    setRowContentWidth(110);
     await renderRail();
     expect(visibleIds(container)).toEqual(actions.map((action) => action.id));
 
