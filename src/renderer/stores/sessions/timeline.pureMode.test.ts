@@ -1,4 +1,4 @@
-import type { ProjectedMessage } from '@shared/types/agent';
+import type { AgentSessionCustomEntry, ProjectedMessage } from '@shared/types/agent';
 import { describe, expect, it } from 'vitest';
 import { buildTimeline, foldTimeline, type TimelineItem } from './timeline';
 import { thinkingItem, toolItem, userItem } from './timeline.testUtils';
@@ -463,5 +463,327 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     expect(users.map((user) => user.collapsed)).toEqual([true, true, undefined]);
     expect(folded.some((item) => item.kind === 'text' && item.text === 'answer1')).toBe(false);
     expect(folded.some((item) => item.kind === 'text' && item.text === 'answer3')).toBe(true);
+  });
+
+  it('真实消息链路：apply_patch/edit/write/bash/沙箱失败、后台任务提醒与错误行都被纯净裁剪', () => {
+    const msg = (
+      role: string,
+      content: unknown[],
+      timestamp: number,
+      extra: Record<string, unknown> = {}
+    ) => ({ role, content, timestamp, ...extra }) as unknown as ProjectedMessage;
+    const userText = (text: string, timestamp: number) =>
+      msg('user', [{ type: 'text', text }], timestamp);
+    const messages: ProjectedMessage[] = [
+      userText('q1', 1000),
+      msg(
+        'assistant',
+        [
+          { type: 'toolCall', id: 'b1', name: 'bash', arguments: { command: 'false' } },
+          { type: 'toolCall', id: 'b2', name: 'bash', arguments: { command: 'git reset --hard' } },
+          { type: 'toolCall', id: 'p1', name: 'apply_patch', arguments: { input: 'bad' } },
+          { type: 'toolCall', id: 'p2', name: 'apply_patch', arguments: { input: 'bad2' } },
+          { type: 'toolCall', id: 'e1', name: 'edit', arguments: { path: 'a.ts' } },
+          { type: 'toolCall', id: 'w1', name: 'write', arguments: { path: 'b.ts', content: 'x' } },
+          { type: 'toolCall', id: 'c1', name: 'codemode', arguments: { code: 'throw 1' } },
+        ],
+        1100
+      ),
+      msg('toolResult', [{ type: 'text', text: 'Command exited with code 1' }], 1110, {
+        toolCallId: 'b1',
+        toolName: 'bash',
+        isError: true,
+        shellFailure: { kind: 'exit_nonzero', retryable: true, exitCode: 1 },
+      }),
+      msg('toolResult', [{ type: 'text', text: 'warn text' }], 1120, {
+        toolCallId: 'b2',
+        toolName: 'bash',
+        isError: false,
+        dcgWarning: { ruleId: 'core.git:reset-hard', reason: 'warn', severity: 'low' },
+      }),
+      msg('toolResult', [{ type: 'text', text: 'Patch failed.\nError: bad' }], 1130, {
+        toolCallId: 'p1',
+        toolName: 'apply_patch',
+        isError: true,
+        applyPatchOutcome: {
+          status: 'failed',
+          applied: [],
+          failed: ['a.ts'],
+          unattempted: [],
+          uncertain: [],
+          error: 'bad',
+        },
+      }),
+      msg('toolResult', [{ type: 'text', text: 'Patch partial.\nError: part' }], 1140, {
+        toolCallId: 'p2',
+        toolName: 'apply_patch',
+        isError: true,
+        applyPatchOutcome: {
+          status: 'partial',
+          applied: ['ok.ts'],
+          failed: ['bad.ts'],
+          unattempted: [],
+          uncertain: [],
+          error: 'part',
+        },
+      }),
+      msg('toolResult', [{ type: 'text', text: 'edit failed' }], 1150, {
+        toolCallId: 'e1',
+        toolName: 'edit',
+        isError: true,
+      }),
+      msg('toolResult', [{ type: 'text', text: 'write failed' }], 1160, {
+        toolCallId: 'w1',
+        toolName: 'write',
+        isError: true,
+      }),
+      msg('toolResult', [{ type: 'text', text: 'boom' }], 1170, {
+        toolCallId: 'c1',
+        toolName: 'codemode',
+        isError: true,
+      }),
+      userText('<background-task-update>\n后台完成\n</background-task-update>', 1200),
+      msg('assistant', [{ type: 'text', text: 'final1' }], 1300, {
+        errorMessage: 'model exploded',
+      }),
+      userText('q2', 3000),
+      msg('assistant', [{ type: 'text', text: 'final2' }], 3100),
+      userText('q3', 4000),
+      msg('assistant', [{ type: 'text', text: 'final3' }], 4100),
+    ];
+    const entries: AgentSessionCustomEntry[] = [
+      { kind: 'task-wrap-up-nudge', count: 2, at: 1250 },
+      {
+        kind: 'agent-failed',
+        child: {
+          sessionId: 's',
+          generation: 'g',
+          instanceId: 'i',
+          instanceName: 'w',
+          typeKey: 'builtin:worker',
+        },
+        errorCode: 'x',
+        message: 'bad',
+        at: 1260,
+      },
+    ];
+    const built = buildTimeline(messages, false, entries);
+    const folded = foldTimeline(built, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    const rows = folded.map((item) =>
+      item.kind === 'tool'
+        ? `tool:${item.name}:${item.state}`
+        : item.kind === 'session-custom'
+          ? `custom:${item.entry.kind}`
+          : item.kind === 'text'
+            ? `text:${item.text}`
+            : item.kind === 'user'
+              ? `user:${item.text}`
+              : item.kind
+    );
+    expect(rows).toEqual([
+      'user:q1',
+      'text:final1',
+      'user:q2',
+      'text:final2',
+      'user:q3',
+      'text:final3',
+    ]);
+    expect(JSON.stringify(folded)).not.toContain('model exploded');
+    expect(JSON.stringify(folded)).not.toContain('Command exited with code 1');
+    expect(JSON.stringify(folded)).not.toContain('task-wrap-up-nudge');
+    expect(JSON.stringify(folded)).not.toContain('后台完成');
+
+    const plain = foldTimeline(built, false, new Set(), { collapseCompletedActivity: false });
+    const plainJson = JSON.stringify(plain);
+    expect(plainJson).toContain('model exploded');
+    expect(plainJson).toContain('Command exited with code 1');
+    expect(plainJson).toContain('task-wrap-up-nudge');
+    expect(plainJson).toContain('后台完成');
+    expect(plainJson).toContain('Patch partial.');
+  });
+
+  it('提醒轮次聚合行里的旧轮次同样裁掉错误工具、后台任务提醒与完成通知', () => {
+    const injection = (id: string, label: string) =>
+      `<agent-notification>\nReminder ${id} "${label}" is due: you set it yourself with remind_me at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00. The note:\n巡检\n</agent-notification>`;
+    const msg = (
+      role: string,
+      content: unknown[],
+      timestamp: number,
+      extra: Record<string, unknown> = {}
+    ) => ({ role, content, timestamp, ...extra }) as unknown as ProjectedMessage;
+    const messages: ProjectedMessage[] = [
+      msg('user', [{ type: 'text', text: injection('r0000000a', '巡检') }], 1000),
+      msg('assistant', [{ type: 'text', text: '巡检完成1' }], 2000),
+      msg('user', [{ type: 'text', text: injection('r0000000b', '巡检') }], 3000),
+      msg(
+        'assistant',
+        [
+          { type: 'toolCall', id: 'b1', name: 'bash', arguments: { command: 'false' } },
+          { type: 'text', text: '巡检完成2' },
+        ],
+        4000
+      ),
+      msg('toolResult', [{ type: 'text', text: 'Command exited with code 1' }], 4100, {
+        toolCallId: 'b1',
+        toolName: 'bash',
+        isError: true,
+        shellFailure: { kind: 'exit_nonzero', retryable: true, exitCode: 1 },
+      }),
+      msg(
+        'user',
+        [{ type: 'text', text: '<background-task-update>\n后台完成\n</background-task-update>' }],
+        4200
+      ),
+      msg('user', [{ type: 'text', text: 'q2' }], 5000),
+      msg('assistant', [{ type: 'text', text: 'final2' }], 6000),
+    ];
+    const entries: AgentSessionCustomEntry[] = [{ kind: 'task-wrap-up-nudge', count: 2, at: 4150 }];
+    const built = buildTimeline(messages, false, entries);
+    const folded = foldTimeline(built, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    const group = folded.find((item) => item.kind === 'reminder-turns');
+    expect(group?.kind).toBe('reminder-turns');
+    if (group?.kind !== 'reminder-turns') return;
+    expect(group.turns.map((turn) => turn.rows.map((row) => row.kind))).toEqual([
+      ['text'],
+      ['text'],
+    ]);
+    expect(JSON.stringify(group)).not.toContain('Command exited with code 1');
+    expect(JSON.stringify(group)).not.toContain('task-wrap-up-nudge');
+    expect(JSON.stringify(group)).not.toContain('后台完成');
+    // 展开聚合组时，平铺在组外的旧行同样按纯净谓词裁剪
+    const expanded = foldTimeline(built, false, new Set([group.key]), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    expect(expanded.some((item) => item.kind === 'tool' && item.state === 'error')).toBe(false);
+    expect(expanded.some((item) => item.kind === 'session-custom')).toBe(false);
+    expect(expanded.some((item) => item.kind === 'task-note')).toBe(false);
+    expect(expanded.some((item) => item.kind === 'text' && item.text === '巡检完成2')).toBe(true);
+    // 阈值覆盖提醒轮次时保留完整历史
+    const kept = foldTimeline(built, false, new Set(), { pureModeKeepTurns: 8 });
+    expect(JSON.stringify(kept)).toContain('Command exited with code 1');
+    expect(JSON.stringify(kept)).toContain('task-wrap-up-nudge');
+    // 非纯净路径不变
+    const plain = foldTimeline(built, false, new Set());
+    expect(JSON.stringify(plain)).toContain('Command exited with code 1');
+    expect(JSON.stringify(plain)).toContain('task-wrap-up-nudge');
+    expect(JSON.stringify(plain)).toContain('后台完成');
+  });
+
+  it('旧轮次用户行上由宿主搭的后台任务收尾清单在纯净模式下剥掉，保留提问正文', () => {
+    const W = [
+      '<background-tasks-wrap-up>',
+      'These background tasks are still running and you have not said what happens to them:',
+      '- task-1-a: pnpm dev (running 0m)',
+      'Call task_settle once for all of them.',
+      '</background-tasks-wrap-up>',
+    ].join('\n');
+    const msg = (
+      role: string,
+      content: unknown[],
+      timestamp: number,
+      extra: Record<string, unknown> = {}
+    ) => ({ role, content, timestamp, ...extra }) as unknown as ProjectedMessage;
+    const messages: ProjectedMessage[] = [
+      msg('user', [{ type: 'text', text: 'q1' }], 1000),
+      msg('assistant', [{ type: 'text', text: 'final1' }], 2000),
+      msg('user', [{ type: 'text', text: `${W}\n\nnext question` }], 3000),
+      msg('assistant', [{ type: 'text', text: 'final2' }], 4000),
+      msg('user', [{ type: 'text', text: 'q3' }], 5000),
+      msg('assistant', [{ type: 'text', text: 'final3' }], 6000),
+    ];
+    const built = buildTimeline(messages, false, [
+      { kind: 'task-wrap-up-nudge', count: 1, at: 2500 },
+    ]);
+    const folded = foldTimeline(built, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    const users = folded.filter(
+      (item): item is Extract<TimelineItem, { kind: 'user' }> => item.kind === 'user'
+    );
+    const oldQuestion = users.find((user) => user.text.includes('next question'));
+    expect(oldQuestion?.hostTaskWrapUp).toBeUndefined();
+    expect(oldQuestion?.text).toBe('next question');
+    // 非纯净路径保留宿主收尾清单
+    const plain = foldTimeline(built, false, new Set(), { collapseCompletedActivity: false });
+    expect(plain.some((item) => item.kind === 'user' && item.hostTaskWrapUp === true)).toBe(true);
+  });
+
+  it('/skill 块后的后台任务收尾清单同样在纯净旧轮次剥掉，非纯净保留', () => {
+    const text = [
+      '<skill name="demo" location="/tmp/demo.md">\nReferences are relative to /tmp.\n\nbody\n</skill>',
+      '',
+      '<background-tasks-wrap-up>',
+      'These background tasks are still running and you have not said what happens to them:',
+      '- task-1-a: pnpm dev (running 0m)',
+      'Call task_settle once for all of them.',
+      '</background-tasks-wrap-up>',
+      '',
+      'run demo',
+    ].join('\n');
+    const msg = (role: string, content: unknown[], timestamp: number) =>
+      ({ role, content, timestamp }) as unknown as ProjectedMessage;
+    const built = buildTimeline(
+      [
+        msg('user', [{ type: 'text', text: 'q1' }], 1000),
+        msg('assistant', [{ type: 'text', text: 'final1' }], 2000),
+        msg('user', [{ type: 'text', text }], 3000),
+        msg('assistant', [{ type: 'text', text: 'final2' }], 4000),
+        msg('user', [{ type: 'text', text: 'q3' }], 5000),
+        msg('assistant', [{ type: 'text', text: 'final3' }], 6000),
+      ],
+      false,
+      [{ kind: 'task-wrap-up-nudge', count: 1, at: 2500 }]
+    );
+    const folded = foldTimeline(built, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    const oldQuestion = folded.find(
+      (item): item is Extract<TimelineItem, { kind: 'user' }> =>
+        item.kind === 'user' && item.text.includes('run demo')
+    );
+    expect(oldQuestion?.hostTaskWrapUp).toBeUndefined();
+    expect(oldQuestion?.text).not.toContain('background-tasks-wrap-up');
+    expect(oldQuestion?.text).toContain('run demo');
+    expect(oldQuestion?.text).toContain('<skill name="demo"');
+    const plain = foldTimeline(built, false, new Set(), { collapseCompletedActivity: false });
+    expect(plain.some((item) => item.kind === 'user' && item.hostTaskWrapUp === true)).toBe(true);
+  });
+
+  it('自动折叠的旧轮次在纯净模式下也去掉错误/打断行，普通折叠仍保留', () => {
+    const messages = [
+      { role: 'user', entryId: 'u1', content: [{ type: 'text', text: 'q1' }] },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'answer1' }],
+        errorMessage: 'model exploded',
+      },
+      { role: 'user', entryId: 'u2', content: [{ type: 'text', text: 'q2' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'answer2' }] },
+    ] as unknown as ProjectedMessage[];
+    const items = buildTimeline(messages, false);
+    const pure = foldTimeline(items, false, new Set(), {
+      autoCollapseCompletedTurns: true,
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    expect(pure.some((item) => item.kind === 'error')).toBe(false);
+    const collapsed = pure.find(
+      (item): item is Extract<TimelineItem, { kind: 'user' }> => item.kind === 'user'
+    );
+    expect(collapsed?.collapsed).toBe(true);
+    const plain = foldTimeline(items, false, new Set(), {
+      autoCollapseCompletedTurns: true,
+      collapseCompletedActivity: false,
+    });
+    expect(plain.some((item) => item.kind === 'error')).toBe(true);
   });
 });
