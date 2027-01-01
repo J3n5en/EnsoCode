@@ -209,6 +209,7 @@ export function UiStyleOnboarding() {
       )}
     >
       <div
+        data-slot="dialog-popup"
         className={cn(
           'relative flex w-[42.5rem] max-w-[94vw] flex-col gap-4 rounded-2xl border bg-popover p-6 text-popover-foreground shadow-2xl transition-all duration-200',
           peeking && 'scale-[0.97] opacity-5'
