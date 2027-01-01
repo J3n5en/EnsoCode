@@ -41,6 +41,7 @@ import {
   SettingsSegmented,
   SettingsSwitch,
 } from './kit';
+import { SidePanelHeaderButtonsSettings } from './SidePanelHeaderButtonsSettings';
 
 const CHAT_ROLE_LABELS = {
   body: 'Body',
@@ -609,6 +610,7 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
             'Pin buttons in the composer More menu, drag to reorder, and use Edit mode to insert flexible spaces. Unpinned buttons fold into the More menu'
           )}
         />
+        <SidePanelHeaderButtonsSettings />
         <PastedTextMinCharsRow
           value={pastedTextFileMinChars}
           onCommit={setPastedTextFileMinChars}

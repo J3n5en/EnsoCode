@@ -3582,6 +3582,12 @@ export const zhTranslations: Record<string, string> = {
   'Composer toolbar buttons': '输入框工具行按钮',
   'Pin buttons in the composer More menu, drag to reorder, and use Edit mode to insert flexible spaces. Unpinned buttons fold into the More menu':
     '在「更多」菜单里用图钉固定按钮、拖动排序，编辑模式可插入弹性空白。未固定的按钮折叠进「更多」菜单',
+  'Right panel header buttons': '右侧面板顶栏按钮',
+  'Pin panels and plugin views as icon buttons in the right panel header. Use the arrows to change their order; pinned buttons hide before the core buttons when the panel is narrow.':
+    '把面板或插件视图固定为右侧面板顶栏的图标按钮。用箭头调整顺序；面板较窄时固定按钮会先于核心按钮隐藏。',
+  'Pin to header': '固定到顶栏',
+  'Unpin from header': '取消固定',
+  'No header buttons pinned': '还没有固定到顶栏的按钮',
   // 状态栏段名（设置弹层行标签 + 状态栏 hover title 前缀）
   Turns: '轮次',
   Duration: '耗时',

@@ -1,5 +1,6 @@
 import { botBrowserChatId } from '@shared/bots/browser';
 import { resolveSideQuestionTitle } from '@shared/btw';
+import type { SidePanelHeaderBuiltinId } from '@shared/sidePanelHeaderButtons';
 import { nativeCaptionWidthCss } from '@shared/windowControls';
 import type {
   DockviewApi,
@@ -90,6 +91,7 @@ import { setLayoutAnimating, useLayoutAnimationStore } from '@/stores/layoutAnim
 import { useSecretaryStore } from '@/stores/secretary';
 import { useSessionsStore } from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
+import { useSidePanelHeaderButtons } from '@/stores/settings/sidePanelHeaderButtonsStorage';
 import {
   type PinnableSidePanelTab,
   useSidePanelShown,
@@ -128,6 +130,11 @@ import {
   SidePanelHeaderActionRail,
   type SidePanelHeaderActionRailItem,
 } from './sidePanelHeaderActionRail';
+import {
+  buildPinnedSidePanelHeaderTargets,
+  type SidePanelHeaderButtonOpeners,
+  SidePanelPinnedHeaderButton,
+} from './sidePanelHeaderButtons';
 import {
   SidePanelCloseButton,
   SidePanelCollapseButton,
@@ -855,6 +862,8 @@ function SidePanelHeaderActions({
   const secretary = useSecretaryConversation(projectId);
   const secretaryPluginIds = useSecretaryPluginIds();
   const secretaryName = useSecretaryName();
+  const headerButtonSettings = useSidePanelHeaderButtons();
+  const allPluginViews = usePluginViews();
   const isMobile = useIsMobile();
   const parentConv = useSessionsStore((s) =>
     conversationId ? s.conversations[conversationId] : undefined
@@ -916,7 +925,40 @@ function SidePanelHeaderActions({
   // 顶栏行右上角组才显示面板收起按钮（接管窗口顶栏的面板开关）；其余位置由窗口顶栏开关负责。
   const collapsible = titleRow && topRight;
   // 这排按钮只显示图标不显示文字；宽度不足时由 ActionRail 按 tier 依次隐藏。
-  // 当前没有用户自定义/次级工具按钮；后续加进同一排的按钮按 custom/secondary tier 声明即可。
+  // pin 的面板/插件视图按钮归 secondary 档，窄宽时先于 core 按钮隐藏；默认未 pin 时不显示。
+  const availableHeaderBuiltins = new Set<SidePanelHeaderBuiltinId>();
+  if (!secretary) {
+    availableHeaderBuiltins.add('terminal');
+    availableHeaderBuiltins.add('changes');
+    availableHeaderBuiltins.add('files');
+    availableHeaderBuiltins.add('artifacts');
+    if (parentHasMessages) availableHeaderBuiltins.add('btw');
+    if (workflowAvailable) availableHeaderBuiltins.add('workflow');
+  }
+  if (browserAvailable) availableHeaderBuiltins.add('browser');
+  if (secretary) availableHeaderBuiltins.add('secretary');
+  const headerPluginViews = secretary
+    ? secretaryPluginViews(allPluginViews, secretaryPluginIds ?? undefined)
+    : allPluginViews;
+  const headerButtonOpeners: SidePanelHeaderButtonOpeners = {
+    openTerminal: () => addTerminalPanel(containerApi, conversationId, projectId, t('Terminal')),
+    openChanges: () => addChangesPanel(containerApi, conversationId, projectId, t('Changes')),
+    openFiles: () => addFilesPanel(containerApi, conversationId, projectId, t('Files')),
+    openArtifacts: () => addArtifactsPanel(containerApi, conversationId, projectId, t('Artifacts')),
+    openBrowser: () => addBrowserPanel(containerApi, conversationId, projectId, t('Browser')),
+    openBtw: () => addBtwPanel(containerApi, conversationId, projectId, t('Side Question')),
+    openWorkflow: () => addWorkflowPanel(containerApi, conversationId, projectId, t('Workflow')),
+    openSecretary: () => addSecretaryPanel(containerApi, conversationId, projectId, secretaryName),
+    openPluginView: (view) =>
+      addPluginViewPanel(containerApi, conversationId, projectId, view, group),
+  };
+  const pinnedHeaderTargets = buildPinnedSidePanelHeaderTargets({
+    settings: headerButtonSettings,
+    t,
+    availableBuiltins: availableHeaderBuiltins,
+    pluginViews: headerPluginViews,
+    openers: headerButtonOpeners,
+  });
   const actions: SidePanelHeaderActionRailItem[] = [
     {
       id: 'new-tab',
@@ -1009,6 +1051,18 @@ function SidePanelHeaderActions({
         />
       ),
     },
+    ...pinnedHeaderTargets.map((target) => ({
+      id: `pinned:${target.id}`,
+      tier: 'secondary' as const,
+      content: (
+        <SidePanelPinnedHeaderButton
+          id={target.id}
+          label={target.label}
+          icon={target.icon}
+          onClick={target.onClick}
+        />
+      ),
+    })),
     ...(!isMobile
       ? [
           {
