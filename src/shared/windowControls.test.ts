@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   nativeCaptionInsetCss,
+  nativeCaptionWidthCss,
   parseTitleBarAppearance,
   toTitleBarHex,
   windowSurfaceColor,
@@ -17,6 +18,14 @@ describe('nativeCaptionInsetCss', () => {
   it('keeps the calling row own right gap inside the reserved area', () => {
     expect(nativeCaptionInsetCss('1rem')).toBe(
       'calc(100% - env(titlebar-area-width, calc(100% - 138px)) + 1rem)'
+    );
+  });
+});
+
+describe('nativeCaptionWidthCss', () => {
+  it('measures the native caption region from the viewport right edge including x offset', () => {
+    expect(nativeCaptionWidthCss()).toBe(
+      'calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)))'
     );
   });
 });

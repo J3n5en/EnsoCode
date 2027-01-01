@@ -1,32 +1,45 @@
-import { MoreHorizontal, PanelRight, X } from 'lucide-react';
+import { Maximize2, Minimize2, PanelRight, X } from 'lucide-react';
 import { useI18n } from '@/i18n';
 
-/**
- * 顶栏行右上角把 + 与全屏收纳进「…」，hover / 键盘聚焦 / 菜单撑开时才展开。
- * 触屏没有 hover（iOS 还会把首击当 hover 吞掉 click），pointer-coarse 下直接常显。
- */
-export const SIDE_ACTIONS_EXTRA_CLASS =
-  'hidden group-focus-within/side-actions:flex group-hover/side-actions:flex group-data-[expanded]/side-actions:flex pointer-coarse:flex';
-
-/** 顶栏行右上角的收起按钮：平时是「…」，展开时换成面板图标；触屏始终是面板图标，点一次就收起 */
+/** 顶栏行右上角的收起/展开按钮：常显面板图标，只显示图标不显示文字 */
 export function SidePanelCollapseButton({ onClick }: { onClick: () => void }) {
   const { t } = useI18n();
   return (
     <button
       type="button"
-      className="ml-1 flex h-8 w-8 items-center justify-center rounded-md text-foreground transition-colors hover:bg-muted"
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-foreground transition-colors hover:bg-muted"
       onClick={onClick}
       aria-label={t('Toggle side panel')}
       title={t('Toggle side panel')}
     >
-      <MoreHorizontal
-        aria-hidden
-        className="h-4 w-4 group-focus-within/side-actions:hidden group-hover/side-actions:hidden group-data-[expanded]/side-actions:hidden pointer-coarse:hidden"
-      />
-      <PanelRight
-        aria-hidden
-        className="hidden h-4 w-4 group-focus-within/side-actions:block group-hover/side-actions:block group-data-[expanded]/side-actions:block pointer-coarse:block"
-      />
+      <PanelRight aria-hidden className="h-4 w-4" />
+    </button>
+  );
+}
+
+/** 顶栏行右上角的全屏/退出全屏按钮：只显示图标，保留 Tooltip 与 aria-label */
+export function SidePanelFullscreenButton({
+  fullscreen,
+  onClick,
+}: {
+  fullscreen: boolean;
+  onClick: () => void;
+}) {
+  const { t } = useI18n();
+  const label = fullscreen ? t('Exit side panel fullscreen') : t('Expand side panel');
+  return (
+    <button
+      type="button"
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+    >
+      {fullscreen ? (
+        <Minimize2 aria-hidden className="h-3.5 w-3.5" />
+      ) : (
+        <Maximize2 aria-hidden className="h-3.5 w-3.5" />
+      )}
     </button>
   );
 }
@@ -37,7 +50,7 @@ export function SidePanelCloseButton({ onClick }: { onClick: () => void }) {
   return (
     <button
       type="button"
-      className="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-foreground transition-colors hover:bg-muted"
+      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-foreground transition-colors hover:bg-muted"
       onClick={onClick}
       aria-label={t('Close side panel')}
       title={t('Close side panel')}

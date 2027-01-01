@@ -72,4 +72,15 @@ describe('NewTabMenu side questions group', () => {
     });
     expect(onOpenSideQuestion).toHaveBeenCalledWith('sq-1', '冷会话回退细节');
   });
+
+  it('compact 触发按钮只显示图标，保留 Tooltip 与 aria-label', async () => {
+    await act(async () => {
+      root.render(<NewTabMenu compact onNewBtw={vi.fn()} />);
+    });
+    const trigger = container.querySelector('button');
+    expect(trigger?.getAttribute('aria-label')).toBe('New tab');
+    expect(trigger?.getAttribute('title')).toBe('New tab');
+    expect(trigger?.textContent?.trim()).toBe('');
+    expect(trigger?.querySelector('svg.lucide-plus')).not.toBeNull();
+  });
 });
