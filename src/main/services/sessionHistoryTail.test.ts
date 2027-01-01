@@ -7,6 +7,7 @@ import {
   projectParentHistoryAll,
   projectParentHistoryPage,
   projectParentHistoryTail,
+  projectWindow,
   resolveParentHistoryFile,
 } from './sessionHistoryTail';
 
@@ -155,6 +156,19 @@ describe('projectParentHistoryTail', () => {
     expect(tail.messages).toHaveLength(60);
     expect(spy).toHaveBeenCalledTimes(60);
     spy.mockRestore();
+  });
+});
+
+describe('projectWindow 预计算字节预算', () => {
+  it('传入 byteSizes 时按缓存字节数截窗，不再逐条序列化', () => {
+    const big = 'x'.repeat(700_000);
+    const raw = [0, 1, 2].map((i) => ({
+      role: 'user',
+      content: [{ type: 'text', text: `${i}${big}` }],
+      timestamp: i,
+    }));
+    expect(projectWindow(raw, 3).baseIndex).toBe(2);
+    expect(projectWindow(raw, 3, [10, 10, 10]).baseIndex).toBe(0);
   });
 });
 

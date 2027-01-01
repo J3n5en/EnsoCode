@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  messageByteSize,
   resumeSnapshotPayloads,
   SNAPSHOT_BYTE_BUDGET,
   SNAPSHOT_TAIL_MESSAGES,
@@ -57,6 +58,22 @@ describe('snapshot 尾窗', () => {
       messages: [messages[1]],
       baseIndex: 1,
     });
+  });
+
+  it('传入预计算字节数时按缓存值裁剪，不再重新序列化消息', () => {
+    const messages = Array.from({ length: 3 }, () => ({ text: 'x'.repeat(100) }));
+    // 实际每条 JSON 都超过 100 字节；预计算都按 10 字节算时 25 字节预算能放下两条
+    expect(takeSnapshotTail(messages, 3, { bytes: 25 }, [10, 10, 10])).toEqual({
+      messages: messages.slice(1),
+      baseIndex: 1,
+    });
+    expect(messageByteSize(messages[0])).toBeGreaterThan(100);
+  });
+
+  it('预计算字节数缺失的下标回退为现场序列化', () => {
+    const messages = [{ text: 'x'.repeat(100) }, { text: 'y'.repeat(100) }];
+    // 下标 1 没有缓存值，按真实大小（约 110 字节）计入；下标 0 用缓存值 10 字节，合计不超过 150
+    expect(takeSnapshotTail(messages, 2, { bytes: 150 }, [10]).baseIndex).toBe(0);
   });
 });
 
