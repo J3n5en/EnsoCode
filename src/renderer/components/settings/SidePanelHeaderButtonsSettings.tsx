@@ -116,10 +116,7 @@ export function SidePanelHeaderButtonsSettings() {
       )}
       layout="stack"
     >
-      <div
-        data-side-panel-header-buttons-settings=""
-        className="flex flex-col gap-0.5 rounded-lg border border-border/70 bg-background/40 p-1"
-      >
+      <div data-side-panel-header-buttons-settings="" className="mt-1 flex flex-col gap-0.5">
         {pinnedRows.length === 0 ? (
           <p className="px-1.5 py-1 text-[12px] text-muted-foreground">
             {t('No header buttons pinned')}
