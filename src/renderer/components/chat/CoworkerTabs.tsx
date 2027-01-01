@@ -4,6 +4,7 @@ import * as React from 'react';
 import { ChromeRow } from '@/components/app/WindowChrome';
 import { ConversationStatusIndicator } from '@/components/chat/ConversationStatusIndicator';
 import { ConversationTitleEdit } from '@/components/chat/ConversationTitleEdit';
+import { PureModeToggleButton } from '@/components/chat/PureModeToggleButton';
 import { reloadConversationFromMenu } from '@/components/chat/reloadConversationAction';
 import {
   ContextMenu,
@@ -129,6 +130,7 @@ export function CoworkerTabs({
           <Plus className="h-3.5 w-3.5" />
         </button>
       </div>
+      <PureModeToggleButton conversationId={displayedId} />
       {trailing}
       {hiring && <HireCoworkerDialog parentId={parentId} onClose={() => setHiring(false)} />}
     </ChromeRow>

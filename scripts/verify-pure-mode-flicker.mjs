@@ -1,13 +1,20 @@
-// 纯净模式布局稳定性验收（真实 renderer 采样）。
+// 纯净模式布局/闪烁验收（真实 Electron renderer 逐帧采样）。
 // 先起隔离 dev 实例：
-//   ENSO_USER_DATA_DIR=/tmp/enso-pure ENSO_CDP_PORT=9333 xvfb-run -a pnpm dev
+//   Xvfb :99 -screen 0 1440x1000x24
+//   DISPLAY=:99 ENSO_USER_DATA_DIR=/tmp/enso-pure ENSO_CDP_PORT=9333 \
+//     ./node_modules/.bin/electron-vite dev
 // 再跑：
 //   ENSO_CDP_PORT=9333 node scripts/verify-pure-mode-flicker.mjs
 //
+// 逐帧采样（rAF）：每个切换帧都记录可视层（冻结遮罩或真实时间线）的
+// 可见行数、锚点行相对视口偏移、scrollTop/scrollHeight、遮罩是否完整覆盖。
 // 断言：
 // 1) 首次挂载（非虚拟化全量渲染）第一帧就是裁剪态，不出现先展开再收起；
-// 2) 贴底时点会话内纯净模式按钮，开/关两次按钮在视口原位不动；
-// 3) 中段滚动时切全局开关（设置变化），视口顶部锚定行原位不动。
+// 2) session-tabs 的纯净模式 icon 按钮在贴底/中段/顶部即时切换（双向）时：
+//    - 每一帧可视层都有内容、锚点行可见且位置漂移 <= TOLERANCE；
+//    - 冻结遮罩期间必须完整覆盖滚动区，撤掉后真实时间线仍保持锚点；
+//    - 按钮本身在导航栏位置不移动；
+// 3) 中段直接切换全局设置时同样逐帧不跳。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 
@@ -26,6 +33,7 @@ const expression = `(async () => {
   const { default: React } = await import(resources.find((url) => url.includes('/react.js?')));
   const { default: ReactDOM } = await import(resources.find((url) => url.includes('/react-dom_client.js?')));
   const { MessageTimeline } = await import('/components/chat/MessageTimeline.tsx?t=' + Date.now());
+  const { PureModeToggleButton } = await import('/components/chat/PureModeToggleButton.tsx?t=' + Date.now());
   const { buildTimeline } = await import('/stores/sessions/timeline.ts');
   const settings = window.__stores.settings;
   const runId = Date.now();
@@ -80,26 +88,51 @@ const expression = `(async () => {
     for (let i = 0; i < n; i++) await frame();
   };
   const round = (n) => Math.round(n * 10) / 10;
-  const offsetOf = (scroller, el) =>
-    el && el.isConnected ? round(el.getBoundingClientRect().top - scroller.getBoundingClientRect().top) : null;
+  const rectDiff = (a, b) => Math.abs(a - b);
+
   const makeHost = () => {
     const host = document.createElement('div');
     host.style.cssText =
-      'position:fixed;top:0;left:0;z-index:2147483647;width:900px;height:720px;display:flex;flex-direction:column;background:#fff';
+      'position:fixed;top:0;left:0;z-index:2147483646;width:900px;height:720px;display:flex;flex-direction:column;background:#fff';
     document.body.append(host);
     return host;
   };
-  const renderTimeline = async (host, virtualize, conversationId) => {
+
+  const mount = async (host, conversationId, options = {}) => {
     const root = ReactDOM.createRoot(host);
     root.render(
-      React.createElement(MessageTimeline, {
-        items,
-        busy: false,
-        running: false,
-        emptyTitle: 'pure-mode',
-        virtualize,
-        conversationId,
-      })
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          'div',
+          {
+            'data-enso': 'session-tabs',
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              height: '32px',
+              flexShrink: 0,
+              padding: '0 8px',
+              borderBottom: '1px solid #ddd',
+              background: '#fff',
+            },
+          },
+          React.createElement(PureModeToggleButton, { conversationId })
+        ),
+        React.createElement(
+          'div',
+          { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } },
+          React.createElement(MessageTimeline, {
+            items,
+            busy: false,
+            running: false,
+            emptyTitle: 'pure-mode',
+            virtualize: options.virtualize !== false,
+            conversationId,
+          })
+        )
+      )
     );
     return root;
   };
@@ -110,15 +143,11 @@ const expression = `(async () => {
     const root = ReactDOM.createRoot(host);
     const samples = [];
     let live = true;
-    let seen = false;
     const sample = () => {
       if (!live) return;
       const thinking = host.querySelectorAll('[data-enso="thinking"]').length;
       const users = host.querySelectorAll('[data-enso="message-user"]').length;
-      if (users > 0) {
-        seen = true;
-        samples.push({ thinking, users });
-      }
+      if (users > 0) samples.push({ thinking, users });
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
@@ -134,198 +163,242 @@ const expression = `(async () => {
     );
     await frames(8);
     live = false;
-    const first = samples[0] ?? null;
     root.unmount();
     host.remove();
-    return { seen, first, samples: samples.slice(0, 4) };
+    return { seen: samples.length > 0, first: samples[0] ?? null, samples: samples.slice(0, 4) };
   };
 
-  const runToggle = async (label, place) => {
+  const readVisibleLayer = (host, anchorKey, scrollerRect) => {
+    const overlay = document.querySelector('[data-enso="pure-mode-freeze"]');
+    if (overlay) {
+      const inner = overlay.firstElementChild;
+      const ovr = overlay.getBoundingClientRect();
+      const boxes = inner
+        ? [...inner.querySelectorAll('[data-nav-key]')].map((el) => ({
+            key: el.getAttribute('data-nav-key'),
+            rect: el.getBoundingClientRect(),
+          }))
+        : [];
+      const visible = boxes.filter(
+        (b) => b.rect.bottom > ovr.top + 1 && b.rect.top < ovr.bottom - 1 && b.rect.height > 0.5
+      );
+      const anchor = anchorKey ? boxes.find((b) => b.key === anchorKey) : null;
+      const style = window.getComputedStyle(overlay);
+      return {
+        freeze: true,
+        covered:
+          ovr.left <= scrollerRect.left + 1 &&
+          ovr.top <= scrollerRect.top + 1 &&
+          ovr.right >= scrollerRect.right - 1 &&
+          ovr.bottom >= scrollerRect.bottom - 1,
+        opaque: Boolean(style.backgroundColor) && style.backgroundColor !== 'transparent',
+        vis: visible.length,
+        anchorTop: anchor ? round(anchor.rect.top - ovr.top) : null,
+        anchorVisible: anchor
+          ? anchor.rect.bottom > ovr.top + 1 && anchor.rect.top < ovr.bottom - 1
+          : false,
+        scrollTop: inner ? round(inner.scrollTop) : null,
+      };
+    }
+    const scroller = host.querySelector('[data-virtuoso-scroller]');
+    if (!scroller) return null;
+    const vr = scroller.getBoundingClientRect();
+    const boxes = [...scroller.querySelectorAll('[data-nav-key]')].map((el) => ({
+      key: el.getAttribute('data-nav-key'),
+      rect: el.getBoundingClientRect(),
+    }));
+    const visible = boxes.filter(
+      (b) => b.rect.bottom > vr.top + 1 && b.rect.top < vr.bottom - 1 && b.rect.height > 0.5
+    );
+    const anchor = anchorKey ? boxes.find((b) => b.key === anchorKey) : null;
+    return {
+      freeze: false,
+      covered: false,
+      opaque: true,
+      vis: visible.length,
+      anchorTop: anchor ? round(anchor.rect.top - vr.top) : null,
+      anchorVisible: anchor
+        ? anchor.rect.bottom > vr.top + 1 && anchor.rect.top < vr.bottom - 1
+        : false,
+      scrollTop: round(scroller.scrollTop),
+    };
+  };
+
+  const runToggleCase = async (label, place, mode = 'button') => {
+    const convId = 'pure-case-' + label + '-' + runId;
     settings.setState({ pureModeEnabled: true, pureModeKeepTurns: 3 });
     const host = makeHost();
-    const root = await renderTimeline(host, true, 'pure-toggle-' + label + '-' + runId);
+    const root = await mount(host, convId);
     try {
       await frames(90);
-      const scroller = host.querySelector('[data-virtuoso-scroller]');
+      let scroller = host.querySelector('[data-virtuoso-scroller]');
       if (!scroller) throw new Error(label + ': no virtuoso scroller');
-      if (place !== 'bottom') {
-        scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
-        scroller.scrollTop = place;
-        await frames(15);
-      } else {
+      if (place === 'bottom') {
         scroller.scrollTop = scroller.scrollHeight;
-        await frames(10);
+      } else {
+        scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+        scroller.scrollTop = place === 'mid' ? Math.floor(scroller.scrollHeight * 0.35) : place;
       }
-      const buttonAt = () => host.querySelector('[data-enso="pure-mode-toggle"]');
-      const beforeButton = buttonAt();
-      if (!beforeButton) throw new Error(label + ': no pure mode button');
-      const beforeTop = offsetOf(scroller, beforeButton);
+      await frames(15);
+      scroller = host.querySelector('[data-virtuoso-scroller]');
+      const vr0 = scroller.getBoundingClientRect();
+      const visibleBefore = [...scroller.querySelectorAll('[data-nav-key]')]
+        .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+        .filter((b) => b.rect.bottom > vr0.top + 1 && b.rect.top < vr0.bottom - 1 && b.rect.height > 0.5);
+      const anchorRow =
+        visibleBefore
+          .map((b) => ({ el: b.el, rect: b.rect }))
+          .find((b) => b.el.querySelector('[data-enso="message-user"]')) ?? visibleBefore[0];
+      if (!anchorRow) throw new Error(label + ': no visible anchor row');
+      const anchorKey = anchorRow.el.getAttribute('data-nav-key');
+      const baselineTop = round(anchorRow.rect.top - vr0.top);
+      const baselineVis = visibleBefore.length;
+      const button = host.querySelector('[data-enso="session-tabs"] [data-enso="pure-mode-toggle"]');
+      if (!button) throw new Error(label + ': no pure mode button in session-tabs');
+      const buttonRect = button.getBoundingClientRect();
       const samples = [];
       let live = true;
-      let clicked = false;
+      let phase = 'before';
       const sampler = () => {
         if (!live) return;
-        const b = buttonAt();
+        const sc = host.querySelector('[data-virtuoso-scroller]');
+        if (!sc) {
+          samples.push({ phase, layer: null });
+          requestAnimationFrame(sampler);
+          return;
+        }
         samples.push({
-          clicked,
-          st: round(scroller.scrollTop),
-          sh: scroller.scrollHeight,
-          top: offsetOf(scroller, b),
+          phase,
+          layer: readVisibleLayer(host, anchorKey, sc.getBoundingClientRect()),
+          scrollerScrollTop: round(sc.scrollTop),
+          scrollerScrollHeight: sc.scrollHeight,
+          button: (() => {
+            const b = host.querySelector('[data-enso="session-tabs"] [data-enso="pure-mode-toggle"]');
+            if (!b) return null;
+            const rect = b.getBoundingClientRect();
+            return {
+              top: round(rect.top - buttonRect.top),
+              left: round(rect.left - buttonRect.left),
+              pressed: b.getAttribute('aria-pressed'),
+            };
+          })(),
         });
         requestAnimationFrame(sampler);
       };
       requestAnimationFrame(sampler);
       await frame();
-      beforeButton.click();
-      clicked = true;
-      await frames(30);
-      const afterOff = buttonAt();
-      const midTop = offsetOf(scroller, afterOff);
-      // 再切回纯净模式
-      live = false;
-      const samplesBack = [];
-      let liveBack = true;
-      let clickedBack = false;
-      const samplerBack = () => {
-        if (!liveBack) return;
-        const b = buttonAt();
-        samplesBack.push({
-          clicked: clickedBack,
-          st: round(scroller.scrollTop),
-          sh: scroller.scrollHeight,
-          top: offsetOf(scroller, b),
-        });
-        requestAnimationFrame(samplerBack);
+      const toggle = () => {
+        if (mode === 'button') {
+          const b = host.querySelector('[data-enso="session-tabs"] [data-enso="pure-mode-toggle"]');
+          if (!b) throw new Error(label + ': button disappeared');
+          b.click();
+        } else {
+          settings.setState({ pureModeEnabled: !settings.getState().pureModeEnabled });
+        }
       };
-      requestAnimationFrame(samplerBack);
-      await frame();
-      afterOff.click();
-      clickedBack = true;
-      await frames(30);
-      liveBack = false;
+      toggle();
+      phase = 'off';
+      await frames(32);
+      toggle();
+      phase = 'on';
+      await frames(32);
+      live = false;
+      const after = samples.filter((s) => s.phase !== 'before');
+      const visibleFrames = after.filter((s) => s.layer);
+      const drifts = visibleFrames
+        .filter((s) => s.layer.anchorTop !== null)
+        .map((s) => Math.abs(s.layer.anchorTop - baselineTop));
+      const maxDrift = drifts.length ? Math.max(...drifts) : null;
+      const blankFrames = visibleFrames.filter((s) => s.layer.vis === 0).length;
+      const hiddenAnchorFrames = visibleFrames.filter((s) => !s.layer.anchorVisible).length;
+      const freezeFrames = visibleFrames.filter((s) => s.layer.freeze).length;
+      const badCoverFrames = visibleFrames.filter(
+        (s) => s.layer.freeze && (!s.layer.covered || !s.layer.opaque)
+      ).length;
+      const liveFrames = visibleFrames.filter((s) => !s.layer.freeze);
+      const lastLive = liveFrames.slice(-3);
+      const finalScrollTopStable =
+        lastLive.length >= 2 &&
+        lastLive.every((s) => s.scrollerScrollTop === lastLive[lastLive.length - 1].scrollerScrollTop);
+      const buttonDrifts = after
+        .map((s) => s.button)
+        .filter((b) => b !== null)
+        .map((b) => Math.max(Math.abs(b.top), Math.abs(b.left)));
+      const maxButtonDrift = buttonDrifts.length ? Math.max(...buttonDrifts) : null;
+      const firstAfter = visibleFrames.slice(0, 12).map((s) => ({
+        phase: s.phase,
+        layer: s.layer,
+        liveSt: s.scrollerScrollTop,
+        liveSh: s.scrollerScrollHeight,
+        pressed: s.button?.pressed,
+      }));
       return {
         label,
-        beforeTop,
-        midTop,
-        samples: [...samples, ...samplesBack],
-        afterOnTop: offsetOf(scroller, buttonAt()),
+        place,
+        mode,
+        baseline: { vis: baselineVis, anchorTop: baselineTop, anchorKey },
+        frames: visibleFrames.length,
+        freezeFrames,
+        liveFrames: liveFrames.length,
+        maxDrift,
+        blankFrames,
+        hiddenAnchorFrames,
+        badCoverFrames,
+        maxButtonDrift,
+        finalScrollTopStable,
+        lastLive,
+        firstAfter,
       };
     } finally {
       root.unmount();
       host.remove();
+      document.querySelector('[data-enso="pure-mode-freeze"]')?.remove();
     }
   };
 
-  const runSettingsToggleMidScroll = async () => {
+  const runInitialVirtualized = async () => {
     settings.setState({ pureModeEnabled: true, pureModeKeepTurns: 3 });
     const host = makeHost();
-    const root = await renderTimeline(host, true, 'pure-settings-toggle-' + runId);
-    try {
-      await frames(90);
-      const scroller = host.querySelector('[data-virtuoso-scroller]');
-      if (!scroller) throw new Error('settings-toggle: no virtuoso scroller');
-      scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
-      scroller.scrollTop = Math.floor(scroller.scrollHeight * 0.3);
-      await frames(15);
-      const findAnchorRow = () => {
-        const view = scroller.getBoundingClientRect();
-        const rows = [...scroller.querySelectorAll('[data-nav-key]')];
-        const visibleUser = rows.find((row) => {
-          const rect = row.getBoundingClientRect();
-          return (
-            rect.top >= view.top - 2 &&
-            rect.bottom <= view.bottom &&
-            Boolean(row.querySelector('[data-enso="message-user"]'))
-          );
-        });
-        return visibleUser ?? null;
-      };
-      let anchorRow = findAnchorRow();
-      if (!anchorRow) throw new Error('settings-toggle: no visible user row');
-      const rowKey = anchorRow.getAttribute('data-nav-key');
-      // 把锚定用户行贴到视口顶部，保证它是顶部第一条可见行
-      scroller.scrollTop +=
-        anchorRow.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 1;
-      await frames(6);
-      const rowAt = () =>
-        [...scroller.querySelectorAll('[data-nav-key]')].find(
-          (row) => row.getAttribute('data-nav-key') === rowKey
-        ) ?? null;
-      const beforeTop = offsetOf(scroller, rowAt());
-      const samples = [];
-      let live = true;
-      let toggled = false;
-      const sampler = () => {
-        if (!live) return;
-        samples.push({
-          toggled,
-          st: round(scroller.scrollTop),
-          top: offsetOf(scroller, rowAt()),
-        });
-        requestAnimationFrame(sampler);
-      };
-      requestAnimationFrame(sampler);
-      await frame();
-      settings.setState({ pureModeEnabled: false });
-      toggled = true;
-      await frames(30);
-      const offTop = offsetOf(scroller, rowAt());
-      settings.setState({ pureModeEnabled: true });
-      await frames(30);
-      const onTop = offsetOf(scroller, rowAt());
-      live = false;
-      return { rowKey, beforeTop, offTop, onTop, samples };
-    } finally {
-      root.unmount();
-      host.remove();
-    }
-  };
-
-  const runSettingsToggleBottom = async () => {
-    settings.setState({ pureModeEnabled: true, pureModeKeepTurns: 3 });
-    const host = makeHost();
-    const root = await renderTimeline(host, true, 'pure-settings-bottom-' + runId);
-    try {
-      await frames(90);
-      const scroller = host.querySelector('[data-virtuoso-scroller]');
-      if (!scroller) throw new Error('settings-bottom: no virtuoso scroller');
-      scroller.scrollTop = scroller.scrollHeight;
-      await frames(10);
-      const buttonAt = () => host.querySelector('[data-enso="pure-mode-toggle"]');
-      const beforeTop = offsetOf(scroller, buttonAt());
-      const samples = [];
-      let live = true;
-      let toggled = false;
-      const sampler = () => {
-        if (!live) return;
-        samples.push({
-          toggled,
-          st: round(scroller.scrollTop),
-          top: offsetOf(scroller, buttonAt()),
-        });
-        requestAnimationFrame(sampler);
-      };
-      requestAnimationFrame(sampler);
-      await frame();
-      settings.setState({ pureModeEnabled: false });
-      toggled = true;
-      await frames(30);
-      settings.setState({ pureModeEnabled: true });
-      await frames(30);
-      live = false;
-      return { beforeTop, samples };
-    } finally {
-      root.unmount();
-      host.remove();
-    }
+    const root = ReactDOM.createRoot(host);
+    const samples = [];
+    let live = true;
+    const sample = () => {
+      if (!live) return;
+      const sc = host.querySelector('[data-virtuoso-scroller]');
+      const rows = host.querySelectorAll('[data-nav-key]').length;
+      if (sc && rows > 0) samples.push({ rows, sh: sc.scrollHeight, st: Math.round(sc.scrollTop) });
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    root.render(
+      React.createElement(MessageTimeline, {
+        items,
+        busy: false,
+        running: false,
+        emptyTitle: 'pure-mode',
+        virtualize: true,
+        conversationId: 'pure-initial-virtual-' + runId,
+      })
+    );
+    await frames(90);
+    live = false;
+    root.unmount();
+    host.remove();
+    const first = samples[0] ?? null;
+    const final = samples[samples.length - 1] ?? null;
+    return { seen: samples.length > 0, first, final };
   };
 
   try {
     return {
       firstFrame: await runFirstFrame(),
-      toggleBottom: await runToggle('bottom', 'bottom'),
-      settingsToggleBottom: await runSettingsToggleBottom(),
-      settingsToggle: await runSettingsToggleMidScroll(),
+      initialVirtualized: await runInitialVirtualized(),
+      cases: [
+        await runToggleCase('bottom', 'bottom'),
+        await runToggleCase('mid', 'mid'),
+        await runToggleCase('top', 0),
+        await runToggleCase('settings-mid', 'mid', 'settings'),
+      ],
     };
   } finally {
     settings.setState(saved);
@@ -335,7 +408,7 @@ const expression = `(async () => {
 const output = execFileSync(
   process.execPath,
   ['.agents/skills/enso-cdp/scripts/cdp.mjs', 'eval', expression],
-  { encoding: 'utf8', timeout: 120_000 }
+  { encoding: 'utf8', timeout: 180_000 }
 );
 const result = JSON.parse(output);
 console.log(JSON.stringify(result, null, 2));
@@ -349,42 +422,41 @@ assert.equal(
 for (const sample of result.firstFrame.samples) {
   assert.equal(sample.thinking, 3, '首帧后不应出现先展开再收起');
 }
-
-for (const run of [result.toggleBottom]) {
-  const clickedSamples = run.samples.filter((s) => s.clicked && s.top !== null);
-  assert.ok(clickedSamples.length > 4, `${run.label}: 没采到点击后的样本`);
-  const drift = Math.max(...clickedSamples.map((s) => Math.abs(s.top - run.beforeTop)));
-  console.log(`${run.label}: beforeTop=${run.beforeTop} midTop=${run.midTop} maxDrift=${drift}`);
-  assert.ok(drift <= TOLERANCE, `${run.label}: 按钮锚点漂移 ${drift}px > ${TOLERANCE}px`);
-}
-
-const settingsBottomSamples = result.settingsToggleBottom.samples.filter(
-  (s) => s.toggled && s.top !== null
-);
-const settingsBottomDrift = Math.max(
-  ...settingsBottomSamples.map((s) => Math.abs(s.top - result.settingsToggleBottom.beforeTop))
-);
-console.log(`settingsToggleBottom: maxDrift=${settingsBottomDrift}`);
+assert.equal(result.initialVirtualized.seen, true, '虚拟化首帧未渲染内容');
 assert.ok(
-  settingsBottomDrift <= TOLERANCE,
-  `settingsToggleBottom: 按钮锚点漂移 ${settingsBottomDrift}px > ${TOLERANCE}px`
+  result.initialVirtualized.first &&
+    result.initialVirtualized.final &&
+    result.initialVirtualized.first.sh <= result.initialVirtualized.final.sh * 1.15,
+  `虚拟化首帧高度偏大（疑似先展开再裁剪）：${JSON.stringify(result.initialVirtualized)}`
 );
 
-const settingsSamples = result.settingsToggle.samples.filter((s) => s.top !== null);
-const maxSettingsDrift = Math.max(
-  ...settingsSamples.map((s) => Math.abs(s.top - result.settingsToggle.beforeTop))
-);
-console.log(
-  `settingsToggle（中段）: row=${result.settingsToggle.rowKey} beforeTop=${result.settingsToggle.beforeTop} offTop=${result.settingsToggle.offTop} onTop=${result.settingsToggle.onTop} transientMaxDrift=${maxSettingsDrift}`
-);
-assert.ok(
-  Math.abs(result.settingsToggle.offTop - result.settingsToggle.beforeTop) <= TOLERANCE &&
-    Math.abs(result.settingsToggle.onTop - result.settingsToggle.beforeTop) <= TOLERANCE,
-  'settingsToggle（中段）: 切换完成后的锚定位置没有恢复'
-);
-if (maxSettingsDrift > TOLERANCE) {
-  console.log(
-    `WARN：虚拟列表在中段切换全局设置时有 1 帧 ${maxSettingsDrift}px 过渡后恢复（见未验证项）`
+for (const run of result.cases) {
+  const summary = {
+    label: run.label,
+    frames: run.frames,
+    freezeFrames: run.freezeFrames,
+    liveFrames: run.liveFrames,
+    maxDrift: run.maxDrift,
+    blankFrames: run.blankFrames,
+    hiddenAnchorFrames: run.hiddenAnchorFrames,
+    badCoverFrames: run.badCoverFrames,
+    maxButtonDrift: run.maxButtonDrift,
+    finalScrollTopStable: run.finalScrollTopStable,
+  };
+  console.log(JSON.stringify(summary));
+  assert.ok(run.frames > 30, `${run.label}: 采样帧数不足`);
+  assert.equal(run.blankFrames, 0, `${run.label}: 出现空白帧`);
+  assert.equal(run.hiddenAnchorFrames, 0, `${run.label}: 锚点行在可视层消失`);
+  assert.equal(run.badCoverFrames, 0, `${run.label}: 冻结遮罩未完整覆盖或不透明`);
+  assert.ok(
+    run.maxDrift !== null && run.maxDrift <= TOLERANCE,
+    `${run.label}: 可视层锚点漂移 ${run.maxDrift}px > ${TOLERANCE}px`
   );
+  assert.ok(
+    run.maxButtonDrift !== null && run.maxButtonDrift <= TOLERANCE,
+    `${run.label}: 导航栏按钮位置漂移 ${run.maxButtonDrift}px > ${TOLERANCE}px`
+  );
+  assert.ok(run.liveFrames >= 20, `${run.label}: 冻结遮罩没有及时撤掉`);
+  assert.equal(run.finalScrollTopStable, true, `${run.label}: 最终 scrollTop 不稳定`);
 }
-console.log('OK：纯净模式首帧直接裁剪，会话按钮与贴底全局开关切换视口不跳');
+console.log('OK：纯净模式首帧直接裁剪；session-tabs icon 按钮切换与全局开关逐帧无闪烁/无布局跳动');

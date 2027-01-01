@@ -23,7 +23,6 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { flushSync } from 'react-dom';
 import {
   type IndexLocationWithAlign,
   type ListProps,
@@ -82,6 +81,7 @@ import {
   settleThinkingCollapseAnchor,
   type ThinkingCollapseAnchor,
   ThinkingCollapseProvider,
+  type ThinkingCollapseSettleHandle,
 } from './thinkingCollapse';
 import { HoldTimelinePositionContext } from './timelineFollow';
 import { nextTimelineReveal } from './timelineReveal';
@@ -383,13 +383,27 @@ export function MessageTimeline({
     scroller: HTMLElement;
     candidates: { key: string; offset: number }[];
     pinned: boolean;
+    oldKeys: string[];
   } | null>(null);
-  /** 会话内按钮点击时先记下被点行的锚点，供提交前捕获阶段优先采用 */
-  const pendingPureModeAnchorRef = useRef<Omit<
-    NonNullable<typeof pendingPureModeSettleRef.current>,
-    'signature'
-  > | null>(null);
-  const pureModeSettleStopRef = useRef<(() => void) | null>(null);
+  const previousFoldedKeysRef = useRef<string[]>([]);
+  const pureModeSettleStopRef = useRef<ThinkingCollapseSettleHandle | null>(null);
+  /**
+   * 纯净模式切换会增删大量虚拟行，Virtuoso 的估算/测高要跨帧落定；先冻结旧视口遮盖这 1-3 帧，
+   * 等锚点补偿连续稳定后再撤掉，避免中间帧闪动或内容漂移。
+   */
+  const pendingPureModeFreezeRef = useRef<{
+    clone: HTMLElement;
+    rect: { left: number; top: number; width: number; height: number };
+    contentWidth: number;
+    contentHeight: number;
+    scrollTop: number;
+    background: string;
+  } | null>(null);
+  const pureModeOverlayRef = useRef<{
+    overlay: HTMLElement;
+    timeout: number;
+    cleanup: () => void;
+  } | null>(null);
   /** 面板宽度动画期间被压下的「非用户离底」：动画结束后补一次单次贴底 */
   const layoutDriftRef = useRef(false);
   const [activeNavKey, setActiveNavKey] = useState<string | null>(null);
@@ -505,11 +519,7 @@ export function MessageTimeline({
   const storedPureModeOverride = useTurnCollapseStore(
     (s) => s.pureModeByConversation[conversationId ?? '']
   );
-  const [localPureModeOverride, setLocalPureModeOverride] = useState<boolean | null>(null);
-  const pureModeOverride = conversationId
-    ? storedPureModeOverride
-    : (localPureModeOverride ?? undefined);
-  const pureModeActive = pureModeEnabled && (pureModeOverride ?? true);
+  const pureModeActive = pureModeEnabled && (storedPureModeOverride ?? true);
   const pureModeSignature = pureModeActive ? `on:${pureModeKeepTurns}` : 'off';
   // 挂载 / 切会话 / 改开关或时限时算一次快照；之后不随新消息重算，也不起实时计时器
   // biome-ignore lint/correctness/useExhaustiveDependencies: conversationId 是切会话时重算快照的信号
@@ -576,41 +586,6 @@ export function MessageTimeline({
         ? { ...captured, signature: compactionChromeSignature }
         : null;
     }
-  }
-  // 提交前读旧 DOM：纯净模式开关/阈值变化时记下锚点，外部设置切换和会话内按钮共用
-  if (pureModeSignatureRef.current === null) {
-    pureModeSignatureRef.current = pureModeSignature;
-  } else if (pureModeSignatureRef.current !== pureModeSignature) {
-    pureModeSignatureRef.current = pureModeSignature;
-    const explicit = pendingPureModeAnchorRef.current;
-    pendingPureModeAnchorRef.current = null;
-    let captured = explicit;
-    if (!captured) {
-      const scroller = scrollerRef.current;
-      if (scroller && !restorePendingRef.current) {
-        const pinned = atBottomRef.current || isScrolledToEnd(scroller);
-        if (pinned) {
-          captured = { scroller, candidates: [], pinned: true };
-        } else {
-          const viewTop = scroller.getBoundingClientRect().top;
-          const candidates: { key: string; offset: number }[] = [];
-          for (const row of scroller.querySelectorAll<HTMLElement>('[data-nav-key]')) {
-            const rect = row.getBoundingClientRect();
-            if (rect.bottom <= viewTop) continue;
-            const key = row.getAttribute('data-nav-key');
-            if (!key) continue;
-            candidates.push({ key, offset: rect.top - viewTop });
-            if (candidates.length >= 8) break;
-          }
-          if (candidates.length > 0) captured = { scroller, candidates, pinned: false };
-        }
-      }
-    }
-    pendingPureModeSettleRef.current = captured
-      ? { ...captured, signature: pureModeSignature }
-      : null;
-  } else {
-    pendingPureModeAnchorRef.current = null;
   }
   const collapsibleTurns = useMemo(() => {
     if (!turnCollapseEnabled && !pureModeEnabled) return [];
@@ -699,10 +674,8 @@ export function MessageTimeline({
   const rowEpoch = useRef(0);
   /** Virtuoso 最近一次渲染范围的起点（绝对下标）；重挂后作废 */
   const renderedStartRef = useRef<number | null>(null);
-  const rowOrigin = nextTimelineRowOrigin(
-    rowAnchor.current,
-    folded.map((item) => item.key)
-  );
+  const foldedKeys = useMemo(() => folded.map((item) => item.key), [folded]);
+  const rowOrigin = nextTimelineRowOrigin(rowAnchor.current, foldedKeys);
   rowAnchor.current = rowOrigin.anchor;
   if (rowOrigin.remount) {
     rowEpoch.current += 1;
@@ -745,6 +718,67 @@ export function MessageTimeline({
     initialVirtualIndexRef.current && initialVirtualIndexRef.current.epoch === rowEpoch.current
       ? initialVirtualIndexRef.current.value
       : INITIAL_TOP_MOST_ITEM_INDEX;
+  // 提交前读旧 DOM：纯净模式开关/阈值变化时记下锚点，供提交后帧内补偿
+  if (pureModeSignatureRef.current === null) {
+    pureModeSignatureRef.current = pureModeSignature;
+  } else if (pureModeSignatureRef.current !== pureModeSignature) {
+    pureModeSignatureRef.current = pureModeSignature;
+    let captured: Omit<
+      NonNullable<typeof pendingPureModeSettleRef.current>,
+      'signature' | 'oldKeys'
+    > | null = null;
+    const scroller = scrollerRef.current;
+    if (scroller && !restorePendingRef.current) {
+      const pinned = atBottomRef.current || isScrolledToEnd(scroller);
+      const viewTop = scroller.getBoundingClientRect().top;
+      const candidates: { key: string; offset: number }[] = [];
+      for (const row of scroller.querySelectorAll<HTMLElement>('[data-nav-key]')) {
+        const rect = row.getBoundingClientRect();
+        const key = row.getAttribute('data-nav-key');
+        if (rect.bottom <= viewTop || !key) continue;
+        candidates.push({ key, offset: rect.top - viewTop });
+        if (candidates.length >= 16) break;
+      }
+      if (candidates.length > 0) captured = { scroller, candidates, pinned: false };
+      else if (pinned) captured = { scroller, candidates: [], pinned: true };
+    }
+    pendingPureModeSettleRef.current = captured
+      ? { ...captured, signature: pureModeSignature, oldKeys: previousFoldedKeysRef.current }
+      : null;
+    pendingPureModeFreezeRef.current = null;
+    if (captured && virtualize) {
+      // 虚拟列表：先克隆当前可见滚动视口（连同 @container 容器尺寸），提交后在帧内遮住重排
+      const freezeScroller = captured.scroller;
+      const rect = freezeScroller.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const clone = freezeScroller.cloneNode(true) as HTMLElement;
+        clone.removeAttribute('data-virtuoso-scroller');
+        clone.removeAttribute('data-testid');
+        clone.setAttribute('aria-hidden', 'true');
+        clone.setAttribute('inert', '');
+        clone.querySelectorAll('[id]').forEach((node) => {
+          node.removeAttribute('id');
+        });
+        let background = '';
+        for (let node: HTMLElement | null = freezeScroller; node; node = node.parentElement) {
+          const color = window.getComputedStyle(node).backgroundColor;
+          if (color && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)') {
+            background = color;
+            break;
+          }
+        }
+        pendingPureModeFreezeRef.current = {
+          clone,
+          rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+          contentWidth: freezeScroller.clientWidth,
+          contentHeight: freezeScroller.clientHeight,
+          scrollTop: freezeScroller.scrollTop,
+          background: background || 'var(--background, #fff)',
+        };
+      }
+    }
+  }
+  previousFoldedKeysRef.current = foldedKeys;
   /** 行 key → 轮次标识。折叠态按轮次标识存：老代轮次的行 key 会随上滑翻页重新编号 */
   const turnIdByRow = useMemo(() => {
     const map = new Map<string, string>();
@@ -927,6 +961,13 @@ export function MessageTimeline({
       compactionSettleStopRef.current = null;
       pureModeSettleStopRef.current?.();
       pureModeSettleStopRef.current = null;
+      const overlay = pureModeOverlayRef.current;
+      if (overlay) {
+        pureModeOverlayRef.current = null;
+        window.clearTimeout(overlay.timeout);
+        overlay.cleanup();
+        overlay.overlay.remove();
+      }
     },
     []
   );
@@ -1051,6 +1092,14 @@ export function MessageTimeline({
       setAtBottom(atBottomRef.current);
     }, holdMs);
   }, []);
+  const clearPureModeOverlay = useCallback(() => {
+    const current = pureModeOverlayRef.current;
+    if (!current) return;
+    pureModeOverlayRef.current = null;
+    window.clearTimeout(current.timeout);
+    current.cleanup();
+    current.overlay.remove();
+  }, []);
   useLayoutEffect(() => {
     const pending = pendingCompactionSettleRef.current;
     if (!pending || pending.signature !== compactionChromeSignature) return;
@@ -1069,56 +1118,139 @@ export function MessageTimeline({
     pendingPureModeSettleRef.current = null;
     pureModeSettleStopRef.current?.();
     const scroller = scrollerRef.current ?? pending.scroller;
-    if (pending.pinned) {
+    const freeze = pendingPureModeFreezeRef.current;
+    pendingPureModeFreezeRef.current = null;
+    clearPureModeOverlay();
+    const settleOptions = freeze ? { onSettled: clearPureModeOverlay } : undefined;
+    if (freeze) {
+      const overlay = scroller.ownerDocument.createElement('div');
+      overlay.setAttribute('data-enso', 'pure-mode-freeze');
+      overlay.setAttribute('aria-hidden', 'true');
+      Object.assign(overlay.style, {
+        position: 'fixed',
+        left: `${freeze.rect.left}px`,
+        top: `${freeze.rect.top}px`,
+        width: `${freeze.rect.width}px`,
+        height: `${freeze.rect.height}px`,
+        zIndex: '2147483000',
+        overflow: 'hidden',
+        pointerEvents: 'none',
+        containerType: 'inline-size',
+        background: freeze.background,
+      });
+      const inner = freeze.clone;
+      Object.assign(inner.style, {
+        position: 'absolute',
+        left: '0',
+        top: '0',
+        width: `${freeze.contentWidth}px`,
+        height: `${freeze.contentHeight}px`,
+        margin: '0',
+        overflow: 'hidden',
+        pointerEvents: 'none',
+      });
+      overlay.append(inner);
+      scroller.ownerDocument.body.append(overlay);
+      inner.scrollTop = freeze.scrollTop;
+      const onUser = () => clearPureModeOverlay();
+      scroller.addEventListener('wheel', onUser, { passive: true, once: true });
+      scroller.addEventListener('touchstart', onUser, { passive: true, once: true });
+      pureModeOverlayRef.current = {
+        overlay,
+        timeout: window.setTimeout(clearPureModeOverlay, 350),
+        cleanup: () => {
+          scroller.removeEventListener('wheel', onUser);
+          scroller.removeEventListener('touchstart', onUser);
+        },
+      };
+    }
+    if (pending.pinned && pending.candidates.length === 0) {
       holdPosition();
       pureModeSettleStopRef.current = settleThinkingCollapseAnchor(
         { scroller, offset: 0, pinned: true },
-        scroller
+        scroller,
+        undefined,
+        settleOptions
       );
       return;
     }
     holdPosition();
-    if (virtualize) {
-      for (const candidate of pending.candidates) {
-        const index = folded.findIndex((item) => item.key === candidate.key);
-        if (index < 0) continue;
-        virtuosoRef.current?.scrollToIndex({
-          index: virtuosoScrollIndex(firstItemIndex, index),
-          align: 'start',
-          offset: -candidate.offset,
-        });
-        // scrollToIndex 首次按估算行高落点，Virtuoso 量完真实行高后还会再校一次；
-        // 用同一套锚点补偿观察器在行出现/高度变化时把它钉回原视口偏移。
-        const findRow = () =>
-          [...scroller.querySelectorAll<HTMLElement>('[data-nav-key]')].find(
-            (row) => row.getAttribute('data-nav-key') === candidate.key
-          ) ?? null;
-        pureModeSettleStopRef.current = settleThinkingCollapseAnchor(
-          { scroller, offset: candidate.offset, pinned: false, clampOffscreen: false },
-          scroller.ownerDocument.createElement('div'),
-          findRow
-        );
-        // 程序滚动后立刻通知 Virtuoso 重算可见范围，别等下一帧原生的 scroll 事件
-        notifyScrollerScroll(scroller);
-        return;
+    const indexByKey = new Map(foldedKeys.map((key, index) => [key, index]));
+    let candidate = pending.candidates.find((entry) => indexByKey.has(entry.key));
+    if (!candidate) {
+      const oldKeys = pending.oldKeys;
+      const oldIndexByKey = new Map(oldKeys.map((key, index) => [key, index]));
+      let fallbackKey: string | null = null;
+      for (const entry of pending.candidates) {
+        const oldIndex = oldIndexByKey.get(entry.key);
+        if (oldIndex === undefined) continue;
+        for (let i = oldIndex + 1; i < oldKeys.length && !fallbackKey; i++) {
+          if (indexByKey.has(oldKeys[i])) fallbackKey = oldKeys[i];
+        }
+        for (let i = oldIndex - 1; i >= 0 && !fallbackKey; i--) {
+          if (indexByKey.has(oldKeys[i])) fallbackKey = oldKeys[i];
+        }
+        if (fallbackKey) break;
       }
-      return;
+      if (fallbackKey) candidate = { key: fallbackKey, offset: 16 };
     }
-    for (const candidate of pending.candidates) {
-      const findRow = () =>
-        [...scroller.querySelectorAll<HTMLElement>('[data-nav-key]')].find(
-          (row) => row.getAttribute('data-nav-key') === candidate.key
-        ) ?? null;
-      const row = findRow();
-      if (!row) continue;
+    if (!candidate) {
       pureModeSettleStopRef.current = settleThinkingCollapseAnchor(
-        { scroller, offset: candidate.offset, pinned: false, clampOffscreen: false },
-        row,
-        findRow
+        { scroller, offset: 0, pinned: true },
+        scroller,
+        undefined,
+        settleOptions
       );
       return;
     }
-  }, [pureModeSignature, holdPosition, folded, virtualize, firstItemIndex]);
+    const targetKey = candidate.key;
+    const targetOffset = candidate.offset;
+    const targetIndex = indexByKey.get(targetKey) ?? -1;
+    const findRow = () =>
+      [...scroller.querySelectorAll<HTMLElement>('[data-nav-key]')].find(
+        (row) => row.getAttribute('data-nav-key') === targetKey
+      ) ?? null;
+    if (virtualize) {
+      let lastScrollCall = 0;
+      const requestScroll = () => {
+        if (targetIndex < 0) return;
+        const now = Date.now();
+        if (now - lastScrollCall < 80) return;
+        lastScrollCall = now;
+        virtuosoRef.current?.scrollToIndex({
+          index: virtuosoScrollIndex(firstItemIndex, targetIndex),
+          align: 'start',
+          offset: -targetOffset,
+        });
+      };
+      const row = findRow();
+      pureModeSettleStopRef.current = settleThinkingCollapseAnchor(
+        { scroller, offset: targetOffset, pinned: false, clampOffscreen: false },
+        row ?? scroller.ownerDocument.createElement('div'),
+        findRow,
+        { ...settleOptions, onMissing: requestScroll }
+      );
+      if (!row) requestScroll();
+      notifyScrollerScroll(scroller);
+      return;
+    }
+    const row = findRow();
+    if (row) {
+      pureModeSettleStopRef.current = settleThinkingCollapseAnchor(
+        { scroller, offset: targetOffset, pinned: false, clampOffscreen: false },
+        row,
+        findRow,
+        settleOptions
+      );
+    }
+  }, [
+    pureModeSignature,
+    holdPosition,
+    foldedKeys,
+    virtualize,
+    firstItemIndex,
+    clearPureModeOverlay,
+  ]);
   const toggleAllTurns = () => {
     const { keys, allCollapsed, lastKey } = turnCollapseAllRef.current;
     if (keys.length === 0) return;
@@ -1129,43 +1261,6 @@ export function MessageTimeline({
       : null;
     setTurnsCollapsed(keys, !allCollapsed);
   };
-  const setPureModeOverride = useCallback(
-    (enabled: boolean) => {
-      if (conversationId) {
-        useTurnCollapseStore.getState().setPureMode(conversationId, enabled);
-        return;
-      }
-      setLocalPureModeOverride(enabled);
-    },
-    [conversationId]
-  );
-  /**
-   * 会话内即时切换纯净模式：沿用行内展开收起那套锚点补偿（暂停贴底 + flushSync + 帧内补齐），
-   * 切完把被点按钮留在视口原位，不把上方裁剪/恢复掉的高度直接推给用户。
-   */
-  const togglePureMode = (head: HTMLElement) => {
-    const row = (head.closest('[data-nav-key]') as HTMLElement | null) ?? head;
-    const rowKey = row.getAttribute('data-nav-key');
-    const scroller = scrollerRef.current;
-    const pinned = !!scroller && (atBottomRef.current || isScrolledToEnd(scroller));
-    if (scroller && pinned) {
-      pendingPureModeAnchorRef.current = { scroller, candidates: [], pinned: true };
-    } else if (scroller && rowKey) {
-      pendingPureModeAnchorRef.current = {
-        scroller,
-        candidates: [
-          {
-            key: rowKey,
-            offset: row.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
-          },
-        ],
-        pinned: false,
-      };
-    }
-    markUserScroll();
-    flushSync(() => setPureModeOverride(!pureModeActive));
-  };
-
   /*
    * 全量渲染下的跟随：内容常在提交之后才继续长高（markdown 渲染、代码高亮、图片），
    * 只在数据变化时贴一次会漏掉这部分，一旦漏出超过贴底阈值就判定为“用户已上滚”，
@@ -1554,9 +1649,6 @@ export function MessageTimeline({
                 allTurnsCollapsed={showTurnCollapseAll ? allTurnsCollapsed : undefined}
                 onToggleAllTurns={toggleAllTurns}
                 onCollapseGroups={collapseAllGroups}
-                pureModeEnabled={pureModeEnabled}
-                pureModeActive={pureModeActive}
-                onTogglePureMode={togglePureMode}
               />
             </ImageViewBulkContext.Provider>
             {imagesCollapsed !== undefined && (
@@ -1579,9 +1671,6 @@ export function MessageTimeline({
             onToggleAllTurns={toggleAllTurns}
             conversationId={conversationId}
             onCollapseGroups={collapseAllGroups}
-            pureModeEnabled={pureModeEnabled}
-            pureModeActive={pureModeActive}
-            onTogglePureMode={togglePureMode}
           />
         )}
       </div>
@@ -1806,6 +1895,7 @@ export function MessageTimeline({
                 // Virtuoso 的 SIZE_INCREASED 自动贴底只看 followOutput 是否为 false，不调用函数返回值；
                 // 暂停贴底必须传 false，否则异步长高（工具详情懒加载）仍会把被点行滚走。
                 followOutput={positionHeld ? false : followChatOutput}
+                totalListHeightChanged={() => pureModeSettleStopRef.current?.kick()}
                 atBottomThreshold={AT_BOTTOM_THRESHOLD}
                 atBottomStateChange={(value) => {
                   // 少量长消息按估算行高能装进视口，会先报贴底再报离底，照做就把用户拉回底部

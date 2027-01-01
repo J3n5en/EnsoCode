@@ -73,6 +73,15 @@ export function notifyScrollerScroll(scroller: HTMLElement): void {
   }
 }
 
+export interface ThinkingCollapseSettleOptions {
+  /** 锚点行暂时被虚拟化收走时回调，让调用方按新列表下标重新滚回视野 */
+  onMissing?: () => void;
+  /** 连续两次 apply 都没再移动，说明锚点已稳，可用于撤掉过渡遮罩 */
+  onSettled?: () => void;
+}
+
+export type ThinkingCollapseSettleHandle = (() => void) & { kick: () => void };
+
 /** 最近的滚动容器；Virtuoso 的滚动容器优先 */
 export function findScrollContainer(element: HTMLElement): HTMLElement | null {
   let current = element.parentElement;
@@ -114,12 +123,15 @@ export function captureThinkingCollapseAnchor(
 export function settleThinkingCollapseAnchor(
   anchor: ThinkingCollapseAnchor,
   head: HTMLElement,
-  relocate?: () => HTMLElement | null
-): () => void {
+  relocate?: () => HTMLElement | null,
+  options?: ThinkingCollapseSettleOptions
+): ThinkingCollapseSettleHandle {
   const { scroller } = anchor;
   const deadline = Date.now() + SETTLE_MS;
   let frames = SETTLE_FRAMES;
   let finished = false;
+  let stableTicks = 0;
+  let settledNotified = false;
   let observer: ResizeObserver | null = null;
   const stop = () => {
     if (finished) return;
@@ -144,7 +156,11 @@ export function settleThinkingCollapseAnchor(
       stop();
       return false;
     }
-    if (!current) return true;
+    if (!current) {
+      stableTicks = 0;
+      options?.onMissing?.();
+      return true;
+    }
     const target = thinkingCollapseScrollTop({
       offset: anchor.offset,
       currentOffset: current.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
@@ -159,6 +175,13 @@ export function settleThinkingCollapseAnchor(
       scroller.scrollTop = target;
       // 同步通知虚拟列表刷新可见范围，避免程序改 scrollTop 后要等下一帧 scroll 事件才重算 range
       notifyScrollerScroll(scroller);
+      stableTicks = 0;
+    } else {
+      stableTicks += 1;
+      if (stableTicks >= 2 && !settledNotified) {
+        settledNotified = true;
+        options?.onSettled?.();
+      }
     }
     return true;
   };
@@ -186,7 +209,11 @@ export function settleThinkingCollapseAnchor(
   }
   // 同一次 layout effect 里先落一次：第一帧就已经是折叠后的正确位置
   pump();
-  return stop;
+  const handle = stop as ThinkingCollapseSettleHandle;
+  handle.kick = () => {
+    if (!finished) apply();
+  };
+  return handle;
 }
 
 /** 撑起内容高度的那层：虚拟化时是 Virtuoso 的列表容器，全量渲染时是滚动容器的内容层 */
