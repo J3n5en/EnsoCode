@@ -609,6 +609,40 @@ describe('旧 boolean 数据迁移与合并', () => {
     expect(merged.pureModeByConversation).toEqual({ c1: false });
     expect(merged.recent).toEqual(['c1']);
   });
+
+  it('冷启动水合沿用已保存的永不过期设置，不因 settings 尚未水合而按默认 30 天误删', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 60 * 24 * 60 * 60 * 1000;
+      vi.setSystemTime(now);
+      configureTurnCollapseRetention(0);
+      storage.set(
+        'enso-turn-collapse',
+        JSON.stringify({
+          state: {
+            byConversation: {
+              c1: {
+                ancient: { collapsed: true, source: 'manual', updatedAt: 1000 },
+              },
+            },
+            toolRowsByConversation: {},
+            pureModeByConversation: {},
+            recent: ['c1'],
+          },
+          version: 1,
+        })
+      );
+      vi.resetModules();
+      const reloaded = await import('./turnCollapse');
+      expect(reloaded.currentTurnCollapseRetentionDays()).toBe(0);
+      expect(reloaded.useTurnCollapseStore.getState().byConversation.c1?.ancient).toMatchObject({
+        collapsed: true,
+        source: 'manual',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('已不存在轮次覆盖清理', () => {

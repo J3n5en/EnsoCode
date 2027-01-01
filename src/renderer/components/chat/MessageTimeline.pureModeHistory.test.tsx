@@ -465,6 +465,88 @@ describe('纯净模式历史阅读（虚拟化）', () => {
     expect(useTurnCollapseStore.getState().byConversation.c1).toBeUndefined();
   });
 
+  it('纯模式无过程行旧轮不显示无效折叠按钮，也不阻塞全部收起/展开切换', async () => {
+    settings.pureModeKeepTurns = 1;
+    settings.autoCollapseTurns = true;
+    const plainOldTurn: TimelineItem[] = [
+      { ...userItem('u1'), canCollapse: true },
+      namedText('finalu1', 'plain answer 1'),
+    ];
+    const recentTurn: TimelineItem[] = [
+      { ...userItem('u2'), canCollapse: true },
+      thinkingItem('thinku2'),
+      namedText('finalu2', 'answer 2'),
+    ];
+    await renderTimeline({
+      virtualize: false,
+      items: [...plainOldTurn, ...recentTurn],
+    });
+    // u1 落在纯裁剪阈值外且没有可裁过程行：不能再给它挂无效的单轮收起 footer
+    const footers = container.querySelectorAll<HTMLButtonElement>('[data-enso="turn-collapse"]');
+    expect(footers.length).toBe(1);
+
+    const bulk = () =>
+      container.querySelector<HTMLButtonElement>('[data-enso="turn-collapse-all"]');
+    expect(bulk()?.textContent).toContain('Collapse all');
+    await act(async () => bulk()?.click());
+    // 只收起最近完整轮 u2，不给 u1 写无效覆盖，且批量按钮正确切到「全部展开」
+    expect(renderedKeys()).toContain('finalu1');
+    expect(renderedKeys()).not.toContain('finalu2');
+    expect(useTurnCollapseStore.getState().byConversation.c1?.u1).toBeUndefined();
+    expect(bulk()?.textContent).toContain('Expand all');
+  });
+
+  it('跳转到已手动 pureExpanded 轮次内不可揭示行时，不覆盖 manual 来源降级成临时展开', async () => {
+    settings.pureModeKeepTurns = 1;
+    const failedBash: TimelineItem = {
+      kind: 'tool',
+      key: 'failed-bash-1',
+      name: 'bash',
+      summary: 'false',
+      output: 'Command exited with code 1',
+      state: 'error',
+      edits: null,
+      writeContent: null,
+      todos: null,
+      durationMs: 10,
+      agentMeta: null,
+    };
+    const timelineRef = createRef<MessageTimelineHandle>();
+    await act(async () => {
+      root.render(
+        createElement(MessageTimeline, {
+          ref: timelineRef,
+          items: [
+            { ...userItem('u1'), canCollapse: true },
+            thinkingItem('thinku1'),
+            failedBash,
+            namedText('finalu1', 'answer 1'),
+            ...turnRows('2'),
+          ],
+          busy: false,
+          running: false,
+          emptyTitle: 'Project',
+          virtualize: true,
+          conversationId: 'c1',
+        })
+      );
+    });
+    await act(async () =>
+      useTurnCollapseStore.getState().setTurnCollapsed('c1', 'u1', false, 'manual')
+    );
+    const readU1 = () =>
+      ((virtuoso.props?.data as TimelineItem[]) ?? []).find(
+        (item): item is Extract<TimelineItem, { kind: 'user' }> =>
+          item.kind === 'user' && item.key === 'u1'
+      );
+    expect(readU1()?.pureExpanded).toBe(true);
+    await act(async () => timelineRef.current?.scrollToKey('failed-bash-1'));
+    // 仍保持 manual 的 pureExpanded，不被临时展开降级
+    expect(renderedKeys()).toContain('thinku1');
+    expect(readU1()?.pureExpanded).toBe(true);
+    expect(readU1()?.pureJumpExpanded).toBeUndefined();
+  });
+
   it('用户离底阅读时新轮到达暂缓裁剪边界前移，回底后再前进', async () => {
     settings.pureModeKeepTurns = 2;
     const base = [...turnRows('1'), ...turnRows('2'), ...turnRows('3'), ...turnRows('4')];

@@ -48,6 +48,7 @@ import {
 } from '@/stores/sessions/timeline';
 import { useSettingsStore } from '@/stores/settings';
 import {
+  isManualTurnExpansion,
   readAutoCollapseFirstPaint,
   readAutoCollapseOldTurnsFirstPaint,
   readPureModeFirstPaint,
@@ -288,6 +289,14 @@ interface TurnSpans {
 const NO_TURN_SPANS: TurnSpans = { owners: new Map(), ends: new Map() };
 const EMPTY_JUMP_TURN_IDS: ReadonlySet<string> = new Set();
 
+/** 纯模式已接管且当前未展开的旧轮（含无过程行可裁的纯问答旧轮）：不可再按自动折叠收起 */
+function isPureStaticTurn(item: Extract<TimelineItem, { kind: 'user' }>): boolean {
+  return (
+    item.pureTrimmed === true ||
+    (item.pureManaged === true && item.pureExpanded !== true && item.pureJumpExpanded !== true)
+  );
+}
+
 /** 找 key 所在的折叠后行下标；展开工具组里的子行归到组头，提醒聚合里的行不可直接跳 */
 function foldedIndexForKey(folded: TimelineItem[], key: string): number {
   const direct = folded.findIndex((item) => item.kind !== 'reminder-turns' && item.key === key);
@@ -307,14 +316,14 @@ function expandedCollapsibleTurns(folded: TimelineItem[]): TurnSpans {
     if (turn && last) ends.set(last, turn);
   };
   for (const item of folded) {
-    if (item.kind === 'user' || item.kind === 'reminder-turns') {
-      // 提醒聚合行自己就是一轮的边界：它和展开后的内容不属于上面的轮次
+    if (item.kind === 'user' || item.kind === 'reminder-turns' || item.kind === 'plugin-message') {
+      // 提醒聚合行与插件投递都是独立轮次边界：它们和回复不属于上面的 user 轮
       close();
       turn =
         item.kind === 'user' &&
         !item.collapsed &&
         item.canCollapse === true &&
-        item.pureTrimmed !== true
+        !isPureStaticTurn(item)
           ? item.key
           : null;
       last = null;
@@ -633,7 +642,9 @@ export function MessageTimeline({
     if (jumpExpandedTurnIds.size === 0) return turnOverrides;
     const map = new Map(turnOverrides);
     for (const turnId of jumpExpandedTurnIds) {
-      map.set(turnId, { collapsed: false, source: 'jump', updatedAt: 0 });
+      if (!isManualTurnExpansion(map.get(turnId))) {
+        map.set(turnId, { collapsed: false, source: 'jump', updatedAt: 0 });
+      }
     }
     return map;
   }, [jumpExpandedTurnIds, turnOverrides]);
@@ -770,7 +781,7 @@ export function MessageTimeline({
     for (let i = 0; i < folded.length; i++) {
       const item = folded[i];
       if (item.kind !== 'user' || item.canCollapse !== true || item.deliveryState) continue;
-      if (item.pureTrimmed === true) continue;
+      if (isPureStaticTurn(item)) continue;
       if (running && i === lastUserIndex) continue;
       turns.push(item);
     }
@@ -1247,7 +1258,7 @@ export function MessageTimeline({
         item.kind === 'user' && item.key === key
     );
     // 纯净展开/跳转临时展开的收起回到纯裁剪，不写成折叠条把结论藏掉
-    if (row && (row.pureExpanded || row.pureJumpExpanded || row.pureTrimmed)) {
+    if (row && (row.pureManaged || row.pureExpanded || row.pureJumpExpanded || row.pureTrimmed)) {
       setTurnCollapsed(key, null);
       return;
     }
@@ -1570,7 +1581,10 @@ export function MessageTimeline({
           (row): row is Extract<TimelineItem, { kind: 'user' }> =>
             row.kind === 'user' && row.key === key
         );
-        if (item && (item.pureTrimmed || item.pureExpanded || item.pureJumpExpanded)) {
+        if (
+          item &&
+          (item.pureManaged || item.pureTrimmed || item.pureExpanded || item.pureJumpExpanded)
+        ) {
           pureKeys.push(key);
         } else {
           normalKeys.push(key);
@@ -1738,7 +1752,12 @@ export function MessageTimeline({
           )
         : false;
       const needsTemporaryExpand = Boolean(turnKey) && !targetIsTurnKey && !targetInTurnRows;
-      if (needsTemporaryExpand && turnKey && !jumpExpandedTurnIds.has(turnKey)) {
+      if (
+        needsTemporaryExpand &&
+        turnKey &&
+        !jumpExpandedTurnIds.has(turnKey) &&
+        !isManualTurnExpansion(turnOverrides.get(turnKey))
+      ) {
         updateJumpExpanded([turnKey], true);
         pendingJumpRef.current = key;
         if (!reminderGroup.expanded) toggleGroup(reminderGroup.key);
@@ -1771,8 +1790,11 @@ export function MessageTimeline({
       return;
     }
     const targetTurnId = owner.kind === 'plugin' ? owner.pluginKey : owner.turnId;
-    if (jumpExpandedTurnIds.has(targetTurnId)) {
-      // 已临时展开仍找不到目标（例如失败 shell 行被纯裁剪过滤）：明确 no-op，不留下悬挂 pending
+    if (
+      jumpExpandedTurnIds.has(targetTurnId) ||
+      isManualTurnExpansion(turnOverrides.get(targetTurnId))
+    ) {
+      // 已展开仍找不到目标（例如失败 shell 行被纯裁剪过滤）：明确 no-op，不覆盖 manual 也不留悬挂 pending
       pendingJumpRef.current = null;
       return;
     }

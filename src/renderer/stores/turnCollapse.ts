@@ -2,6 +2,7 @@ import { normalizeAutoCollapseOldTurnsHours } from '@shared/autoCollapseOldTurns
 import { normalizePureModeKeepTurns, type PureModeKeepTurns } from '@shared/pureMode';
 import {
   DEFAULT_TURN_COLLAPSE_RETENTION_DAYS,
+  isTurnCollapseRetentionDays,
   normalizeTurnCollapseRetentionDays,
   type TurnCollapseRetentionDays,
   turnCollapseRetentionMs,
@@ -47,6 +48,7 @@ const STORE_NAME = 'enso-turn-collapse';
 const AUTO_COLLAPSE_FIRST_PAINT_KEY = 'enso-auto-collapse-turns';
 const AUTO_COLLAPSE_OLD_TURNS_FIRST_PAINT_KEY = 'enso-auto-collapse-old-turns';
 const PURE_MODE_FIRST_PAINT_KEY = 'enso-pure-mode';
+const TURN_COLLAPSE_RETENTION_FIRST_PAINT_KEY = 'enso-turn-collapse-retention';
 
 export const EMPTY_TURN_OVERRIDES: ReadonlyMap<string, TurnCollapseOverride> = new Map();
 
@@ -351,6 +353,24 @@ const quietStorage: StateStorage = {
   },
 };
 
+/** 轮次折叠覆盖保留时长的启动镜像：settings 异步水合前先按用户已保存的保留时长做冷启动合并。 */
+export function readTurnCollapseRetentionFirstPaint(): TurnCollapseRetentionDays | null {
+  const raw = safeLocalStorage().getItem(TURN_COLLAPSE_RETENTION_FIRST_PAINT_KEY);
+  if (raw === null || raw.trim() === '') return null;
+  const parsed = Number(raw);
+  return isTurnCollapseRetentionDays(parsed) ? parsed : null;
+}
+
+export function writeTurnCollapseRetentionFirstPaint(days: TurnCollapseRetentionDays): void {
+  quietStorage.setItem(
+    TURN_COLLAPSE_RETENTION_FIRST_PAINT_KEY,
+    String(normalizeTurnCollapseRetentionDays(days))
+  );
+}
+
+currentRetentionDays =
+  readTurnCollapseRetentionFirstPaint() ?? DEFAULT_TURN_COLLAPSE_RETENTION_DAYS;
+
 export const useTurnCollapseStore = create<TurnCollapseState>()(
   persist(
     (set) => ({
@@ -637,6 +657,7 @@ export function mergeTurnCollapseState<
 
 export function configureTurnCollapseRetention(value: unknown): TurnCollapseRetentionDays {
   currentRetentionDays = normalizeTurnCollapseRetentionDays(value);
+  writeTurnCollapseRetentionFirstPaint(currentRetentionDays);
   pruneExpiredTurnCollapses();
   return currentRetentionDays;
 }

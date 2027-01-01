@@ -567,4 +567,60 @@ describe('MessageTimeline 轮次折叠态跨重挂/翻页保持', () => {
     });
     expect(foldCalls.at(-1)?.pendingPlanKey).toBe('1-0');
   });
+
+  it('plugin-message 轮次断开上一轮的 TurnCollapseFooter 与 Esc 归属', async () => {
+    settings.autoCollapseTurns = true;
+    const mixedItems: TimelineItem[] = [
+      { kind: 'user', key: '0', turnId: 'q1', text: 'q1', images: [], canCollapse: true },
+      { kind: 'text', key: '1-0', text: 'answer1', streaming: false },
+      {
+        kind: 'plugin-message',
+        key: '2',
+        text: '插件通知',
+        pluginId: 'p1',
+        pluginName: 'Plugin',
+      },
+      { kind: 'text', key: '3-0', text: 'plugin reply', streaming: false },
+    ];
+    await mount({ conversationId: 'c-plugin-span', items: mixedItems });
+    // q1 展开后，TurnCollapseFooter 应紧跟在 1-0（q1 的回复）下面，而不是 3-0（plugin 回复）下面
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-nav-key]')];
+    const q1ReplyRow = rows.find((el) => el.getAttribute('data-nav-key') === '1-0');
+    const pluginReplyRow = rows.find((el) => el.getAttribute('data-nav-key') === '3-0');
+    expect(q1ReplyRow?.querySelector('[data-enso="turn-collapse"]')).not.toBeNull();
+    expect(pluginReplyRow?.querySelector('[data-enso="turn-collapse"]')).toBeNull();
+
+    // 视口里只剩下 plugin 轮次时按 Esc，不应折叠已滚出视口的上一轮 q1
+    const scroller = container.querySelector<HTMLElement>('.overflow-y-auto');
+    if (!scroller) throw new Error('Missing scroller');
+    const rectOf = (top: number, bottom: number) =>
+      ({
+        top,
+        bottom,
+        left: 0,
+        right: 400,
+        width: 400,
+        height: bottom - top,
+        x: 0,
+        y: top,
+      }) as DOMRect;
+    Object.defineProperty(scroller, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => rectOf(0, 400),
+    });
+    for (const row of rows) {
+      const key = row.getAttribute('data-nav-key');
+      const inView = key === '2' || key === '3-0';
+      Object.defineProperty(row, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => (inView ? rectOf(20, 120) : rectOf(-200, -100)),
+      });
+    }
+    const escapeEvent = new window.Event('keydown', { bubbles: true, cancelable: true });
+    Object.defineProperty(escapeEvent, 'key', { value: 'Escape' });
+    await act(async () => {
+      pluginReplyRow?.dispatchEvent(escapeEvent);
+    });
+    expect(useTurnCollapseStore.getState().byConversation['c-plugin-span']?.q1).toBeUndefined();
+  });
 });

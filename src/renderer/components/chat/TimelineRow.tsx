@@ -324,6 +324,7 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
         a.turnDurationMs !== b.turnDurationMs ||
         a.collapsed !== b.collapsed ||
         a.canCollapse !== b.canCollapse ||
+        a.pureManaged !== b.pureManaged ||
         a.pureTrimmed !== b.pureTrimmed ||
         a.pureExpanded !== b.pureExpanded ||
         a.pureJumpExpanded !== b.pureJumpExpanded ||
@@ -1899,6 +1900,7 @@ export const TimelineRow = memo(function TimelineRow({
               deliveryState={item.deliveryState}
               canCollapse={item.canCollapse}
               onToggleTurn={onToggleTurn}
+              pureManaged={item.pureManaged === true}
               pureTrimmed={item.pureTrimmed === true}
               pureExpanded={item.pureExpanded === true}
               pureJumpExpanded={item.pureJumpExpanded === true}
@@ -2819,6 +2821,7 @@ function UserMeta({
   timestamp,
   canCollapse,
   deliveryState,
+  pureManaged,
   pureTrimmed,
   pureExpanded,
   pureJumpExpanded,
@@ -2830,6 +2833,7 @@ function UserMeta({
   timestamp?: number;
   canCollapse?: boolean;
   deliveryState?: 'pending' | 'rejected' | 'stuck';
+  pureManaged?: boolean;
   pureTrimmed?: boolean;
   pureExpanded?: boolean;
   pureJumpExpanded?: boolean;
@@ -2890,6 +2894,7 @@ function UserMeta({
         </button>
       )}
       {autoCollapseTurns &&
+        !pureManaged &&
         !pureExpanded &&
         !pureTrimmed &&
         !pureJumpExpanded &&

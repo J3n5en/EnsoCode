@@ -260,4 +260,41 @@ describe('会话离开投影时清掉折叠分桶', () => {
 
     expect(buckets(id).turns).toEqual({ 'entry-keep': true });
   });
+
+  it('分页加载尾窗（historyBaseIndex > 0）回退时只清被截断轮次，不误删未加载的更早轮次覆盖', () => {
+    const id = sessionsModule.useSessionsStore.getState().activeId;
+    if (!id) throw new Error('parent missing');
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        [id]: {
+          ...state.conversations[id],
+          started: true,
+          spawning: false,
+          status: 'idle' as const,
+          generation: 'g1',
+          historyBaseIndex: 20,
+          messages: [
+            { role: 'user', entryId: 'entry-keep', content: [{ type: 'text', text: 'keep' }] },
+            { role: 'user', entryId: 'entry-drop', content: [{ type: 'text', text: 'drop' }] },
+          ],
+        },
+      },
+    }));
+    useTurnCollapseStore.getState().setTurnCollapsed(id, 'entry-earlier-unloaded', true);
+    useTurnCollapseStore.getState().setTurnCollapsed(id, 'entry-keep', true);
+    useTurnCollapseStore.getState().setTurnCollapsed(id, 'entry-drop', true);
+
+    sessionsModule.useSessionsStore.getState().rewind(id, 0);
+    onAgentEvent?.({
+      type: 'rewind-done',
+      identity: { sessionId: id, generation: 'g1' },
+      seq: 1,
+    });
+
+    expect(buckets(id).turns).toEqual({
+      'entry-earlier-unloaded': true,
+      'entry-keep': true,
+    });
+  });
 });

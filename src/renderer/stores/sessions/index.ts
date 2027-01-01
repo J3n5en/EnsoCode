@@ -993,6 +993,8 @@ export const useSessionsStore = create<SessionsState>()(
       const rewindDraftGuard = new Map<string, string>();
       /** 回退目标的绝对保留长度；回退中快照超过这个长度视为未截断的旧会话 */
       const rewindKeepAbsolute = new Map<string, number>();
+      /** 分页/多代会话回退时记录本次截断掉的轮次身份，避免 rewind-done 按局部尾窗误删更早轮次覆盖 */
+      const rewindDroppedTurnIds = new Map<string, Set<string>>();
 
       /**
        * rewind-done 不会再来时解除回退锁（worker 退出、会话结束/被拒、回退命令本身失败），
@@ -1002,6 +1004,7 @@ export const useSessionsStore = create<SessionsState>()(
         if (!conversation.rewinding && !conversation.restoringFiles) return {};
         rewindDraftGuard.delete(conversation.id);
         rewindKeepAbsolute.delete(conversation.id);
+        rewindDroppedTurnIds.delete(conversation.id);
         return { rewinding: undefined, restoringFiles: undefined };
       }
 
@@ -1033,6 +1036,15 @@ export const useSessionsStore = create<SessionsState>()(
           rewindDraftGuard.set(conversationId, draft?.text ?? '');
           if (keep !== null) {
             rewindKeepAbsolute.set(conversationId, (current.historyBaseIndex ?? 0) + keep);
+            if (keep < current.messages.length) {
+              rewindDroppedTurnIds.set(
+                conversationId,
+                validTurnOverrideIds({
+                  messages: current.messages.slice(keep),
+                  historyBaseIndex: (current.historyBaseIndex ?? 0) + keep,
+                })
+              );
+            }
           }
           return withWorkspaceRevision(
             state,
@@ -1079,6 +1091,7 @@ export const useSessionsStore = create<SessionsState>()(
             const draftUnchanged = current.draftText === rewindDraftGuard.get(conversationId);
             rewindDraftGuard.delete(conversationId);
             rewindKeepAbsolute.delete(conversationId);
+            rewindDroppedTurnIds.delete(conversationId);
             return patch(state, conversationId, {
               messages: before.messages,
               historyBaseIndex: before.historyBaseIndex,
@@ -2176,9 +2189,18 @@ export const useSessionsStore = create<SessionsState>()(
               ? patched
               : withWorkspaceRevision(state, id, patched);
           });
+          const droppedTurnIds = rewindDroppedTurnIds.get(id);
+          rewindDroppedTurnIds.delete(id);
           const rewound = get().conversations[id];
           if (rewound) {
-            useTurnCollapseStore.getState().pruneMissingTurns(id, validTurnOverrideIds(rewound));
+            const hasCompleteHistory =
+              (rewound.historyBaseIndex ?? 0) === 0 && !rewound.priorGenerations;
+            if (hasCompleteHistory) {
+              useTurnCollapseStore.getState().pruneMissingTurns(id, validTurnOverrideIds(rewound));
+            } else if (droppedTurnIds && droppedTurnIds.size > 0) {
+              const turnStore = useTurnCollapseStore.getState();
+              for (const turnId of droppedTurnIds) turnStore.clearTurnCollapsed(id, turnId);
+            }
           }
           return;
         }

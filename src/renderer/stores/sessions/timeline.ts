@@ -74,6 +74,8 @@ export type TimelineItem = (
       replyPrivacyMask?: MaskReport;
       /** 正文前那段收尾清单是宿主在收尾提醒后搭上的，按系统卡片显示 */
       hostTaskWrapUp?: true;
+      /** 纯净模式：该轮落在阈值外，由纯裁剪接管（不可再被自动折叠收成折叠条） */
+      pureManaged?: true;
       /** 纯净模式：该轮被裁掉过程行，只保留问题、结论、交付物与待交互行 */
       pureTrimmed?: true;
       /** 纯净模式：该轮在阈值外但被显式展开，完整保留并跳过自动折叠 */
@@ -2555,7 +2557,11 @@ function trimPureTurns(
         const hasTrimmable = turnRows.some(
           (row) => !isPureKeptRow(row, pendingPlanKey, finalTextKey)
         );
-        out.push(hasTrimmable ? { ...turn.item, pureExpanded: true } : turn.item);
+        out.push(
+          hasTrimmable
+            ? { ...turn.item, pureManaged: true, pureExpanded: true }
+            : { ...turn.item, pureManaged: true }
+        );
         for (const row of turnRows) {
           // 显式展开的旧轮次仍不显示失败 bash 行，也不把过程重新折成「工作过程」摘要
           if (row.kind === 'tool' && isFailedShellTool(row)) continue;
@@ -2569,7 +2575,11 @@ function trimPureTurns(
         const hasTrimmable = turnRows.some(
           (row) => !isPureKeptRow(row, pendingPlanKey, finalTextKey)
         );
-        out.push(hasTrimmable ? { ...turn.item, pureJumpExpanded: true } : turn.item);
+        out.push(
+          hasTrimmable
+            ? { ...turn.item, pureManaged: true, pureJumpExpanded: true }
+            : { ...turn.item, pureManaged: true }
+        );
         for (const row of turnRows) {
           if (row.kind === 'tool' && isFailedShellTool(row)) continue;
           keptKeys.add(row.key);
@@ -2588,7 +2598,11 @@ function trimPureTurns(
         if (row.kind === 'tool') keptKeys.add(row.key);
         keptRows.push(row);
       }
-      out.push(removed ? { ...pureTurnItem, pureTrimmed: true } : pureTurnItem);
+      out.push(
+        removed
+          ? { ...pureTurnItem, pureManaged: true, pureTrimmed: true }
+          : { ...pureTurnItem, pureManaged: true }
+      );
       out.push(...keptRows);
       index = end;
       continue;
