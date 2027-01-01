@@ -240,7 +240,7 @@ describe('会话纯净模式', () => {
     expect(toolRowCount()).toBe(1);
   });
 
-  it('打开后裁剪阈值外的历史轮次，按钮并入收起按钮行，可即时切回', async () => {
+  it('打开后裁剪阈值外的历史轮次，通过会话覆盖可即时切回', async () => {
     settings.pureModeEnabled = true;
     settings.pureModeKeepTurns = 1;
     await render();
@@ -251,29 +251,23 @@ describe('会话纯净模式', () => {
     expect(container.textContent).toContain('Q2');
     expect(container.textContent).toContain('Answer 2');
     expect(container.textContent).toContain('Answer 3');
-    const button = pureButton();
-    expect(button?.textContent).toBe('Exit pure mode');
-    expect(button?.getAttribute('aria-pressed')).toBe('true');
+    expect(pureButton()).toBeNull();
 
-    await act(async () => button?.click());
-    expect(useTurnCollapseStore.getState().pureModeByConversation.c1).toBe(false);
+    await act(async () => useTurnCollapseStore.getState().setPureMode('c1', false));
     expect(thinkingCount()).toBe(3);
     expect(toolRowCount()).toBe(1);
-    expect(pureButton()?.textContent).toBe('Pure mode');
+    expect(pureButton()).toBeNull();
 
-    await act(async () => pureButton()?.click());
-    expect(useTurnCollapseStore.getState().pureModeByConversation.c1).toBe(true);
+    await act(async () => useTurnCollapseStore.getState().setPureMode('c1', true));
     expect(thinkingCount()).toBe(1);
   });
 
-  it('与收起/全部收起共用同一按钮行', async () => {
+  it('收起按钮行不再包含纯净模式按钮', async () => {
     settings.pureModeEnabled = true;
     settings.autoCollapseTurns = true;
     await render();
-    const button = pureButton();
-    expect(button).not.toBeNull();
-    const row = button?.parentElement;
-    expect(row?.querySelector('[data-enso="turn-collapse"]')).not.toBeNull();
+    expect(pureButton()).toBeNull();
+    const row = container.querySelector('[data-enso="turn-collapse"]')?.parentElement;
     expect(row?.querySelector('[data-enso="turn-collapse-all"]')).not.toBeNull();
   });
 
@@ -318,6 +312,6 @@ describe('会话纯净模式', () => {
     await render();
     expect(thinkingCount()).toBe(1);
     expect(toolRowCount()).toBe(0);
-    expect(pureButton()?.textContent).toBe('Exit pure mode');
+    expect(pureButton()).toBeNull();
   });
 });
