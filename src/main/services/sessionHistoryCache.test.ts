@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createFileMemo } from './sessionHistoryCache';
 
 function setup(options: { maxBytes?: number; maxEntries?: number } = {}) {
-  const files = new Map<string, { mtimeMs: number; size: number }>();
+  const files = new Map<string, { mtimeMs: number; size: number; ino?: number; dev?: number }>();
   const load = vi.fn((file: string) => `${file}@${files.get(file)?.mtimeMs}`);
   const inner = createFileMemo<string>({
     stat: (file) => files.get(file) ?? null,
@@ -31,6 +31,15 @@ describe('createFileMemo', () => {
     memo.get('a', 'k');
     files.set('a', { mtimeMs: 2, size: 20 });
     expect(memo.get('a', 'k')).toBe('a@2');
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('inode 变化时即使 mtime 与 size 相同也重新解析', () => {
+    const { files, load, memo } = setup();
+    files.set('a', { mtimeMs: 1, size: 10, ino: 1, dev: 1 });
+    memo.get('a', 'k');
+    files.set('a', { mtimeMs: 1, size: 10, ino: 2, dev: 1 });
+    expect(memo.get('a', 'k')).toBe('a@1');
     expect(load).toHaveBeenCalledTimes(2);
   });
 
@@ -112,35 +121,49 @@ describe('createFileMemo', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it('默认预算收紧为 maxEntries=2、maxBytes=24MB、idleMs=60s', () => {
+  it('默认预算为 maxEntries=4、maxBytes=64MB、idleMs=60s', () => {
     vi.useFakeTimers();
     try {
-      const files = new Map<string, { mtimeMs: number; size: number }>();
+      const files = new Map<
+        string,
+        { mtimeMs: number; size: number; ino?: number; dev?: number }
+      >();
       const load = vi.fn((file: string) => file);
       const memo = createFileMemo<string>({
         stat: (file) => files.get(file) ?? null,
       });
 
-      // maxEntries=2: 第三条挤掉第一条
-      for (const f of ['a', 'b', 'c']) files.set(f, { mtimeMs: 1, size: 1024 });
-      memo.get('a', 'k', load);
+      // maxEntries=4: 第五条挤掉最久未用的第一条
+      for (const f of ['a', 'b', 'c', 'd', 'e'])
+        files.set(f, { mtimeMs: 1, size: 1024, ino: 1, dev: 1 });
+      for (const f of ['a', 'b', 'c', 'd']) memo.get(f, 'k', load);
+      memo.get('e', 'k', load);
+      expect(load).toHaveBeenCalledTimes(5);
       memo.get('b', 'k', load);
-      memo.get('c', 'k', load);
+      expect(load).toHaveBeenCalledTimes(5);
       memo.get('a', 'k', load);
-      expect(load).toHaveBeenCalledTimes(4);
-
-      // maxBytes=24MB: 超过 24MB 的单文件不缓存
-      files.set('oversized', { mtimeMs: 1, size: 24 * 1024 * 1024 + 1 });
-      memo.get('oversized', 'k', load);
-      memo.get('oversized', 'k', load);
       expect(load).toHaveBeenCalledTimes(6);
+
+      // maxBytes=64MB: 超过 64MB 的单文件不缓存
+      files.set('oversized', { mtimeMs: 1, size: 64 * 1024 * 1024 + 1, ino: 1, dev: 1 });
+      memo.get('oversized', 'k', load);
+      memo.get('oversized', 'k', load);
+      expect(load).toHaveBeenCalledTimes(8);
 
       // idleMs=60_000: 空闲超过 60s 自动清空
       vi.advanceTimersByTime(60_001);
-      memo.get('c', 'k', load);
-      expect(load).toHaveBeenCalledTimes(7);
+      memo.get('b', 'k', load);
+      expect(load).toHaveBeenCalledTimes(9);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('默认预算下 >24MB 的大文件也按需缓存', () => {
+    const { files, load, memo } = setup();
+    files.set('large', { mtimeMs: 1, size: 25 * 1024 * 1024, ino: 1, dev: 1 });
+    expect(memo.get('large', 'k')).toBe('large@1');
+    expect(memo.get('large', 'k')).toBe('large@1');
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });

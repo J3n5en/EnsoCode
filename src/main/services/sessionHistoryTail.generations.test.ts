@@ -169,6 +169,32 @@ describe('PR4 分代数据模型与隐藏简报过滤', () => {
     expect(p2.cursor).toBeNull();
   });
 
+  it('readDisplay 返回预计算字节数时按它截窗，不再逐条序列化', async () => {
+    const sessionDir = makeTempDir();
+    const g1 = path.join(sessionDir, 'g1.jsonl');
+    writeFileSync(g1, '');
+    const big = 'x'.repeat(700_000);
+    const raw = [0, 1].map((i) => ({
+      role: 'user',
+      content: [{ type: 'text', text: `${i}${big}` }],
+      timestamp: i,
+    }));
+    const result = await readPriorGenerationPageFromFiles(
+      sessionDir,
+      [g1],
+      { genIndex: 0 },
+      async () => ({ raw, byteSizes: [10, 10] }),
+      { currentSessionFile: g1, fileTime: () => 1 }
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // 真实 JSON 每条都超 600KB 预算只能留 1 条；预计算 10 字节能放下两条和分隔项
+    expect(result.entries).toHaveLength(3);
+    expect(result.entries[0]).toMatchObject({ timestamp: 0 });
+    expect(result.entries[1]).toMatchObject({ timestamp: 1 });
+    expect(result.entries[2]).toMatchObject({ kind: 'generation' });
+  });
+
   it('removeConversationSessionFiles 连同 previousSessionFiles 一并清理，越界文件不动', () => {
     const root = makeTempDir();
     const sessionDir = path.join(root, 'sessions');

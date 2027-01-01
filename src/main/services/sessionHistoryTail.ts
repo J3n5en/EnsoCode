@@ -105,14 +105,15 @@ export function resolveParentHistoryFile(
 
 export function projectWindow(
   raw: readonly unknown[],
-  endIndex: number
+  endIndex: number,
+  byteSizes?: readonly number[]
 ): {
   messages: ProjectedMessage[];
   baseIndex: number;
 } {
   const end = Math.max(0, Math.min(endIndex, raw.length));
   if (end === 0) return { messages: [], baseIndex: 0 };
-  const window = takeSnapshotTail(raw as unknown[], end);
+  const window = takeSnapshotTail(raw as unknown[], end, {}, byteSizes);
   return {
     messages: window.messages
       .map(projectMessage)
@@ -176,7 +177,9 @@ export async function readPriorGenerationPageFromFiles(
   sessionDir: string,
   previousSessionFiles: readonly string[],
   cursor: PriorGenerationCursor,
-  readDisplay: (resolvedFile: string) => Promise<unknown[]>,
+  readDisplay: (
+    resolvedFile: string
+  ) => Promise<unknown[] | { raw: unknown[]; byteSizes?: readonly number[] }>,
   options: {
     currentSessionFile?: string;
     fileTime?: (resolvedFile: string) => number | undefined;
@@ -214,15 +217,22 @@ export async function readPriorGenerationPageFromFiles(
       continue;
     }
     let raw: unknown[];
+    let byteSizes: readonly number[] | undefined;
     try {
-      raw = await readDisplay(resolved);
+      const loaded = await readDisplay(resolved);
+      if (Array.isArray(loaded)) {
+        raw = loaded;
+      } else {
+        raw = loaded.raw;
+        byteSizes = loaded.byteSizes;
+      }
     } catch {
       genIndex -= 1;
       beforeIndex = undefined;
       continue;
     }
     const endIndex = beforeIndex ?? raw.length;
-    const page = projectWindow(raw, endIndex);
+    const page = projectWindow(raw, endIndex, byteSizes);
     const isTailOfGeneration = beforeIndex === undefined;
 
     if (page.messages.length === 0) {

@@ -23,6 +23,7 @@ import {
 import { projectSafeJournal } from '@shared/safeJournalProjection';
 import { appendInboundImageLines } from '@shared/secretary/inboundImages';
 import { resolveSecretaryOps, type SecretaryOp } from '@shared/secretary/tools';
+import { messageByteSize } from '@shared/snapshotTail';
 import { resolveSshTarget } from '@shared/ssh';
 import {
   isValidTaskId,
@@ -1893,7 +1894,7 @@ export async function readPriorGenerationPage(
     sessionDir,
     previousSessionFiles,
     cursor,
-    (file) => displayHistory(file, sessionDir),
+    (file) => readHistoryBranch(file, sessionDir),
     { currentSessionFile: authority?.sessionFile }
   );
 }
@@ -1937,12 +1938,14 @@ async function readParentHistoryTail(
 const historyMemo = createFileMemo<{
   raw: unknown[];
   messageIds: (string | undefined)[];
+  byteSizes: number[];
+  messageIdByteSizes?: number[];
   customEntries: AgentSessionCustomEntry[];
 }>({
   stat: (file) => {
     try {
-      const { mtimeMs, size } = statSync(file);
-      return { mtimeMs, size };
+      const { mtimeMs, size, ino, dev } = statSync(file);
+      return { mtimeMs, size, ino, dev };
     } catch {
       return null;
     }
@@ -1954,34 +1957,53 @@ async function readHistoryBranch(
   file: string,
   _sessionDir: string,
   options?: HistoryProjectionOptions
-): Promise<{ raw: unknown[]; customEntries: AgentSessionCustomEntry[] }> {
+): Promise<{
+  raw: unknown[];
+  byteSizes: readonly number[];
+  customEntries: AgentSessionCustomEntry[];
+}> {
   const { readSessionBranch } = await import('../services/sessionJsonlReader');
   const cached = historyMemo.get(file, 'history', () => {
     const branch = readSessionBranch(file);
     const withIds = displayMessages(branch, { messageIds: true });
     const messageIds: (string | undefined)[] = new Array(withIds.length);
+    const byteSizes: number[] = new Array(withIds.length);
     const raw = withIds.map((item, i) => {
       if (item && typeof item === 'object' && 'messageId' in item) {
         const { messageId, ...rest } = item as Record<string, unknown>;
         messageIds[i] = typeof messageId === 'string' ? messageId : undefined;
+        byteSizes[i] = messageByteSize(rest);
         return rest;
       }
+      byteSizes[i] = messageByteSize(item);
       return item;
     });
     return {
       raw,
       messageIds,
+      byteSizes,
       customEntries: extractSessionCustomEntries(branch),
     };
   });
   if (!options?.messageIds) {
-    return { raw: cached.raw, customEntries: cached.customEntries };
+    return {
+      raw: cached.raw,
+      byteSizes: cached.byteSizes,
+      customEntries: cached.customEntries,
+    };
+  }
+  const raw = cached.raw.map((item, i) => {
+    const messageId = cached.messageIds[i];
+    return messageId && typeof item === 'object' && item !== null ? { ...item, messageId } : item;
+  });
+  let byteSizes = cached.messageIdByteSizes;
+  if (!byteSizes) {
+    byteSizes = raw.map(messageByteSize);
+    cached.messageIdByteSizes = byteSizes;
   }
   return {
-    raw: cached.raw.map((item, i) => {
-      const messageId = cached.messageIds[i];
-      return messageId && typeof item === 'object' && item !== null ? { ...item, messageId } : item;
-    }),
+    raw,
+    byteSizes,
     customEntries: cached.customEntries,
   };
 }
@@ -2013,8 +2035,12 @@ export async function readSessionHistoryFile(
     return { ok: false, code: 'not-found', error: 'History file is missing.' };
   }
   try {
-    const { raw, customEntries } = await readHistoryBranch(resolved, sessionDir, options);
-    const page = projectWindow(raw, beforeIndex ?? raw.length);
+    const { raw, byteSizes, customEntries } = await readHistoryBranch(
+      resolved,
+      sessionDir,
+      options
+    );
+    const page = projectWindow(raw, beforeIndex ?? raw.length, byteSizes);
     const scoped = filterHistoryCustomEntries(
       customEntries,
       page.messages,
