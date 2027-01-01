@@ -1,6 +1,6 @@
-import type { ProjectedMessage } from '@shared/types/agent';
+import type { AgentSessionCustomEntry, ProjectedMessage } from '@shared/types/agent';
 import { parseHTML } from 'linkedom';
-import { act, type ComponentProps, createElement, type ReactNode } from 'react';
+import { act, type ComponentProps, createElement, type ReactNode, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -89,7 +89,43 @@ vi.mock('./useFoldedTimeline', () => ({
     running: boolean,
     expandedGroups: ReadonlySet<string>,
     prep: TimelinePrep
-  ) => foldTimeline(rows, running, expandedGroups, prep),
+  ) => {
+    const boundaryRef = useRef({ mode: 'off', turnId: null as string | null, captured: false });
+    const pureModeKey =
+      prep.pureModeKeepTurns === undefined ? 'off' : String(prep.pureModeKeepTurns);
+    if (boundaryRef.current.mode !== pureModeKey) {
+      boundaryRef.current = { mode: pureModeKey, turnId: null, captured: false };
+    }
+    const pin =
+      prep.pureModeHoldTrimBoundary === true &&
+      pureModeKey !== 'off' &&
+      boundaryRef.current.captured;
+    const frozen = pin ? boundaryRef.current.turnId : null;
+    const meta = { pureTrimStartTurnId: null as string | null };
+    const result = foldTimeline(
+      rows,
+      running,
+      expandedGroups,
+      {
+        ...prep,
+        pureModeHoldTrimBoundary: pin,
+        pureModeTrimStartTurnId: frozen,
+      },
+      meta
+    );
+    if (pureModeKey === 'off') {
+      boundaryRef.current = { mode: 'off', turnId: null, captured: false };
+    } else if (meta.pureTrimStartTurnId === null) {
+      boundaryRef.current = { mode: pureModeKey, turnId: null, captured: false };
+    } else if (!pin || frozen !== meta.pureTrimStartTurnId) {
+      boundaryRef.current = {
+        mode: pureModeKey,
+        turnId: meta.pureTrimStartTurnId,
+        captured: true,
+      };
+    }
+    return result;
+  },
 }));
 
 const messages = [
@@ -213,11 +249,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const render = () =>
+const render = (rows: TimelineItem[] = items) =>
   act(async () =>
     root.render(
       createElement(MessageTimeline, {
-        items,
+        items: rows,
         busy: false,
         running: false,
         emptyTitle: 'Project',
@@ -313,5 +349,90 @@ describe('会话纯净模式', () => {
     expect(thinkingCount()).toBe(1);
     expect(toolRowCount()).toBe(0);
     expect(pureButton()).toBeNull();
+  });
+
+  it('纯净模式旧轮次不渲染 task-wrap-up-nudge DOM 标记与文案，最近保留轮次仍渲染', async () => {
+    const msg = (role: string, text: string, timestamp: number) =>
+      ({ role, content: [{ type: 'text', text }], timestamp }) as unknown as ProjectedMessage;
+    const messages: ProjectedMessage[] = [
+      msg('user', 'Q1', 1000),
+      msg('assistant', 'A1', 2000),
+      msg('user', 'Q2', 3000),
+      msg('assistant', 'A2', 4000),
+      msg('user', 'Q3', 5000),
+      msg('assistant', 'A3', 6000),
+    ];
+    const entries = [
+      { kind: 'task-wrap-up-nudge', count: 2, at: 1500 },
+      { kind: 'task-wrap-up-nudge', count: 3, at: 3500 },
+      { kind: 'task-wrap-up-nudge', count: 4, at: 5500 },
+    ] as AgentSessionCustomEntry[];
+    const rows = buildTimeline(messages, false, entries);
+
+    settings.pureModeEnabled = true;
+    settings.pureModeKeepTurns = 1;
+    await render(rows);
+    const nudges = [...container.querySelectorAll('[data-enso="task-wrap-up-nudge"]')];
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0]?.textContent).toContain('4 background tasks are still undeclared');
+    expect(container.textContent).not.toContain('2 background tasks are still undeclared');
+    expect(container.textContent).not.toContain('3 background tasks are still undeclared');
+
+    settings.pureModeEnabled = false;
+    await render(rows);
+    const plainNudges = [...container.querySelectorAll('[data-enso="task-wrap-up-nudge"]')];
+    expect(plainNudges).toHaveLength(3);
+    for (const count of [2, 3, 4]) {
+      expect(container.textContent).toContain(`${count} background tasks are still undeclared`);
+    }
+  });
+
+  it('提醒轮次聚合行里的 task-wrap-up-nudge 在纯净旧轮次中不渲染，展开和非纯净仍可见', async () => {
+    const injection = (id: string) =>
+      `<agent-notification>\nReminder ${id} "巡检" is due: you set it yourself with remind_me at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00. The note:\n巡检\n</agent-notification>`;
+    const msg = (role: string, text: string, timestamp: number) =>
+      ({ role, content: [{ type: 'text', text }], timestamp }) as unknown as ProjectedMessage;
+    const rows = buildTimeline(
+      [
+        msg('user', injection('r0000000a'), 1000),
+        msg('assistant', '巡检完成1', 2000),
+        msg('user', injection('r0000000b'), 3000),
+        msg('assistant', '巡检完成2', 4000),
+        msg('user', 'Q2', 5000),
+        msg('assistant', 'A2', 6000),
+      ],
+      false,
+      [{ kind: 'task-wrap-up-nudge', count: 2, at: 3500 }]
+    );
+    const group = foldTimeline(rows, false, new Set(), { pureModeKeepTurns: 1 }).find(
+      (item) => item.kind === 'reminder-turns'
+    );
+    expect(group?.kind).toBe('reminder-turns');
+    if (group?.kind !== 'reminder-turns') return;
+
+    settings.pureModeEnabled = true;
+    settings.pureModeKeepTurns = 1;
+    await render(rows);
+    expect(container.querySelector('[data-enso="task-wrap-up-nudge"]')).toBeNull();
+    expect(container.textContent).not.toContain('2 background tasks are still undeclared');
+
+    await act(async () => {
+      const toggle = container.querySelector<HTMLButtonElement>(
+        `[data-nav-key="${group.key}"] button`
+      );
+      toggle?.click();
+    });
+    expect(
+      container
+        .querySelector(`[data-nav-key="${group.key}"] [data-enso="reminder-turns"]`)
+        ?.getAttribute('data-open')
+    ).toBe('true');
+    expect(container.querySelector('[data-enso="reminder-turn"]')).not.toBeNull();
+    expect(container.querySelector('[data-enso="task-wrap-up-nudge"]')).toBeNull();
+
+    settings.pureModeEnabled = false;
+    await render(rows);
+    const plain = container.querySelector('[data-enso="task-wrap-up-nudge"]');
+    expect(plain?.textContent).toContain('2 background tasks are still undeclared');
   });
 });
