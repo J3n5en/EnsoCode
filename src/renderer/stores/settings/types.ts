@@ -300,6 +300,8 @@ export interface SettingsState {
   pureModeEnabled: boolean;
   /** 纯净模式保留完整的最近轮次数：1 / 2 / 3 / 5 / 10 / 20，缺省 5 */
   pureModeKeepTurns: number;
+  /** 持久化轮次折叠覆盖的保留天数：1 / 7 / 30 / 0（永不过期），缺省 30 */
+  turnCollapseRetentionDays: number;
   /** 计划待审批时直接展示计划全文而不折叠审批框；缺省 false，关闭即保持现状 */
   planApprovalFullText: boolean;
   /** 会话里选中文字时浮出「引用」按钮；缺省 true */
@@ -579,6 +581,7 @@ export interface SettingsState {
   setAutoCollapseOldTurnsHours: (value: number) => void;
   setPureModeEnabled: (value: boolean) => void;
   setPureModeKeepTurns: (value: number) => void;
+  setTurnCollapseRetentionDays: (value: number) => void;
   setPlanApprovalFullText: (value: boolean) => void;
   setQuoteSelectionButton: (value: boolean) => void;
   setReminderBarVisible: (value: boolean) => void;

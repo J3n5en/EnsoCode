@@ -1,7 +1,7 @@
 import type { AgentSessionCustomEntry, ProjectedMessage } from '@shared/types/agent';
 import { describe, expect, it } from 'vitest';
 import { buildTimeline, foldTimeline, type TimelineItem } from './timeline';
-import { thinkingItem, toolItem, userItem } from './timeline.testUtils';
+import { thinkingItem, toolItem, turnOverrides, userItem } from './timeline.testUtils';
 
 const kinds = (items: TimelineItem[]) =>
   items.map((item) => (item.kind === 'tool' ? `${item.kind}:${item.name}` : item.kind));
@@ -319,7 +319,7 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     const folded = foldTimeline(items, false, new Set(), {
       collapseCompletedActivity: false,
       pureModeKeepTurns: 1,
-      turnOverrides: new Map([['u1', false]]),
+      turnOverrides: turnOverrides([['u1', false]]),
     });
     const byKey = new Map(folded.map((item) => [item.key, item]));
     expect(byKey.has('mid1')).toBe(true);
@@ -342,10 +342,112 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     const folded = foldTimeline(items, false, new Set(), {
       collapseCompletedActivity: false,
       pureModeKeepTurns: 1,
-      turnOverrides: new Map([['u1', false]]),
+      turnOverrides: turnOverrides([['u1', false]]),
     });
     const u1 = folded.find((item) => item.key === 'u1');
     expect(u1?.kind === 'user' && u1.pureExpanded).toBeUndefined();
+  });
+
+  it('批量与跳转来源的展开不算纯模式显式展开', () => {
+    for (const source of ['batch', 'jump'] as const) {
+      const folded = foldTimeline(fourTurns(), false, new Set(), {
+        collapseCompletedActivity: false,
+        pureModeKeepTurns: 1,
+        turnOverrides: turnOverrides([['u1', false]], source),
+      });
+      const u1 = folded.find((item) => item.key === 'u1');
+      expect(u1).toMatchObject({ kind: 'user', pureTrimmed: true });
+      expect(u1).not.toMatchObject({ pureExpanded: true });
+      expect(folded.some((item) => item.key === 'think1')).toBe(false);
+    }
+  });
+
+  it('临时跳转展开旧轮显示过程行但只标记 pureJumpExpanded', () => {
+    const folded = foldTimeline(fourTurns(), false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+      temporaryExpandedTurnIds: new Set(['u1']),
+    });
+    const u1 = folded.find((item) => item.key === 'u1');
+    expect(u1).toMatchObject({ kind: 'user', pureJumpExpanded: true });
+    expect(u1).not.toMatchObject({ pureExpanded: true });
+    expect(folded.some((item) => item.key === 'think1')).toBe(true);
+    expect(folded.some((item) => item.key === 'mid1')).toBe(true);
+  });
+
+  it('旧 plugin-message 轮次可临时展开且仍过滤失败 shell 行', () => {
+    const items: TimelineItem[] = [
+      {
+        kind: 'plugin-message',
+        key: 'pm1',
+        text: '插件投递',
+        pluginId: 'p1',
+        pluginName: 'Plugin',
+      },
+      thinkingItem('pm-think'),
+      { ...toolItem('pm-fail', 'bash'), output: 'Command exited with code 1' },
+      namedText('pm-reply', '插件回复'),
+      userItem('u1'),
+      namedText('final1', '结论1'),
+      userItem('u2'),
+      namedText('final2', '结论2'),
+    ];
+    const trimmed = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    expect(trimmed.some((item) => item.key === 'pm-think')).toBe(false);
+    expect(trimmed.some((item) => item.key === 'pm-fail')).toBe(false);
+    expect(trimmed.some((item) => item.key === 'pm-reply')).toBe(true);
+
+    const expanded = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+      temporaryExpandedTurnIds: new Set(['pm1']),
+    });
+    expect(expanded.some((item) => item.key === 'pm-think')).toBe(true);
+    expect(expanded.some((item) => item.key === 'pm-fail')).toBe(false);
+    expect(expanded.some((item) => item.key === 'pm-reply')).toBe(true);
+  });
+
+  it('旧提醒轮次可临时展开，只展开目标轮次的过程行', () => {
+    const injection = (id: string) =>
+      `<agent-notification>\nReminder ${id} "巡检" is due: you set it yourself with remind_me ` +
+      'at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00. Your note:\n巡检\n</agent-notification>';
+    const reminderUser = (key: string, id: string): TimelineItem => ({
+      ...userItem(key),
+      text: injection(id),
+      timestamp: 1000,
+    });
+    const items: TimelineItem[] = [
+      reminderUser('r1', 'r0000000a'),
+      thinkingItem('r-think1'),
+      namedText('r-final1', '巡检完成1'),
+      reminderUser('r2', 'r0000000b'),
+      thinkingItem('r-think2'),
+      namedText('r-final2', '巡检完成2'),
+      userItem('u3'),
+      namedText('final3', '结论3'),
+    ];
+    const groupKey = 'reminder-turns:r2';
+    const trimmed = foldTimeline(items, false, new Set([groupKey]), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+    });
+    expect(trimmed.some((item) => item.key === 'r-think1')).toBe(false);
+    expect(trimmed.some((item) => item.key === 'r-think2')).toBe(false);
+    expect(trimmed.some((item) => item.key === 'r-final1')).toBe(true);
+    expect(trimmed.some((item) => item.key === 'r-final2')).toBe(true);
+
+    const expanded = foldTimeline(items, false, new Set([groupKey]), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+      temporaryExpandedTurnIds: new Set(['r1']),
+    });
+    expect(expanded.some((item) => item.key === 'r-think1')).toBe(true);
+    expect(expanded.some((item) => item.key === 'r-think2')).toBe(false);
+    expect(expanded.some((item) => item.key === 'r-final1')).toBe(true);
+    expect(expanded.some((item) => item.key === 'r-final2')).toBe(true);
   });
 
   it('被裁轮次标记 pureTrimmed，最近保留轮次不标记', () => {
@@ -436,7 +538,7 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     expect(folded.map((item) => item.key)).toEqual(['u1', 'a3', 'u2', 'b1', 'u3', 'c1']);
   });
 
-  it('已由现有自动折叠收起的轮次保持收起条，不因纯净模式展开', () => {
+  it('纯净模式旧轮由纯裁剪接管，不再被自动折叠吞成收起条；关闭纯净模式恢复自动折叠', () => {
     const messages = [
       { role: 'user', entryId: 'u1', content: [{ type: 'text', text: 'q1' }] },
       {
@@ -460,9 +562,33 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     const users = folded.filter(
       (item): item is Extract<TimelineItem, { kind: 'user' }> => item.kind === 'user'
     );
-    expect(users.map((user) => user.collapsed)).toEqual([true, true, undefined]);
-    expect(folded.some((item) => item.kind === 'text' && item.text === 'answer1')).toBe(false);
+    // 阈值外旧轮保持纯裁剪（问题/结论），不生成隐藏结论的收起条
+    expect(users.map((user) => user.collapsed)).toEqual([undefined, undefined, undefined]);
+    expect(users[0]).toMatchObject({ pureTrimmed: true });
+    expect(folded.some((item) => item.kind === 'text' && item.text === 'answer1')).toBe(true);
+    expect(folded.some((item) => item.kind === 'text' && item.text === 'answer2')).toBe(true);
     expect(folded.some((item) => item.kind === 'text' && item.text === 'answer3')).toBe(true);
+    expect(folded.some((item) => item.kind === 'thinking')).toBe(false);
+
+    // 阈值内最近轮次仍按自动折叠规则处理
+    const recent = foldTimeline(items, false, new Set(), {
+      autoCollapseCompletedTurns: true,
+      pureModeKeepTurns: 2,
+    });
+    expect(recent.find((item) => item.kind === 'user' && item.turnId === 'u2')).toMatchObject({
+      collapsed: true,
+    });
+    expect(recent.find((item) => item.kind === 'user' && item.turnId === 'u1')).not.toMatchObject({
+      collapsed: true,
+    });
+
+    // 关闭纯净模式：恢复原有自动折叠行为
+    const plain = foldTimeline(items, false, new Set(), { autoCollapseCompletedTurns: true });
+    const plainUsers = plain.filter(
+      (item): item is Extract<TimelineItem, { kind: 'user' }> => item.kind === 'user'
+    );
+    expect(plainUsers.map((user) => user.collapsed)).toEqual([true, true, undefined]);
+    expect(plain.some((item) => item.kind === 'text' && item.text === 'answer1')).toBe(false);
   });
 
   it('真实消息链路：apply_patch/edit/write/bash/沙箱失败、后台任务提醒与错误行都被纯净裁剪', () => {
@@ -758,7 +884,7 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     expect(plain.some((item) => item.kind === 'user' && item.hostTaskWrapUp === true)).toBe(true);
   });
 
-  it('自动折叠的旧轮次在纯净模式下也去掉错误/打断行，普通折叠仍保留', () => {
+  it('自动折叠旧轮在纯净模式下由纯裁剪接管并去掉错误/打断行，普通折叠仍保留', () => {
     const messages = [
       { role: 'user', entryId: 'u1', content: [{ type: 'text', text: 'q1' }] },
       {
@@ -779,7 +905,8 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     const collapsed = pure.find(
       (item): item is Extract<TimelineItem, { kind: 'user' }> => item.kind === 'user'
     );
-    expect(collapsed?.collapsed).toBe(true);
+    expect(collapsed?.collapsed).toBeUndefined();
+    expect(collapsed).toMatchObject({ pureTrimmed: true });
     const plain = foldTimeline(items, false, new Set(), {
       autoCollapseCompletedTurns: true,
       collapseCompletedActivity: false,
@@ -1555,7 +1682,7 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     const expanded = foldTimeline(built, false, new Set(), {
       collapseCompletedActivity: true,
       pureModeKeepTurns: 1,
-      turnOverrides: new Map([['u1', false]]),
+      turnOverrides: turnOverrides([['u1', false]]),
     });
     const expandedQ2 = expanded.findIndex((item) => item.kind === 'user' && item.key === '5');
     const oldExpanded = expanded.slice(0, expandedQ2);
@@ -1665,7 +1792,7 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     const expanded = foldTimeline(items, false, new Set(), {
       collapseCompletedActivity: true,
       pureModeKeepTurns: 1,
-      turnOverrides: new Map([['u1', false]]),
+      turnOverrides: turnOverrides([['u1', false]]),
     });
     const keys = expanded.map((item) => item.key);
     expect(keys).toContain('bash-ok-body');

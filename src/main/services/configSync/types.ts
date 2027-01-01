@@ -177,6 +177,7 @@ export interface ConfigSyncState {
   autoCollapseOldTurnsHours?: number;
   pureModeEnabled?: boolean;
   pureModeKeepTurns?: number;
+  turnCollapseRetentionDays?: number;
   planApprovalFullText?: boolean;
   quoteSelectionButton?: boolean;
   reminderBarVisible?: boolean;

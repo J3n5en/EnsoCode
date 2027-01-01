@@ -9,6 +9,7 @@ import { normalizePureModeKeepTurns } from '@shared/pureMode';
 import { STATUS_LINE_PRESETS, STATUS_LINE_SEGMENT_IDS } from '@shared/statusLine';
 import { DEFAULT_THEME_KEY } from '@shared/theme/builtinThemes';
 import { parseThemeKey } from '@shared/theme/themeKey';
+import { normalizeTurnCollapseRetentionDays } from '@shared/turnCollapseRetention';
 import type { EditMode, ModelEntry } from '@shared/types';
 import {
   addComputerDefaultOff,
@@ -126,6 +127,14 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
       ? { pureModeKeepTurns: normalizePureModeKeepTurns(source.pureModeKeepTurns) }
       : {}),
   };
+  const turnCollapseRetention =
+    'turnCollapseRetentionDays' in source
+      ? {
+          turnCollapseRetentionDays: normalizeTurnCollapseRetentionDays(
+            source.turnCollapseRetentionDays
+          ),
+        }
+      : {};
   const planApprovalFullText =
     'planApprovalFullText' in source
       ? { planApprovalFullText: source.planApprovalFullText === true }
@@ -148,6 +157,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...autoCollapseOldTurns,
     ...autoCollapseOldTurnsHours,
     ...pureMode,
+    ...turnCollapseRetention,
     ...planApprovalFullText,
     ...filesShowHiddenEntries,
     ...theme,

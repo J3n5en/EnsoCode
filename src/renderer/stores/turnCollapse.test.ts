@@ -19,11 +19,18 @@ const storage = vi.hoisted(() => {
 });
 
 import {
+  configureTurnCollapseRetention,
+  currentTurnCollapseRetentionDays,
   EMPTY_TURN_OVERRIDES,
+  isManualTurnExpansion,
+  mergeTurnCollapseState,
+  migrateTurnCollapsePersisted,
+  pruneExpiredTurnCollapses,
   readAutoCollapseFirstPaint,
   readAutoCollapseOldTurnsFirstPaint,
   readPureModeFirstPaint,
   TURN_COLLAPSE_LIMIT,
+  type TurnCollapseMap,
   turnOverridesFor,
   useTurnCollapseStore,
   writeAutoCollapseFirstPaint,
@@ -32,9 +39,14 @@ import {
 } from './turnCollapse';
 
 const store = () => useTurnCollapseStore.getState();
+const collapsedValues = (map?: Record<string, { collapsed: boolean }>) =>
+  map
+    ? Object.fromEntries(Object.entries(map).map(([turnId, value]) => [turnId, value.collapsed]))
+    : undefined;
 
 beforeEach(() => {
   storage.clear();
+  configureTurnCollapseRetention(30);
   useTurnCollapseStore.setState({
     byConversation: {},
     toolRowsByConversation: {},
@@ -58,9 +70,16 @@ describe('轮次折叠态按会话记', () => {
     store().setTurnCollapsed('c1', 'entry-a', true);
     store().setTurnCollapsed('c2', 'entry-a', false);
 
-    expect(store().byConversation.c1).toEqual({ 'entry-a': true });
-    expect(store().byConversation.c2).toEqual({ 'entry-a': false });
-    expect(turnOverridesFor(store().byConversation.c1).get('entry-a')).toBe(true);
+    expect(store().byConversation.c1).toMatchObject({
+      'entry-a': { collapsed: true, source: 'manual' },
+    });
+    expect(store().byConversation.c2).toMatchObject({
+      'entry-a': { collapsed: false, source: 'manual' },
+    });
+    expect(turnOverridesFor(store().byConversation.c1).get('entry-a')).toMatchObject({
+      collapsed: true,
+      source: 'manual',
+    });
     expect(turnOverridesFor(store().byConversation.c3)).toBe(EMPTY_TURN_OVERRIDES);
   });
 
@@ -72,7 +91,9 @@ describe('轮次折叠态按会话记', () => {
     expect(store().byConversation).toBe(first);
 
     store().setTurnCollapsed('c1', 'entry-a', false);
-    expect(store().byConversation.c1).toEqual({ 'entry-a': false });
+    expect(store().byConversation.c1).toMatchObject({
+      'entry-a': { collapsed: false, source: 'manual' },
+    });
   });
 
   it('删会话时一并清掉，不会给已删除的会话留记录', () => {
@@ -82,7 +103,9 @@ describe('轮次折叠态按会话记', () => {
     store().forgetConversation('c1');
 
     expect(store().byConversation.c1).toBeUndefined();
-    expect(store().byConversation.c2).toEqual({ 'entry-b': true });
+    expect(store().byConversation.c2).toMatchObject({
+      'entry-b': { collapsed: true, source: 'manual' },
+    });
   });
 
   it('历史很长的会话不会无限增长：超出上限丢最早写入的记录', () => {
@@ -94,8 +117,8 @@ describe('轮次折叠态按会话记', () => {
     // 最早写入的 5 条被丢掉，最近写入的都还在
     expect(kept['entry-0']).toBeUndefined();
     expect(kept['entry-4']).toBeUndefined();
-    expect(kept['entry-5']).toBe(true);
-    expect(kept[`entry-${TURN_COLLAPSE_LIMIT + 4}`]).toBe(true);
+    expect(kept['entry-5']?.collapsed).toBe(true);
+    expect(kept[`entry-${TURN_COLLAPSE_LIMIT + 4}`]?.collapsed).toBe(true);
   });
 
   it('写进 localStorage，重开应用还能读回', () => {
@@ -103,7 +126,9 @@ describe('轮次折叠态按会话记', () => {
     const raw = storage.get('enso-turn-collapse');
     expect(raw).toBeTruthy();
     expect(JSON.parse(String(raw))).toMatchObject({
-      state: { byConversation: { c1: { 'entry-a': true } } },
+      state: {
+        byConversation: { c1: { 'entry-a': { collapsed: true, source: 'manual' } } },
+      },
     });
   });
 
@@ -111,21 +136,32 @@ describe('轮次折叠态按会话记', () => {
     store().setTurnCollapsed('c1', 'entry-a', true);
     const before = store().byConversation;
     store().setTurnsCollapsed('c1', [], true);
-    store().setTurnsCollapsed('c1', ['entry-a'], true);
     expect(store().byConversation).toBe(before);
+    store().setTurnsCollapsed('c1', ['entry-a'], true);
+    expect(store().byConversation.c1['entry-a']).toMatchObject({
+      collapsed: true,
+      source: 'batch',
+    });
 
     store().setTurnsCollapsed('c1', ['entry-a', 'entry-b', 'entry-c'], true);
-    expect(store().byConversation.c1).toEqual({
+    expect(collapsedValues(store().byConversation.c1)).toEqual({
       'entry-a': true,
       'entry-b': true,
       'entry-c': true,
     });
     expect(JSON.parse(String(storage.get('enso-turn-collapse')))).toMatchObject({
-      state: { byConversation: { c1: { 'entry-b': true, 'entry-c': true } } },
+      state: {
+        byConversation: {
+          c1: {
+            'entry-b': { collapsed: true, source: 'batch' },
+            'entry-c': { collapsed: true, source: 'batch' },
+          },
+        },
+      },
     });
 
     store().setTurnsCollapsed('c1', ['entry-a', 'entry-b'], false);
-    expect(store().byConversation.c1).toEqual({
+    expect(collapsedValues(store().byConversation.c1)).toEqual({
       'entry-a': false,
       'entry-b': false,
       'entry-c': true,
@@ -139,8 +175,8 @@ describe('轮次折叠态按会话记', () => {
     expect(Object.keys(kept)).toHaveLength(TURN_COLLAPSE_LIMIT);
     expect(kept['entry-0']).toBeUndefined();
     expect(kept['entry-4']).toBeUndefined();
-    expect(kept['entry-5']).toBe(true);
-    expect(kept[`entry-${TURN_COLLAPSE_LIMIT + 4}`]).toBe(true);
+    expect(kept['entry-5']?.collapsed).toBe(true);
+    expect(kept[`entry-${TURN_COLLAPSE_LIMIT + 4}`]?.collapsed).toBe(true);
   });
 
   it('批量写入超限时刷新本次批量的键序，不会把此前已记录的最新轮次挤掉', () => {
@@ -151,7 +187,7 @@ describe('轮次折叠态按会话记', () => {
     store().setTurnsCollapsed('c1', [...older, 'entry-latest'], true);
     const keptSame = store().byConversation.c1;
     expect(Object.keys(keptSame)).toHaveLength(TURN_COLLAPSE_LIMIT);
-    expect(keptSame['entry-latest']).toBe(true);
+    expect(keptSame['entry-latest']?.collapsed).toBe(true);
     expect(keptSame['entry-0']).toBeUndefined();
 
     // 场景二：最新轮次此前已记录相反状态，批量覆盖时同样按本次顺序排到末尾
@@ -159,7 +195,7 @@ describe('轮次折叠态按会话记', () => {
     store().setTurnsCollapsed('c2', [...older, 'entry-latest'], true);
     const keptFlipped = store().byConversation.c2;
     expect(Object.keys(keptFlipped)).toHaveLength(TURN_COLLAPSE_LIMIT);
-    expect(keptFlipped['entry-latest']).toBe(true);
+    expect(keptFlipped['entry-latest']?.collapsed).toBe(true);
     expect(keptFlipped['entry-0']).toBeUndefined();
   });
 });
@@ -255,7 +291,7 @@ describe('轮次显式覆盖清除', () => {
     store().clearTurnCollapsed('c1', 'missing');
     expect(store().byConversation).toBe(before);
     store().clearTurnCollapsed('c1', 'entry-a');
-    expect(store().byConversation).toEqual({ c1: { 'entry-b': true } });
+    expect(collapsedValues(store().byConversation.c1)).toEqual({ 'entry-b': true });
     store().clearTurnCollapsed('c1', 'entry-b');
     expect(store().byConversation.c1).toBeUndefined();
   });
@@ -360,9 +396,9 @@ describe('折叠分桶按会话封顶', () => {
 
     expect(store().byConversation.c0).toBeUndefined();
     expect(store().toolRowsByConversation.c0).toBeUndefined();
-    expect(store().byConversation.c1).toEqual({ a: true });
+    expect(collapsedValues(store().byConversation.c1)).toEqual({ a: true });
     expect(store().toolRowsByConversation.c1).toEqual({ call: true });
-    expect(store().byConversation['c-new']).toEqual({ a: true });
+    expect(collapsedValues(store().byConversation['c-new'])).toEqual({ a: true });
     expect(Object.keys(store().byConversation)).toHaveLength(CONVERSATION_BUCKET_LIMIT);
   });
 
@@ -374,7 +410,7 @@ describe('折叠分桶按会话封顶', () => {
 
     expect(store().toolRowsByConversation.t0).toBeUndefined();
     expect(store().toolRowsByConversation.t1).toEqual({ call: true });
-    expect(store().byConversation['t-new']).toEqual({ a: true });
+    expect(collapsedValues(store().byConversation['t-new'])).toEqual({ a: true });
   });
 
   it('再次写入把该会话留到最后，没改状态的重复写入不刷新', () => {
@@ -387,18 +423,21 @@ describe('折叠分桶按会话封顶', () => {
     store().setToolRowCollapsed('c0', 'call', true);
     store().setTurnCollapsed('c-new', 'a', true);
 
-    expect(store().byConversation.c0).toEqual({ a: true, b: true });
+    expect(collapsedValues(store().byConversation.c0)).toEqual({ a: true, b: true });
     expect(store().toolRowsByConversation.c0).toEqual({ call: true });
     expect(store().byConversation.c1).toBeUndefined();
-    expect(store().byConversation.c2).toEqual({ a: true });
-    expect(store().byConversation['c-new']).toEqual({ a: true });
+    expect(collapsedValues(store().byConversation.c2)).toEqual({ a: true });
+    expect(collapsedValues(store().byConversation['c-new'])).toEqual({ a: true });
   });
 
   it('没出现在最近顺序里的老会话比记过的更旧', () => {
-    const byConversation: Record<string, { a: true }> = {};
-    for (let i = 0; i < CONVERSATION_BUCKET_LIMIT; i++) byConversation[`old-${i}`] = { a: true };
+    const legacyOverride = { collapsed: true, source: 'manual' as const, updatedAt: 0 };
+    const byConversation: Record<string, { a: typeof legacyOverride }> = {};
+    for (let i = 0; i < CONVERSATION_BUCKET_LIMIT; i++) {
+      byConversation[`old-${i}`] = { a: legacyOverride };
+    }
     const patch: {
-      byConversation: Record<string, { a: true }>;
+      byConversation: Record<string, { a: typeof legacyOverride }>;
       toolRowsByConversation: Record<string, Record<string, true>>;
       recent: string[];
     } = {
@@ -409,12 +448,12 @@ describe('折叠分桶按会话封顶', () => {
     useTurnCollapseStore.setState(patch);
     store().setTurnCollapsed('old-new', 'a', true);
 
-    expect(store().byConversation['old-0']).toEqual({ a: true });
+    expect(collapsedValues(store().byConversation['old-0'])).toEqual({ a: true });
     expect(store().toolRowsByConversation['old-0']).toEqual({ call: true });
     expect(store().byConversation['old-1']).toBeUndefined();
     expect(store().toolRowsByConversation['old-1']).toBeUndefined();
-    expect(store().byConversation['old-2']).toEqual({ a: true });
-    expect(store().byConversation['old-new']).toEqual({ a: true });
+    expect(collapsedValues(store().byConversation['old-2'])).toEqual({ a: true });
+    expect(collapsedValues(store().byConversation['old-new'])).toEqual({ a: true });
   });
 
   it('最近顺序写进 localStorage，删会话时一并去掉', () => {
@@ -427,5 +466,197 @@ describe('折叠分桶按会话封顶', () => {
     expect(persisted().recent).toEqual(['c2']);
     expect(persisted().byConversation?.c1).toBeUndefined();
     expect(store().toolRowsByConversation.c2).toEqual({ call: true });
+  });
+});
+
+describe('覆盖来源语义', () => {
+  it('单轮默认 manual，跳转/批量带各自来源；同值改来源也会更新', () => {
+    store().setTurnCollapsed('c1', 'a', false, 'jump');
+    expect(store().byConversation.c1.a).toMatchObject({ collapsed: false, source: 'jump' });
+    expect(isManualTurnExpansion(store().byConversation.c1.a)).toBe(false);
+
+    store().setTurnCollapsed('c1', 'a', false, 'manual');
+    expect(store().byConversation.c1.a).toMatchObject({ collapsed: false, source: 'manual' });
+    expect(isManualTurnExpansion(store().byConversation.c1.a)).toBe(true);
+
+    store().setTurnsCollapsed('c1', ['a', 'b'], false);
+    expect(store().byConversation.c1.a).toMatchObject({ collapsed: false, source: 'batch' });
+    expect(store().byConversation.c1.b).toMatchObject({ collapsed: false, source: 'batch' });
+  });
+});
+
+describe('轮次覆盖 TTL 清理', () => {
+  it('超过保留时长后启动/读取清理掉过期覆盖，未过期与永不过期保留', () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = 1_000_000;
+      vi.setSystemTime(t0);
+      configureTurnCollapseRetention(1);
+      store().setTurnCollapsed('c1', 'old', true);
+      vi.setSystemTime(t0 + 7 * 24 * 60 * 60 * 1000);
+      store().setTurnCollapsed('c1', 'fresh', true);
+
+      pruneExpiredTurnCollapses(t0 + 7 * 24 * 60 * 60 * 1000 + 12 * 60 * 60 * 1000);
+      expect(store().byConversation.c1).toMatchObject({
+        fresh: { collapsed: true, source: 'manual' },
+      });
+      expect(store().byConversation.c1.old).toBeUndefined();
+
+      configureTurnCollapseRetention(0);
+      expect(currentTurnCollapseRetentionDays()).toBe(0);
+      pruneExpiredTurnCollapses(t0 + 999 * 24 * 60 * 60 * 1000);
+      expect(store().byConversation.c1.fresh).toMatchObject({ collapsed: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('写入时带时间戳，并先清掉当前会话过期项再套 400 条上限', () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = 2_000_000;
+      vi.setSystemTime(t0);
+      configureTurnCollapseRetention(1);
+      for (let i = 0; i < TURN_COLLAPSE_LIMIT; i++) {
+        store().setTurnCollapsed('c1', `old-${i}`, true);
+      }
+      vi.setSystemTime(t0 + 24 * 60 * 60 * 1000 + 1);
+      store().setTurnCollapsed('c1', 'fresh', true);
+      expect(Object.keys(store().byConversation.c1)).toEqual(['fresh']);
+      expect(store().byConversation.c1.fresh.updatedAt).toBe(t0 + 24 * 60 * 60 * 1000 + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('批量写入同样带时间戳，过期项不挤占批量写入后的容量', () => {
+    vi.useFakeTimers();
+    try {
+      const t0 = 3_000_000;
+      vi.setSystemTime(t0);
+      configureTurnCollapseRetention(1);
+      store().setTurnCollapsed('c1', 'old', true);
+      vi.setSystemTime(t0 + 24 * 60 * 60 * 1000 + 1);
+      store().setTurnsCollapsed('c1', ['new-1', 'new-2'], false);
+      expect(Object.keys(store().byConversation.c1)).toEqual(['new-1', 'new-2']);
+      expect(store().byConversation.c1['new-1']).toMatchObject({
+        collapsed: false,
+        source: 'batch',
+        updatedAt: t0 + 24 * 60 * 60 * 1000 + 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('旧 boolean 数据迁移与合并', () => {
+  it('旧 boolean 迁移为 manual 覆盖并打上迁移时间戳', () => {
+    const migrated = migrateTurnCollapsePersisted(
+      {
+        byConversation: {
+          c1: { a: true, b: false },
+        },
+        pureModeByConversation: { c1: false },
+      },
+      12345
+    ) as {
+      byConversation: Record<
+        string,
+        Record<string, { collapsed: boolean; source: string; updatedAt: number }>
+      >;
+    };
+    expect(migrated.byConversation.c1).toEqual({
+      a: { collapsed: true, source: 'manual', updatedAt: 12345 },
+      b: { collapsed: false, source: 'manual', updatedAt: 12345 },
+    });
+  });
+
+  it('merge 时按保留时长清理过期对象覆盖，保留会话级纯净模式与工具行覆盖', () => {
+    const current: {
+      byConversation: Record<string, TurnCollapseMap>;
+      toolRowsByConversation: Record<string, Record<string, boolean>>;
+      pureModeByConversation: Record<string, boolean>;
+      recent: string[];
+    } = {
+      byConversation: {},
+      toolRowsByConversation: {},
+      pureModeByConversation: {},
+      recent: [],
+    };
+    const now = 2 * 24 * 60 * 60 * 1000;
+    const merged = mergeTurnCollapseState(
+      {
+        byConversation: {
+          c1: {
+            old: { collapsed: true, source: 'manual', updatedAt: 0 },
+            fresh: { collapsed: false, source: 'manual', updatedAt: now - 1000 },
+          },
+        },
+        toolRowsByConversation: { c1: { call: true } },
+        pureModeByConversation: { c1: false },
+        recent: ['c1', 'gone'],
+      },
+      current,
+      now,
+      1
+    );
+    expect(merged.byConversation.c1).toMatchObject({
+      fresh: { collapsed: false, source: 'manual' },
+    });
+    expect(merged.byConversation.c1.old).toBeUndefined();
+    expect(merged.toolRowsByConversation).toEqual({ c1: { call: true } });
+    expect(merged.pureModeByConversation).toEqual({ c1: false });
+    expect(merged.recent).toEqual(['c1']);
+  });
+
+  it('冷启动水合沿用已保存的永不过期设置，不因 settings 尚未水合而按默认 30 天误删', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 60 * 24 * 60 * 60 * 1000;
+      vi.setSystemTime(now);
+      configureTurnCollapseRetention(0);
+      storage.set(
+        'enso-turn-collapse',
+        JSON.stringify({
+          state: {
+            byConversation: {
+              c1: {
+                ancient: { collapsed: true, source: 'manual', updatedAt: 1000 },
+              },
+            },
+            toolRowsByConversation: {},
+            pureModeByConversation: {},
+            recent: ['c1'],
+          },
+          version: 1,
+        })
+      );
+      vi.resetModules();
+      const reloaded = await import('./turnCollapse');
+      expect(reloaded.currentTurnCollapseRetentionDays()).toBe(0);
+      expect(reloaded.useTurnCollapseStore.getState().byConversation.c1?.ancient).toMatchObject({
+        collapsed: true,
+        source: 'manual',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('已不存在轮次覆盖清理', () => {
+  it('pruneMissingTurns 删除失效轮次并清空空桶与最近顺序', () => {
+    store().setTurnCollapsed('c1', 'a', true);
+    store().setTurnCollapsed('c1', 'b', true);
+    store().setTurnCollapsed('c1', 'c', true);
+    store().setTurnCollapsed('c2', 'a', true);
+    store().pruneMissingTurns('c1', new Set(['a', 'c']));
+    expect(collapsedValues(store().byConversation.c1)).toEqual({ a: true, c: true });
+    expect(store().byConversation.c2).toBeDefined();
+
+    store().pruneMissingTurns('c1', new Set());
+    expect(store().byConversation.c1).toBeUndefined();
+    expect(store().recent).not.toContain('c1');
   });
 });

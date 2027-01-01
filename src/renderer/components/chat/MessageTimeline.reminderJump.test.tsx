@@ -4,11 +4,16 @@ import { act, type ComponentProps, createElement, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
+import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { MessageTimeline, type MessageTimelineHandle } from './MessageTimeline';
 import type { NavRailItem } from './NavRail';
 
 const settings = {
   autoCollapseTurns: false,
+  autoCollapseOldTurns: false,
+  autoCollapseOldTurnsHours: 24,
+  pureModeEnabled: false,
+  pureModeKeepTurns: 5,
   collapseLiveActivity: false,
   collapseCompletedActivity: false,
   liveActivityFoldDelaySec: 0,
@@ -131,8 +136,18 @@ beforeEach(() => {
     }
   );
   settings.autoCollapseTurns = false;
+  settings.autoCollapseOldTurns = false;
+  settings.autoCollapseOldTurnsHours = 24;
+  settings.pureModeEnabled = false;
+  settings.pureModeKeepTurns = 5;
   settings.collapseLiveActivity = false;
   settings.collapseCompletedActivity = false;
+  useTurnCollapseStore.setState({
+    byConversation: {},
+    toolRowsByConversation: {},
+    pureModeByConversation: {},
+    recent: [],
+  });
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
     value: {
@@ -214,5 +229,59 @@ describe('导航条/搜索跳进提醒聚合行', () => {
     navJump('4');
     expect(row('4')).not.toBe(null);
     expect(scrolled).toEqual(['4']);
+  });
+
+  it('纯模式下跳到被裁的旧提醒回复行：临时展开并定位，不写前一个 user 轮覆盖', async () => {
+    settings.pureModeEnabled = true;
+    settings.pureModeKeepTurns = 1;
+    const reminderUser = (key: string, id: string): TimelineItem => ({
+      kind: 'user',
+      key,
+      text: notice(id),
+      images: [],
+      timestamp: 1000,
+    });
+    const rows: TimelineItem[] = [
+      reminderUser('r1', 'r0000000a'),
+      { kind: 'thinking', key: 'r-think1', text: 't1', streaming: false, durationMs: null },
+      { kind: 'text', key: 'r-final1', text: '巡检完成1', streaming: false },
+      reminderUser('r2', 'r0000000b'),
+      { kind: 'thinking', key: 'r-think2', text: 't2', streaming: false, durationMs: null },
+      { kind: 'text', key: 'r-final2', text: '巡检完成2', streaming: false },
+      { kind: 'user', key: 'u3', text: 'q3', images: [] },
+      { kind: 'text', key: 'final3', text: 'a3', streaming: false },
+    ];
+    await mount(rows);
+    expect(row('r-think1')).toBeNull();
+    await jump('r-think1');
+    expect(row('r-think1')).not.toBeNull();
+    expect(scrolled).toEqual(['r-think1']);
+    expect(useTurnCollapseStore.getState().byConversation).toEqual({});
+  });
+
+  it('纯模式下跳到旧 plugin 轮次被裁行：临时展开并定位，不误写前一个 user 轮覆盖', async () => {
+    settings.pureModeEnabled = true;
+    settings.pureModeKeepTurns = 1;
+    const rows: TimelineItem[] = [
+      { kind: 'user', key: 'u1', text: 'q1', images: [] },
+      { kind: 'text', key: 'a1', text: 'answer1', streaming: false },
+      {
+        kind: 'plugin-message',
+        key: 'pm1',
+        text: '插件投递',
+        pluginId: 'p1',
+        pluginName: 'Plugin',
+      },
+      { kind: 'thinking', key: 'pm-think', text: 't', streaming: false, durationMs: null },
+      { kind: 'text', key: 'pm-answer', text: '插件结论', streaming: false },
+      { kind: 'user', key: 'u2', text: 'q2', images: [] },
+      { kind: 'text', key: 'a2', text: 'answer2', streaming: false },
+    ];
+    await mount(rows);
+    expect(row('pm-think')).toBeNull();
+    await jump('pm-think');
+    expect(row('pm-think')).not.toBeNull();
+    expect(scrolled).toEqual(['pm-think']);
+    expect(useTurnCollapseStore.getState().byConversation).toEqual({});
   });
 });

@@ -404,7 +404,8 @@ describe('会话纯净模式', () => {
     settings.autoCollapseTurns = true;
     await render(rows);
     const nudges = [...container.querySelectorAll('[data-enso="task-wrap-up-nudge"]')];
-    expect(container.textContent).not.toContain('A1');
+    // 纯裁剪优先：旧轮保留问题与结论，只裁掉过程/提醒行
+    expect(container.textContent).toContain('A1');
     expect(container.textContent).toContain('A2');
     expect(nudges).toHaveLength(1);
     expect(nudges[0]?.textContent).toContain('3 background tasks are still undeclared');

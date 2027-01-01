@@ -75,6 +75,26 @@ describe('计划待审批全文开关水合', () => {
   });
 });
 
+describe('轮次折叠覆盖保留时长设置水合', () => {
+  const current = {
+    editMode: 'apply_patch' as const,
+    accentColor: 'theme' as const,
+    turnCollapseRetentionDays: 30,
+  };
+  it('缺省保留默认 30 天，合法值恢复，非法值回落默认', () => {
+    expect(mergeSettingsState({}, current).turnCollapseRetentionDays).toBe(30);
+    expect(
+      mergeSettingsState({ turnCollapseRetentionDays: 7 }, current).turnCollapseRetentionDays
+    ).toBe(7);
+    expect(
+      mergeSettingsState({ turnCollapseRetentionDays: 0 }, current).turnCollapseRetentionDays
+    ).toBe(0);
+    expect(
+      mergeSettingsState({ turnCollapseRetentionDays: 2 }, current).turnCollapseRetentionDays
+    ).toBe(30);
+  });
+});
+
 describe('主题与强调色设置', () => {
   const current = { editMode: 'apply_patch' as const, accentColor: 'theme' as const };
 

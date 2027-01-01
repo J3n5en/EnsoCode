@@ -10,7 +10,15 @@ import {
   type TimelineItem,
   thinkingRowExpanded,
 } from './timeline';
-import { activityOn, textItem, thinkingItem, toolItem, user, userItem } from './timeline.testUtils';
+import {
+  activityOn,
+  textItem,
+  thinkingItem,
+  toolItem,
+  turnOverrides,
+  user,
+  userItem,
+} from './timeline.testUtils';
 
 describe('thinkingRowExpanded', () => {
   it('关闭自动展开时，流式中也保持收起，结束后仍收起', () => {
@@ -755,7 +763,7 @@ describe('submit_plan 计划卡片', () => {
     const manual = foldTimeline(items, false, new Set(), {
       oldTurnCutoff: 6000,
       pendingPlanKey: planKey,
-      turnOverrides: new Map([['t2', true]]),
+      turnOverrides: turnOverrides([['t2', true]]),
     });
     expect(manual.some((item) => item.key === 'u2' && item.kind === 'user' && item.collapsed)).toBe(
       true

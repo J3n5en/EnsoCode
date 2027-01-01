@@ -269,7 +269,13 @@ const thinkingHeads = () =>
   [...container.querySelectorAll('[data-enso="thinking"] > button')] as HTMLButtonElement[];
 const toolHead = () =>
   container.querySelector('[data-enso="tool-row"] button') as HTMLButtonElement | null;
-const storedTurnOverrides = () => useTurnCollapseStore.getState().byConversation.c1 ?? {};
+const storedTurnOverrides = () =>
+  Object.fromEntries(
+    Object.entries(useTurnCollapseStore.getState().byConversation.c1 ?? {}).map(([id, value]) => [
+      id,
+      value.collapsed,
+    ])
+  );
 
 describe('点击工作过程', () => {
   it.each([false, true])(

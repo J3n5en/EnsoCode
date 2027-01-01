@@ -1786,6 +1786,11 @@ export const zhTranslations: Record<string, string> = {
   'Pure mode trims older turns to the question, final answer, deliverables and pending actions; the most recent turns stay complete':
     '纯净模式会把较早的轮次精简为问题、最终结论、交付物与待交互行；最近几轮保持完整',
   'Keep recent turns complete': '最近保留完整的轮次',
+  'Remember turn collapse choices': '记住轮次折叠状态',
+  'How long manual turn expand or collapse choices stay saved before they are cleared automatically':
+    '手动展开或收起的轮次状态保留多久，过期后自动清理',
+  '1 day': '1 天',
+  'Never expire': '永不过期',
   'Only turns older than this limit are trimmed; the latest turn and running work stay complete':
     '只有超过该数量的较早轮次会被精简；最新一轮与运行中的内容保持完整',
   '1 turn': '1 轮',

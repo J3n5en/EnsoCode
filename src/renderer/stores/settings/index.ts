@@ -82,6 +82,10 @@ import {
 import { parseTerminalShell } from '@shared/terminalShell';
 import { DEFAULT_THEME_KEY } from '@shared/theme/builtinThemes';
 import type { ThemeKey } from '@shared/theme/types';
+import {
+  DEFAULT_TURN_COLLAPSE_RETENTION_DAYS,
+  normalizeTurnCollapseRetentionDays,
+} from '@shared/turnCollapseRetention';
 import type { AgentMode, ModelRef, SourceAuthorityProjection } from '@shared/types/agent';
 import { DEFAULT_DISABLED_BUILTIN_TOOLS } from '@shared/types/builtinTools';
 import {
@@ -131,6 +135,7 @@ import {
   useOauthCredentialStore,
 } from '@/stores/oauthCredentials';
 import {
+  configureTurnCollapseRetention,
   writeAutoCollapseFirstPaint,
   writeAutoCollapseOldTurnsFirstPaint,
   writePureModeFirstPaint,
@@ -347,6 +352,7 @@ const initialState = {
   autoCollapseOldTurnsHours: DEFAULT_AUTO_COLLAPSE_OLD_TURNS_HOURS,
   pureModeEnabled: false,
   pureModeKeepTurns: DEFAULT_PURE_MODE_KEEP_TURNS,
+  turnCollapseRetentionDays: DEFAULT_TURN_COLLAPSE_RETENTION_DAYS,
   planApprovalFullText: false,
   quoteSelectionButton: true,
   reminderBarVisible: true,
@@ -702,6 +708,11 @@ export const useSettingsStore = create<SettingsState>()(
         const enabled = useSettingsStore.getState().pureModeEnabled;
         writePureModeFirstPaint(enabled, next);
         set({ pureModeKeepTurns: next });
+      },
+      setTurnCollapseRetentionDays: (days) => {
+        const next = normalizeTurnCollapseRetentionDays(days);
+        configureTurnCollapseRetention(next);
+        set({ turnCollapseRetentionDays: next });
       },
       setPlanApprovalFullText: (planApprovalFullText) =>
         set({ planApprovalFullText: planApprovalFullText === true }),
@@ -1509,6 +1520,7 @@ export const useSettingsStore = create<SettingsState>()(
           writeAutoCollapseOldTurnsFirstPaint(s.autoCollapseOldTurns, s.autoCollapseOldTurnsHours);
         }
         if (!error) writePureModeFirstPaint(s.pureModeEnabled, s.pureModeKeepTurns);
+        if (!error) configureTurnCollapseRetention(s.turnCollapseRetentionDays);
         const fileOpenRules = normalizeFileOpenRules(s.fileOpenRules);
         if (JSON.stringify(fileOpenRules) !== JSON.stringify(s.fileOpenRules)) {
           useSettingsStore.setState({ fileOpenRules });

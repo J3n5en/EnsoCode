@@ -17,6 +17,7 @@ import {
   parsePastedTextFileMinCharsDraft,
 } from '@shared/pastedText';
 import { PURE_MODE_KEEP_TURNS } from '@shared/pureMode';
+import { TURN_COLLAPSE_RETENTION_DAYS } from '@shared/turnCollapseRetention';
 import * as React from 'react';
 import { Input } from '@/components/ui/input';
 import {
@@ -74,6 +75,13 @@ const PURE_MODE_KEEP_TURNS_LABELS = {
   10: '10 turns',
   20: '20 turns',
 } as const satisfies Record<(typeof PURE_MODE_KEEP_TURNS)[number], string>;
+
+const TURN_COLLAPSE_RETENTION_LABELS = {
+  1: '1 day',
+  7: '7 days',
+  30: '30 days',
+  0: 'Never expire',
+} as const satisfies Record<(typeof TURN_COLLAPSE_RETENTION_DAYS)[number], string>;
 
 function ChatTypographySection() {
   const { t } = useI18n();
@@ -354,6 +362,8 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
   const setPureModeEnabled = useSettingsStore((s) => s.setPureModeEnabled);
   const pureModeKeepTurns = useSettingsStore((s) => s.pureModeKeepTurns);
   const setPureModeKeepTurns = useSettingsStore((s) => s.setPureModeKeepTurns);
+  const turnCollapseRetentionDays = useSettingsStore((s) => s.turnCollapseRetentionDays);
+  const setTurnCollapseRetentionDays = useSettingsStore((s) => s.setTurnCollapseRetentionDays);
   const planApprovalFullText = useSettingsStore((s) => s.planApprovalFullText);
   const setPlanApprovalFullText = useSettingsStore((s) => s.setPlanApprovalFullText);
   const quoteSelectionButton = useSettingsStore((s) => s.quoteSelectionButton);
@@ -541,6 +551,39 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
             </Select>
           </SettingsRow>
         ) : null}
+        <SettingsRow
+          rowId="appearance.turnCollapseRetentionDays"
+          label={t('Remember turn collapse choices')}
+          description={t(
+            'How long manual turn expand or collapse choices stay saved before they are cleared automatically'
+          )}
+        >
+          <Select
+            items={Object.fromEntries(
+              TURN_COLLAPSE_RETENTION_DAYS.map((value) => [
+                String(value),
+                t(TURN_COLLAPSE_RETENTION_LABELS[value]),
+              ])
+            )}
+            value={String(turnCollapseRetentionDays)}
+            onValueChange={(value) => setTurnCollapseRetentionDays(Number(value))}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-32 max-w-full"
+              aria-label={t('Remember turn collapse choices')}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup>
+              {TURN_COLLAPSE_RETENTION_DAYS.map((value) => (
+                <SelectItem key={value} value={String(value)}>
+                  {t(TURN_COLLAPSE_RETENTION_LABELS[value])}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </SettingsRow>
         <Toggle
           rowId="appearance.planApprovalFullText"
           label={t('Show full plan while awaiting approval')}
