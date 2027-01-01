@@ -85,6 +85,8 @@ export interface ThinkingCollapseSettleOptions {
   onMissing?: () => void;
   /** 连续两次 apply 都没再移动，说明锚点已稳，可用于撤掉过渡遮罩 */
   onSettled?: () => void;
+  /** 补偿彻底结束（超时、帧数用尽、用户接管或主动停止）时触发一次，用于释放附带观察器 */
+  onStop?: () => void;
 }
 
 export type ThinkingCollapseSettleHandle = (() => void) & { kick: () => void };
@@ -150,6 +152,7 @@ export function settleThinkingCollapseAnchor(
     scroller.removeEventListener('touchstart', stop);
     scroller.removeEventListener('keydown', onKeyDown);
     scroller.ownerDocument?.removeEventListener('keydown', onKeyDown);
+    options?.onStop?.();
   };
   const onKeyDown = (event: Event) => {
     if (isScrollKey((event as KeyboardEvent).key)) stop();

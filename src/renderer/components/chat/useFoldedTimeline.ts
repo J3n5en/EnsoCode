@@ -71,13 +71,9 @@ export function useFoldedTimeline(
   );
   if (pureModeKey === 'off') {
     trimBoundaryRef.current = { mode: 'off', turnId: null, captured: false };
-  } else if (!pinTrimBoundary) {
-    trimBoundaryRef.current = {
-      mode: pureModeKey,
-      turnId: meta.pureTrimStartTurnId,
-      captured: true,
-    };
-  } else if (frozenTrimStartTurnId !== meta.pureTrimStartTurnId) {
+  } else if (meta.pureTrimStartTurnId === null) {
+    trimBoundaryRef.current = { mode: pureModeKey, turnId: null, captured: false };
+  } else if (!pinTrimBoundary || frozenTrimStartTurnId !== meta.pureTrimStartTurnId) {
     trimBoundaryRef.current = {
       mode: pureModeKey,
       turnId: meta.pureTrimStartTurnId,

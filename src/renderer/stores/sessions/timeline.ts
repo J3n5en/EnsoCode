@@ -2265,7 +2265,7 @@ function trimPureTurns(
   } = {}
 ): {
   items: TimelineItem[];
-  keptKeys: ReadonlySet<string>;
+  keptKeys: ReadonlySet<string> | null;
   trimStartTurnId: string | null;
 } | null {
   const turns: {
@@ -2285,17 +2285,17 @@ function trimPureTurns(
     turns.push({ start: index, end, item, identity: item.turnId ?? item.key });
     index = end;
   }
+  if (turns.length === 0) return null;
   const keep = Math.max(1, Math.floor(keepTurns));
-  if (turns.length <= keep) return null;
-  const naturalTrimBefore = turns.length - keep;
+  const naturalTrimBefore = Math.max(0, turns.length - keep);
   let trimBefore = naturalTrimBefore;
   if (options.pinTrimBoundary && !options.trimStartTurnId) return null;
   if (options.trimStartTurnId) {
     const frozen = turns.findIndex((turn) => turn.identity === options.trimStartTurnId);
     if (frozen >= 0) trimBefore = Math.min(naturalTrimBefore, frozen);
   }
-  if (trimBefore <= 0) return null;
   const trimStartTurnId = turns[trimBefore]?.identity ?? null;
+  if (trimBefore <= 0) return { items, keptKeys: null, trimStartTurnId };
   const turnByStart = new Map(turns.map((turn) => [turn.start, turn]));
   const out: TimelineItem[] = [];
   const keptKeys = new Set<string>();
@@ -2316,14 +2316,17 @@ function trimPureTurns(
       index = end;
       continue;
     }
+    const turnRows = items.slice(index + 1, end);
+    const finalTextKey = pureFinalTextKey(turnRows);
     if (options.expandedTurnIds?.has(turn.identity)) {
-      out.push({ ...turn.item, pureExpanded: true });
-      out.push(...items.slice(index + 1, end));
+      const hasTrimmable = turnRows.some(
+        (row) => !isPureKeptRow(row, pendingPlanKey, finalTextKey)
+      );
+      out.push(hasTrimmable ? { ...turn.item, pureExpanded: true } : turn.item);
+      out.push(...turnRows);
       index = end;
       continue;
     }
-    const turnRows = items.slice(index + 1, end);
-    const finalTextKey = pureFinalTextKey(turnRows);
     let removed = false;
     const keptRows: TimelineItem[] = [];
     for (const row of turnRows) {

@@ -519,4 +519,186 @@ describe('纯净模式历史阅读（虚拟化）', () => {
     await act(async () => virtuosoProps().startReached());
     expect(onStartReached).toHaveBeenCalledTimes(3);
   });
+
+  it('最后一页加载完且 onStartReached 变为 undefined 时退出 loading，显示到头提示', async () => {
+    settings.pureModeKeepTurns = 1;
+    const onStartReached = vi.fn();
+    const page0 = [...simpleTurn('2'), ...simpleTurn('3')];
+    await renderTimeline({
+      items: page0,
+      olderCursor: '10:0',
+      hasOlder: true,
+      historyLoading: false,
+      onStartReached,
+    });
+    await act(async () => virtuosoProps().startReached());
+    expect(onStartReached).toHaveBeenCalledTimes(1);
+    expect(virtuoso.renders.at(-1)).toBe('loading');
+
+    const page1 = [...simpleTurn('1'), ...page0];
+    await renderTimeline({
+      items: page1,
+      olderCursor: '0:0',
+      hasOlder: true,
+      historyLoading: true,
+      onStartReached,
+    });
+    // 真实 ChatSessionTimeline 在 hasOlderHistory 变 false 时同时把 onStartReached 置为 undefined
+    await renderTimeline({
+      items: page1,
+      olderCursor: '0:0',
+      hasOlder: false,
+      historyLoading: false,
+      onStartReached: undefined,
+    });
+    expect(virtuoso.renders.at(-1)).toBe('start');
+  });
+
+  it('翻页在途时的滚轮惯性事件不会重置连锁预算，也不会让 loading 闪断', async () => {
+    settings.pureModeKeepTurns = 1;
+    const onStartReached = vi.fn();
+    const page0 = [...simpleTurn('1'), ...simpleTurn('2')];
+    await renderTimeline({
+      items: page0,
+      olderCursor: '0:0',
+      hasOlder: true,
+      historyLoading: false,
+      onStartReached,
+    });
+    await act(async () => virtuosoProps().startReached());
+    expect(onStartReached).toHaveBeenCalledTimes(1);
+    expect(virtuoso.renders.at(-1)).toBe('loading');
+
+    // 在 historyLoading 切换前/在途触发惯性滚轮
+    await fireWheel();
+    expect(virtuoso.renders.at(-1)).toBe('loading');
+
+    const page1 = [...simpleTurn('0'), ...page0];
+    await renderTimeline({
+      items: page1,
+      olderCursor: '10:0',
+      hasOlder: true,
+      historyLoading: true,
+      onStartReached,
+    });
+    await fireWheel();
+    await act(async () => {
+      virtuosoProps().rangeChanged({
+        startIndex: virtuosoProps().firstItemIndex,
+        endIndex: virtuosoProps().firstItemIndex,
+      });
+    });
+    await renderTimeline({
+      items: page1,
+      olderCursor: '10:0',
+      hasOlder: true,
+      historyLoading: false,
+      onStartReached,
+    });
+    expect(onStartReached).toHaveBeenCalledTimes(2);
+
+    const page2 = [...simpleTurn('m1'), ...page1];
+    await renderTimeline({
+      items: page2,
+      olderCursor: '20:0',
+      hasOlder: true,
+      historyLoading: true,
+      onStartReached,
+    });
+    await fireWheel();
+    await act(async () => {
+      virtuosoProps().rangeChanged({
+        startIndex: virtuosoProps().firstItemIndex,
+        endIndex: virtuosoProps().firstItemIndex,
+      });
+    });
+    await renderTimeline({
+      items: page2,
+      olderCursor: '20:0',
+      hasOlder: true,
+      historyLoading: false,
+      onStartReached,
+    });
+    // 仍严格遵守 MAX_AUTO_OLDER_PAGES = 2，不因在途 wheel 无限续拉第 3 页
+    expect(onStartReached).toHaveBeenCalledTimes(2);
+    expect(virtuoso.renders.at(-1)).toBe('more');
+  });
+
+  it('初始尾窗轮数不超过保留阈值时，离底前置旧页仍会对更早历史轮次生效纯净裁剪', async () => {
+    settings.pureModeKeepTurns = 3;
+    const tail = [...turnRows('4'), ...turnRows('5')];
+    await renderTimeline({ items: tail, olderCursor: '10:0' });
+    expect(renderedKeys()).toContain('thinku4');
+    expect(renderedKeys()).toContain('thinku5');
+
+    await fireWheel();
+    await act(async () => {
+      virtuosoProps().atBottomStateChange(false);
+    });
+    const withOlder = [...turnRows('1'), ...turnRows('2'), ...turnRows('3'), ...tail];
+    await renderTimeline({ items: withOlder, olderCursor: '0:0' });
+    // 旧页 u1/u2 位于保留阈值之外，应被纯净裁剪；原边界内 u4/u5 保持完整
+    expect(renderedKeys()).not.toContain('thinku1');
+    expect(renderedKeys()).not.toContain('thinku2');
+    expect(renderedKeys()).toContain('thinku4');
+    expect(renderedKeys()).toContain('thinku5');
+
+    // 继续离底时底部追加新轮，仍保持原完整轮次 u4/u5 不被挤进裁剪区
+    await renderTimeline({
+      items: [...withOlder, ...turnRows('6'), ...turnRows('7')],
+      olderCursor: '0:0',
+    });
+    expect(renderedKeys()).toContain('thinku4');
+    expect(renderedKeys()).toContain('thinku5');
+  });
+
+  it('翻页遮罩未撤时切换纯净模式会清理翻页遮罩，不叠两层遮罩', async () => {
+    settings.pureModeKeepTurns = 1;
+    await renderTimeline({
+      items: [...turnRows('3'), ...turnRows('4')],
+      olderCursor: '10:0',
+    });
+    await renderTimeline({
+      items: [...turnRows('1'), ...turnRows('2'), ...turnRows('3'), ...turnRows('4')],
+      olderCursor: '0:0',
+    });
+    expect(window.document.querySelector('[data-enso="pure-mode-page-freeze"]')).not.toBeNull();
+
+    await act(async () => {
+      useTurnCollapseStore.getState().setPureMode('c1', false);
+    });
+    expect(window.document.querySelector('[data-enso="pure-mode-page-freeze"]')).toBeNull();
+    expect(
+      window.document.querySelectorAll('[data-enso="pure-mode-freeze"]').length
+    ).toBeLessThanOrEqual(1);
+  });
+
+  it('翻页锚点补偿停止时断开 MutationObserver，不留在滚动容器上泄漏', async () => {
+    const disconnect = vi.fn();
+    const observe = vi.fn();
+    vi.stubGlobal(
+      'MutationObserver',
+      class {
+        observe = observe;
+        disconnect = disconnect;
+      }
+    );
+    settings.pureModeKeepTurns = 1;
+    await renderTimeline({
+      items: [...turnRows('3'), ...turnRows('4')],
+      olderCursor: '10:0',
+    });
+    await renderTimeline({
+      items: [...turnRows('1'), ...turnRows('2'), ...turnRows('3'), ...turnRows('4')],
+      olderCursor: '0:0',
+    });
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(disconnect).toHaveBeenCalledTimes(0);
+    // 用户滚轮接管滚动后，settle 停止且 MutationObserver 立即断开
+    const scroller = container.querySelector('[data-virtuoso-scroller]') as HTMLElement;
+    await act(async () => {
+      scroller.dispatchEvent(new window.Event('wheel', { bubbles: true }));
+    });
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
 });

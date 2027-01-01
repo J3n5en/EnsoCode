@@ -1291,6 +1291,9 @@ export function MessageTimeline({
       pureModeSettleStopRef.current?.();
       pureModeSettleStopRef.current = null;
       clearPureModeOverlay();
+      pagePrependCleanupRef.current?.();
+      pagePrependCleanupRef.current = null;
+      clearPagePrependOverlay();
     }
     const pending = pendingPureModeSettleRef.current;
     if (!pending || pending.signature !== pureModeSignature) return;
@@ -1394,6 +1397,7 @@ export function MessageTimeline({
     virtualize,
     firstItemIndex,
     clearPureModeOverlay,
+    clearPagePrependOverlay,
   ]);
   // 新页提交后按旧视口锚点把行放回原位；Virtuoso 的估算滚动在 rAF 里，settle 会隔任务跟上并等测高落定
   useLayoutEffect(() => {
@@ -1403,6 +1407,9 @@ export function MessageTimeline({
     pagePrependCleanupRef.current?.();
     pagePrependCleanupRef.current = null;
     clearPagePrependOverlay();
+    pureModeSettleStopRef.current?.();
+    pureModeSettleStopRef.current = null;
+    clearPureModeOverlay();
     if (!virtualize) return;
     const scroller = scrollerRef.current ?? pending.scroller;
     if (!scroller) return;
@@ -1437,32 +1444,46 @@ export function MessageTimeline({
         clearPagePrependOverlay
       );
     }
+    let mutationObserver: MutationObserver | null = null;
+    let observerNeeded = true;
+    const disconnectObserver = () => {
+      observerNeeded = false;
+      mutationObserver?.disconnect();
+      mutationObserver = null;
+    };
+    const handleSettled = () => {
+      disconnectObserver();
+      if (pending.freeze) clearPagePrependOverlay();
+    };
+    const handleStop = () => {
+      disconnectObserver();
+      clearPagePrependOverlay();
+    };
     pagePrependSettleStopRef.current = settleThinkingCollapseAnchor(
       { scroller, offset: target.offset, pinned: false, clampOffscreen: false },
       row ?? scroller.ownerDocument.createElement('div'),
       findRow,
       {
         onMissing: requestScroll,
-        ...(pending.freeze ? { onSettled: clearPagePrependOverlay } : {}),
+        onSettled: handleSettled,
+        onStop: handleStop,
       }
     );
     // Virtuoso 的 data 更新可能晚于父级 layout effect 一帧；DOM 变更微任务里再校准一次，赶在绘制前
-    let mutationObserver: MutationObserver | null = null;
-    if (typeof MutationObserver === 'function') {
+    if (observerNeeded && typeof MutationObserver === 'function') {
       mutationObserver = new MutationObserver(() => {
         pagePrependSettleStopRef.current?.kick();
       });
       mutationObserver.observe(scroller, { childList: true, subtree: true });
     }
     pagePrependCleanupRef.current = () => {
-      mutationObserver?.disconnect();
-      mutationObserver = null;
+      disconnectObserver();
       pagePrependSettleStopRef.current?.();
       pagePrependSettleStopRef.current = null;
     };
     if (!row) requestScroll();
     notifyScrollerScroll(scroller);
-  }, [folded, firstItemIndex, virtualize, clearPagePrependOverlay]);
+  }, [folded, firstItemIndex, virtualize, clearPagePrependOverlay, clearPureModeOverlay]);
   const toggleAllTurns = () => {
     const { keys, allCollapsed, lastKey } = turnCollapseAllRef.current;
     if (keys.length === 0) return;
@@ -1705,6 +1726,10 @@ export function MessageTimeline({
     autoChainRef.current.remaining = 0;
     setAutoChainLoading(false);
   }, []);
+  const resetAutoChainIfIdle = () => {
+    if (!autoChainRef.current.active || historyLoading || startReachedLatch.current) return;
+    resetAutoChain();
+  };
   const issueOlder = (): boolean => {
     if (!onStartReached || historyLoading || startReachedLatch.current) return false;
     startReachedLatch.current = true;
@@ -1772,7 +1797,7 @@ export function MessageTimeline({
   const startScrollbarDrag = (target: EventTarget | null) => {
     if (target !== scrollerRef.current) return;
     scrollbarDragCleanupRef.current?.();
-    if (autoChainRef.current.active) resetAutoChain();
+    resetAutoChainIfIdle();
     holdUserScroll();
     const done = () => {
       scrollbarDragCleanupRef.current = null;
@@ -1795,9 +1820,14 @@ export function MessageTimeline({
    * Virtuoso 的 startReached 按首行绝对下标去重：新页整段并进首行过程组、或整页只有孤立
    * toolResult 时 firstItemIndex 不动，它不会再报，停在半截。落页后首行仍在渲染范围就接着翻。
    */
+  const hasOnStartReached = Boolean(onStartReached);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在新页落地 / 加载结束 / 游标可用时判定
   useEffect(() => {
-    if (historyLoading || !onStartReached) return;
+    if (historyLoading) return;
+    if (hasOlder === false || !onStartReached) {
+      resetAutoChain();
+      return;
+    }
     const scroller = scrollerRef.current;
     const fitsViewport =
       !!scroller && scroller.scrollHeight <= scroller.clientHeight + AT_BOTTOM_THRESHOLD;
@@ -1811,12 +1841,8 @@ export function MessageTimeline({
       setAutoChainLoading(false);
       return;
     }
-    if (hasOlder === false) {
-      resetAutoChain();
-      return;
-    }
     requestOlder();
-  }, [virtualize, olderCursor, historyLoading, firstItemIndex, hasOlder]);
+  }, [virtualize, olderCursor, historyLoading, firstItemIndex, hasOlder, hasOnStartReached]);
 
   // 两条渲染路径（虚拟化 / 全量）共用，保证外观完全一致
   const searchHighlight = useMemo(
@@ -1982,16 +2008,19 @@ export function MessageTimeline({
             className="@container relative min-h-24 flex-1"
             onWheel={(e) => {
               markUserScroll();
-              if (autoChainRef.current.active) resetAutoChain();
+              resetAutoChainIfIdle();
               if (e.deltaY < 0) tryLoadOlderAtTop(e.target);
             }}
             onKeyDown={(e) => {
               markUserScroll();
-              if (isScrollKey(e.key) && autoChainRef.current.active) resetAutoChain();
               if (isScrollKey(e.key)) {
+                resetAutoChainIfIdle();
                 clearPureModeOverlay();
                 pureModeSettleStopRef.current?.();
                 pureModeSettleStopRef.current = null;
+                clearPagePrependOverlay();
+                pagePrependCleanupRef.current?.();
+                pagePrependCleanupRef.current = null;
               }
               collapseTurnOnEscape(e);
               if (
@@ -2007,7 +2036,7 @@ export function MessageTimeline({
               // 只认落在滚动容器内的触摸；点「回到底部」等浮层按钮不算，否则纠正循环首帧即中止
               if (scrollerRef.current?.contains(e.target as Node)) {
                 holdUserScroll();
-                if (autoChainRef.current.active) resetAutoChain();
+                resetAutoChainIfIdle();
               }
             }}
             onTouchEnd={releaseUserScroll}

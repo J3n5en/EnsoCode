@@ -332,6 +332,22 @@ describe('foldTimeline 纯净裁剪（pureModeKeepTurns）', () => {
     expect(byKey.get('u2')).toMatchObject({ kind: 'user', pureTrimmed: true });
   });
 
+  it('显式展开但本轮没有任何可裁剪行时不标记 pureExpanded', () => {
+    const items: TimelineItem[] = [
+      userItem('u1'),
+      namedText('final1', '仅结论'),
+      userItem('u2'),
+      namedText('final2', '最新结论'),
+    ];
+    const folded = foldTimeline(items, false, new Set(), {
+      collapseCompletedActivity: false,
+      pureModeKeepTurns: 1,
+      turnOverrides: new Map([['u1', false]]),
+    });
+    const u1 = folded.find((item) => item.key === 'u1');
+    expect(u1?.kind === 'user' && u1.pureExpanded).toBeUndefined();
+  });
+
   it('被裁轮次标记 pureTrimmed，最近保留轮次不标记', () => {
     const items = fourTurns();
     const folded = foldTimeline(items, false, new Set(), {
