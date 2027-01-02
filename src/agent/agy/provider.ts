@@ -59,7 +59,8 @@ function agyThinkingLevelMap(
   isDefault: boolean
 ): Record<string, string | null | undefined> | undefined {
   const map: Record<string, string | null | undefined> = {};
-  if (levels?.includes('xhigh') || isDefault) map.xhigh = 'xhigh';
+  // 老缓存尚未落盘 thinkingLevels 时不提前钳死 xhigh，由 agy 会话按实时 thought_level 做 nearestThinking 对齐
+  if (isDefault || !levels || levels.includes('xhigh')) map.xhigh = 'xhigh';
   if (levels?.includes('max')) map.max = 'max';
   return Object.keys(map).length > 0 ? map : undefined;
 }

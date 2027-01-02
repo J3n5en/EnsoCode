@@ -43,6 +43,12 @@ describe('agy provider config', () => {
     expect(def).toMatchObject({ thinkingLevelMap: { xhigh: 'xhigh' } });
   });
 
+  it('keeps xhigh un-clamped for legacy cached models without thinkingLevels', () => {
+    const config = agyProviderConfig([{ id: 'gemini-4-neon', name: 'Gemini Neon' }]);
+    const neon = config.models?.find((m) => m.id === 'gemini-4-neon');
+    expect(neon).toMatchObject({ thinkingLevelMap: { xhigh: 'xhigh' } });
+  });
+
   it('流式中间态 stopReason 为 pending，结束才落定', async () => {
     let finish!: (result: unknown) => void;
     agyBridge.getAgyBridge.mockReturnValue({

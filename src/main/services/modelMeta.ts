@@ -158,7 +158,7 @@ export async function queryModelMeta(query: ModelMetaQuery): Promise<ModelMetaRe
           return {
             modelId,
             reasoning: true,
-            ...(agyModel.thinkingLevels ? { thinkingLevels: agyModel.thinkingLevels } : {}),
+            thinkingLevels: agyModel.thinkingLevels ?? ['low', 'medium', 'high', 'xhigh'],
             source: 'catalog-fallback',
           };
         }
