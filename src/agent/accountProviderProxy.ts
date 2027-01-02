@@ -19,6 +19,7 @@ import { ensureAccountProvider } from '@shared/piAccounts';
 import { type ProviderProxyConfig, parseProviderProxy } from '@shared/providers/providerProxy';
 import { withProviderProxy } from './customProviderRegistry';
 import { withHttpResilience } from './httpResilience';
+import { withResponsesToolStrict } from './openaiResponsesRouting';
 import { withRequestBodyBudget } from './requestBodyBudget';
 
 /** Main 推送的代理表；没有条目即跟随全局代理 */
@@ -56,7 +57,9 @@ export function applyAccountProxy(runtime: ModelRuntime, accountKey: string): vo
   if (!provider) return;
   // 与自定义 provider 同一套组合：代理在内层，请求体预算与传输韧性在外层
   runtime.registerNativeProvider(
-    withHttpResilience(withRequestBodyBudget(withProviderProxy(provider, proxyForRequest)))
+    withResponsesToolStrict(
+      withHttpResilience(withRequestBodyBudget(withProviderProxy(provider, proxyForRequest)))
+    )
   );
   proxied.add(accountKey);
 }

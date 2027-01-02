@@ -16,6 +16,7 @@ import { resolvePiProviderBaseUrl } from '@shared/providerCatalog';
 import { parseProviderHeaders } from '@shared/providers/providerHeaders';
 import type { ModelApiKind } from '@shared/types/llm';
 import { version } from '../../../package.json';
+import { ensureResponsesToolStrict } from '../../agent/openaiResponsesRouting';
 import { withSseEofFlush } from '../../agent/sseEofFlush';
 import { recordSpend, reserveSpend, type SpendPurpose } from './budget';
 import { appDataDir } from './paths';
@@ -328,8 +329,11 @@ export function createModelClient(deps: Partial<ModelClientDeps> = {}) {
             ? {
                 onPayload: (body: unknown) => {
                   const obj = record(body);
-                  if (!obj || obj.prompt_cache_key !== undefined) return undefined;
-                  return { ...obj, prompt_cache_key: key };
+                  if (!obj) return undefined;
+                  const next = record(ensureResponsesToolStrict(obj));
+                  if (!next) return undefined;
+                  if (next.prompt_cache_key !== undefined) return next === obj ? undefined : next;
+                  return { ...next, prompt_cache_key: key };
                 },
                 fetch: withSseEofFlush(globalThis.fetch.bind(globalThis)),
               }

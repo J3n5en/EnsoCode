@@ -238,14 +238,16 @@ describe('Responses 工具定义显式 strict:false', () => {
       );
     }
     const read = sent.find((tool) => tool.name === 'session_read');
-    expect(read?.parameters).toMatchObject({ required: ['conversationId'] });
-    expect((read?.parameters as { properties?: Record<string, unknown> }).properties).toHaveProperty(
+    if (!read) throw new Error('session_read tool missing');
+    expect(read.parameters).toMatchObject({ required: ['conversationId'] });
+    expect((read.parameters as { properties?: Record<string, unknown> }).properties).toHaveProperty(
       'entryId'
     );
     const create = sent.find((tool) => tool.name === 'session_create');
-    expect(create?.parameters).toMatchObject({ required: ['projectId', 'prompt'] });
+    if (!create) throw new Error('session_create tool missing');
+    expect(create.parameters).toMatchObject({ required: ['projectId', 'prompt'] });
     expect(
-      (create?.parameters as { properties?: Record<string, unknown> }).properties
+      (create.parameters as { properties?: Record<string, unknown> }).properties
     ).toHaveProperty('presetId');
     expect(requests[0].prompt_cache_key).toEqual(expect.any(String));
   });
