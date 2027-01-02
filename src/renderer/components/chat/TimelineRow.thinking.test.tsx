@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyHistoryPage, emptyProjection } from '@/stores/sessions/reducer';
 import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { quoteButtonPosition } from './quoteSelection';
+import { SessionCollapseProvider, SessionCollapseStore } from './sessionCollapse';
 import { TimelineRow } from './TimelineRow';
 import { ThinkingCollapseProvider } from './thinkingCollapse';
 import { HoldTimelinePositionContext } from './timelineFollow';
@@ -284,6 +285,200 @@ describe('思考块底部收起入口', () => {
       const bottom2 = buttons().find((b) => b.textContent?.includes(COLLAPSE));
       await act(async () => bottom2?.click());
       expect(scroller.scrollTop).toBe(300);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('流式思考自动收起且收起前贴底时，视口继续贴到底部', async () => {
+    const dom = parseHTML(
+      '<html><body><div id="scroller" data-virtuoso-scroller="true" style="overflow-y:auto"><div id="root"></div></div></body></html>'
+    );
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const scroller = dom.document.getElementById('scroller') as unknown as HTMLElement;
+    const container = dom.document.getElementById('root') as unknown as HTMLElement;
+    let top = 1262; // 2000 - 700 - 38：距底 38px，仍在 40px 贴底阈值内
+    const bodyMounted = () =>
+      container.querySelector('[data-enso="thinking"] > button + *') !== null;
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => (bodyMounted() ? 2000 : 1976) },
+      clientHeight: { configurable: true, value: 700 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.max(0, Math.min(value, scroller.scrollHeight - 700));
+        },
+      },
+      getBoundingClientRect: {
+        configurable: true,
+        value: () => ({ top: 0, bottom: 700, left: 0, right: 390, width: 390, height: 700 }),
+      },
+    });
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(true) })));
+      expect(bodyMounted()).toBe(true);
+      const head = container.querySelector('[data-enso="thinking"] > button') as HTMLElement;
+      Object.defineProperty(head, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ top: 200, bottom: 224, left: 16, right: 374, width: 358, height: 24 }),
+      });
+      // streaming true → false：自动收起，无新行；高度只缩了 24px（小于原距底 38px）
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(false) })));
+      expect(bodyMounted()).toBe(false);
+      // 新底部 = 1976 - 700 = 1276；不贴底会停在 1262，距底 14px
+      expect(top).toBe(1276);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('用户已上翻查看历史时，流式思考自动收起不把视口拉回底部', async () => {
+    const dom = parseHTML(
+      '<html><body><div id="scroller" data-virtuoso-scroller="true" style="overflow-y:auto"><div id="root"></div></div></body></html>'
+    );
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const scroller = dom.document.getElementById('scroller') as unknown as HTMLElement;
+    const container = dom.document.getElementById('root') as unknown as HTMLElement;
+    let top = 200;
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, value: 2000 },
+      clientHeight: { configurable: true, value: 700 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+        },
+      },
+      getBoundingClientRect: {
+        configurable: true,
+        value: () => ({ top: 0, bottom: 700, left: 0, right: 390, width: 390, height: 700 }),
+      },
+    });
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(true) })));
+      const head = container.querySelector('[data-enso="thinking"] > button') as HTMLElement;
+      Object.defineProperty(head, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ top: 200, bottom: 224, left: 16, right: 374, width: 358, height: 24 }),
+      });
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(false) })));
+      expect(top).toBe(200);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('自动收起后在补偿窗口内手动点开，旧的贴底补偿会立即停止，不再把视口拉回底部', async () => {
+    const dom = parseHTML(
+      '<html><body><div id="scroller" data-virtuoso-scroller="true" style="overflow-y:auto"><div id="root"></div></div></body></html>'
+    );
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const scroller = dom.document.getElementById('scroller') as unknown as HTMLElement;
+    const container = dom.document.getElementById('root') as unknown as HTMLElement;
+    let top = 1262;
+    const bodyMounted = () =>
+      container.querySelector('[data-enso="thinking"] > button + *') !== null;
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => (bodyMounted() ? 2000 : 1976) },
+      clientHeight: { configurable: true, value: 700 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.max(0, Math.min(value, scroller.scrollHeight - 700));
+        },
+      },
+      getBoundingClientRect: {
+        configurable: true,
+        value: () => ({ top: 0, bottom: 700, left: 0, right: 390, width: 390, height: 700 }),
+      },
+    });
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(true) })));
+      const head = container.querySelector('[data-enso="thinking"] > button') as HTMLButtonElement;
+      Object.defineProperty(head, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ top: 200, bottom: 224, left: 16, right: 374, width: 358, height: 24 }),
+      });
+      // 流式结束自动收起：贴到新底部 1276，同时排起后续 rAF 补偿帧
+      await act(async () => root.render(createElement(TimelineRow, { item: thinking(false) })));
+      expect(top).toBe(1276);
+      await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
+      // 补偿窗口内用户手动点开思考块（高度涨回 2000，新底部 1300）：应保持原位 1276，不能被旧贴底循环拉到底部
+      await act(async () => head.click());
+      expect(bodyMounted()).toBe(true);
+      for (const run of frames.splice(0)) run(0);
+      expect(top).toBe(1276);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('会话级全部收起不是流式自动收起，不会误触发自动贴底补偿', async () => {
+    const dom = parseHTML(
+      '<html><body><div id="scroller" data-virtuoso-scroller="true" style="overflow-y:auto"><div id="root"></div></div></body></html>'
+    );
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const scroller = dom.document.getElementById('scroller') as unknown as HTMLElement;
+    const container = dom.document.getElementById('root') as unknown as HTMLElement;
+    let top = 1262;
+    const bodyMounted = () =>
+      container.querySelector('[data-enso="thinking"] > button + *') !== null;
+    Object.defineProperties(scroller, {
+      scrollHeight: { configurable: true, get: () => (bodyMounted() ? 2000 : 1976) },
+      clientHeight: { configurable: true, value: 700 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.max(0, Math.min(value, scroller.scrollHeight - 700));
+        },
+      },
+      getBoundingClientRect: {
+        configurable: true,
+        value: () => ({ top: 0, bottom: 700, left: 0, right: 390, width: 390, height: 700 }),
+      },
+    });
+    const store = new SessionCollapseStore();
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SessionCollapseProvider store={store}>
+            <TimelineRow item={thinking(true)} />
+          </SessionCollapseProvider>
+        )
+      );
+      const head = container.querySelector('[data-enso="thinking"] > button') as HTMLElement;
+      Object.defineProperty(head, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ top: 200, bottom: 224, left: 16, right: 374, width: 358, height: 24 }),
+      });
+      await act(async () => store.collapseAll());
+      expect(bodyMounted()).toBe(false);
+      expect(top).toBe(1262);
     } finally {
       await act(async () => root.unmount());
     }

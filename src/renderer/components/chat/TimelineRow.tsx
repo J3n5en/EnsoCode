@@ -3123,15 +3123,37 @@ function ThinkingRow({
   useSessionCollapseTarget(expanded, () => setToggled(false));
   const rowRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<ThinkingCollapseAnchor | null>(null);
+  /** 非点击的自动收起（流式结束等）：提交前记下锚点，贴底时继续钉在底部 */
+  const autoAnchorRef = useRef<ThinkingCollapseAnchor | null>(null);
+  const prevExpandedRef = useRef(expanded);
   const anchoredToggle = useAnchoredToggle();
+  if (expanded) {
+    prevExpandedRef.current = true;
+    autoAnchorRef.current = null;
+  } else if (prevExpandedRef.current) {
+    prevExpandedRef.current = false;
+    // 提交前 DOM 仍是展开态：此时读到的 offset / pinned 才是收起前的真实位置
+    // 手动点击、收起全部与会话级收起都会把 toggled 设为 false；只有自动收起时 toggled 仍为 null
+    if (toggled === null && !anchorRef.current && rowRef.current) {
+      autoAnchorRef.current = captureThinkingCollapseAnchor(rowRef.current);
+    }
+  }
 
   /** 折叠后按点击前的锚点把滚动位置一次放到位；只由被点的那一行负责整条时间线的补偿 */
   useLayoutEffect(() => {
-    const anchor = anchorRef.current;
-    if (expanded || !anchor) return;
-    anchorRef.current = null;
     const head = rowRef.current?.querySelector('button');
-    if (head) settleThinkingCollapseAnchor(anchor, head);
+    const anchor = anchorRef.current;
+    if (!expanded && anchor) {
+      anchorRef.current = null;
+      return head ? settleThinkingCollapseAnchor(anchor, head) : undefined;
+    }
+    const autoAnchor = autoAnchorRef.current;
+    autoAnchorRef.current = null;
+    // 用户原本就在底部跟随：自动收起后继续贴底；上翻查看历史时不抢滚动
+    if (!expanded && autoAnchor?.pinned && head) {
+      return settleThinkingCollapseAnchor(autoAnchor, head);
+    }
+    return undefined;
   }, [expanded]);
 
   const collapse = () => {
