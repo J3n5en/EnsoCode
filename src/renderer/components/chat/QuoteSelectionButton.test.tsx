@@ -6,7 +6,7 @@ import { registerComposerInsertQuote } from './composerMentionBridge';
 import { MentionEditor, type MentionEditorHandle } from './MentionEditor';
 import { createEditorPayload } from './mentionComposer';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
-import { buildQuoteSegment } from './quoteSelection';
+import { buildQuoteSegment, formatQuoteMarkdown } from './quoteSelection';
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
@@ -194,13 +194,15 @@ describe('选中文本引用到输入框', () => {
       copyQuoteButton()?.click();
       await Promise.resolve();
     });
-    expect(clipboardWrite).toHaveBeenCalledWith('hello world');
+    expect(clipboardWrite).toHaveBeenCalledWith('> hello world');
     expect(copyQuoteButton()?.dataset.copied).toBe('true');
     expect(copyQuoteButton()?.textContent).toContain('Copied');
     expect(selection).not.toBeNull();
     expect(quoteChip()).toBeNull();
     await act(async () => quoteButton()?.click());
-    expect(quoteChip()?.dataset.text).toBe(clipboardWrite.mock.calls[0][0]);
+    expect(formatQuoteMarkdown(quoteChip()?.dataset.text ?? '')).toBe(
+      clipboardWrite.mock.calls[0][0]
+    );
   });
 
   it('代码块复制引用保留围栏语言，与引用一致', async () => {
@@ -209,7 +211,7 @@ describe('选中文本引用到输入框', () => {
       copyQuoteButton()?.click();
       await Promise.resolve();
     });
-    expect(clipboardWrite).toHaveBeenCalledWith('```ts\nconst a = 1;\n```');
+    expect(clipboardWrite).toHaveBeenCalledWith('> ```ts\n> const a = 1;\n> ```');
     await act(async () => quoteButton()?.click());
     expect(quoteChip()?.dataset.text).toBe('```ts\nconst a = 1;\n```');
   });
@@ -223,7 +225,56 @@ describe('选中文本引用到输入框', () => {
     });
     const copied = clipboardWrite.mock.calls[0][0] as string;
     expect(copied.split('\n')).toHaveLength(200);
+    expect(copied.startsWith('> l1\n> l2')).toBe(true);
+    expect(copied.endsWith('> l200')).toBe(true);
     expect(copied).not.toContain('l201');
+  });
+
+  it('支持双格式写入时同时写 text/plain 引用块与带标记 text/html（含截断元数据）', async () => {
+    class FakeClipboardItem {
+      constructor(readonly items: Record<string, Blob>) {}
+    }
+    const write = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    vi.stubGlobal('navigator', { clipboard: { write, writeText: clipboardWrite } });
+    const long = Array.from({ length: 260 }, (_, i) => `l${i + 1}`).join('\n');
+    await act(async () => select(textNode('msg'), long));
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(clipboardWrite).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledTimes(1);
+    const items = (write.mock.calls[0][0] as FakeClipboardItem[])[0].items;
+    const plain = await items['text/plain'].text();
+    const html = await items['text/html'].text();
+    expect(plain.split('\n')).toHaveLength(200);
+    expect(plain.startsWith('> l1\n> l2')).toBe(true);
+    expect(plain).not.toContain('l201');
+    expect(html).toContain('data-enso-quote="1"');
+    expect(html).toContain('data-original-lines="260"');
+    expect(html).toContain('l1\nl2');
+    expect(copyQuoteButton()?.dataset.copied).toBe('true');
+  });
+
+  it('双格式写入失败时回退 writeText 写 Markdown 引用块', async () => {
+    class FakeClipboardItem {
+      constructor(readonly items: Record<string, Blob>) {}
+    }
+    const write = vi.fn().mockRejectedValue(new Error('denied'));
+    vi.stubGlobal('ClipboardItem', FakeClipboardItem);
+    vi.stubGlobal('navigator', { clipboard: { write, writeText: clipboardWrite } });
+    await act(async () => select(textNode('msg'), 'hello world'));
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(clipboardWrite).toHaveBeenCalledWith('> hello world');
+    expect(copyQuoteButton()?.dataset.copied).toBe('true');
+    expect(addToastMock).not.toHaveBeenCalled();
   });
 
   it('复制引用失败时提示 Copy failed', async () => {
@@ -375,7 +426,7 @@ describe('输入框引用块折叠 / 展开', () => {
       copyQuoteButton()?.click();
       await Promise.resolve();
     });
-    expect(clipboardWrite).toHaveBeenCalledWith('hello world');
+    expect(clipboardWrite).toHaveBeenCalledWith('> hello world');
     await act(async () => quoteButton()?.click());
     expect(scopedInsert).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'quote', text: 'hello world' })

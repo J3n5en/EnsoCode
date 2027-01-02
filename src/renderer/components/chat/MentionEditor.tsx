@@ -22,7 +22,7 @@ import {
   type MentionSegment,
   type QuoteSegment,
 } from './mentionComposer';
-import { quoteLineCount, quotePreview } from './quoteSelection';
+import { quoteFromClipboardHtml, quoteLineCount, quotePreview } from './quoteSelection';
 import { type SlashKind, slashChipClass, slashKind, slashLabel } from './SlashChip';
 import { extractSkillQuery, type SlashCompletion, slashCompletionFrom } from './skillCompletion';
 
@@ -359,6 +359,14 @@ function outermostLiveSpan(node: HTMLElement, root: HTMLElement): HTMLElement {
     parent = current.parentElement?.closest<HTMLElement>('[data-plugin-live]');
   }
   return current;
+}
+
+function closestNonEditable(node: Node, root: HTMLElement): HTMLElement | null {
+  const el = node instanceof HTMLElement ? node : node.parentElement;
+  const chip = el?.closest<HTMLElement>(
+    '[contenteditable="false"], [data-mention-kind], [data-prefix-kind]'
+  );
+  return chip && root.contains(chip) ? chip : null;
 }
 
 function firstContentChild(root: HTMLElement): ChildNode | null {
@@ -1015,17 +1023,69 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       (build: () => Node, replaceToken: boolean) => {
         const root = rootRef.current;
         if (!root) return;
-        root.focus();
         const range = document.createRange();
         const token = replaceToken ? activeTokenRange('@') : null;
+        const selection = window.getSelection();
+        const selected =
+          selection &&
+          selection.rangeCount > 0 &&
+          root.contains(selection.getRangeAt(0).commonAncestorContainer)
+            ? selection.getRangeAt(0).cloneRange()
+            : null;
+        root.focus();
         if (token) {
           range.setStart(token.node, token.start);
           range.setEnd(token.node, token.end);
           range.deleteContents();
+        } else if (selected && root.contains(selected.commonAncestorContainer)) {
+          const startChip = closestNonEditable(selected.startContainer, root);
+          const endChip = closestNonEditable(selected.endContainer, root);
+          if (selected.collapsed) {
+            const startEl =
+              selected.startContainer instanceof HTMLElement
+                ? selected.startContainer
+                : selected.startContainer.parentElement;
+            const liveEl = startEl?.closest<HTMLElement>('[data-plugin-live]');
+            if (startChip) {
+              range.setStartAfter(startChip);
+              range.collapse(true);
+            } else if (liveEl && root.contains(liveEl)) {
+              range.setStartAfter(outermostLiveSpan(liveEl, root));
+              range.collapse(true);
+            } else if (selected.startContainer.nodeType === Node.TEXT_NODE) {
+              const textNode = selected.startContainer as Text;
+              range.setStart(textNode, Math.min(selected.startOffset, textNode.length));
+              range.collapse(true);
+            } else {
+              const minOffset = selected.startContainer === root ? prefixChildCount(root) : 0;
+              const offset = Math.min(
+                Math.max(selected.startOffset, minOffset),
+                selected.startContainer.childNodes.length
+              );
+              range.setStart(selected.startContainer, offset);
+              range.collapse(true);
+            }
+          } else if (startChip && startChip === endChip) {
+            range.setStartAfter(startChip);
+            range.collapse(true);
+          } else {
+            if (startChip) range.setStartBefore(startChip);
+            else range.setStart(selected.startContainer, selected.startOffset);
+            if (endChip) range.setEndAfter(endChip);
+            else range.setEnd(selected.endContainer, selected.endOffset);
+            range.deleteContents();
+            if (range.startContainer === root) {
+              const minOffset = prefixChildCount(root);
+              if (range.startOffset < minOffset) {
+                range.setStart(root, minOffset);
+                range.collapse(true);
+              }
+            }
+          }
         } else {
           const caret = caretContext(root);
-          if (caret) {
-            range.setStart(caret.node, caret.offset);
+          if (caret && !closestNonEditable(caret.node, root)) {
+            range.setStart(caret.node, Math.min(caret.offset, caret.node.length));
             range.collapse(true);
           } else {
             range.selectNodeContents(root);
@@ -1037,9 +1097,9 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         const space = document.createTextNode('\u00a0');
         node.parentNode?.insertBefore(space, node.nextSibling);
         placeCaretAfter(space);
-        emitState();
+        handleInput();
       },
-      [activeTokenRange, emitState]
+      [activeTokenRange, handleInput]
     );
 
     useImperativeHandle(
@@ -1385,12 +1445,21 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         }}
         onMouseUp={emitState}
         onPaste={(event) => {
+          if (disabled) {
+            event.preventDefault();
+            return;
+          }
           if (event.clipboardData.files.length > 0) {
             onPaste(event);
             return;
           }
           // 强制纯文本粘贴,防止外来 HTML 污染段模型
           event.preventDefault();
+          const quote = quoteFromClipboardHtml(event.clipboardData.getData('text/html'));
+          if (quote) {
+            insertNodeAtCaret(() => buildChip(quote, labelsRef.current), false);
+            return;
+          }
           const text = event.clipboardData.getData('text/plain');
           if (!text) return;
           if (onPasteText?.(text)) return;
