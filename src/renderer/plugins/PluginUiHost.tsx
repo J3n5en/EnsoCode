@@ -19,7 +19,7 @@ import { startSessionBadgeSync } from './sessionBadges';
 import { handleSessionRequest, type SessionRequest } from './sessionBridge';
 import { pluginStatusRefs, setPluginStatusItems } from './statusItems';
 import { setPluginTriggers } from './triggers';
-import { setPluginViews } from './viewBridge';
+import { resetPluginViews, setPluginViews } from './viewBridge';
 
 export const sessionDeps = {
   conversation: (id: string) => useSessionsStore.getState().conversations[id] ?? null,
@@ -152,7 +152,7 @@ export function PluginUiHost() {
       stopSessionBadges();
       setPluginCommands([]);
       setPluginTriggers([]);
-      setPluginViews([]);
+      resetPluginViews();
       setPluginFileViewers([]);
       setPluginStatusItems([]);
       // 切到 Bot/远程节点时在这里卸载：单个插件清理抛错不能跳过其余插件，更不能冒进 React 清理

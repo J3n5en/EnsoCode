@@ -325,6 +325,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'conversation.root', category: 'conversation', title: 'Conversation display' },
   {
+    id: 'conversation.sidePanelHeaderButtons',
+    category: 'conversation',
+    title: 'Right panel header buttons',
+    description:
+      'Pin panels and plugin views as icon buttons in the right panel header. Use the arrows to change their order; pinned buttons hide before the core buttons when the panel is narrow.',
+  },
+  {
     id: 'experimental.botMode',
     category: 'experimental',
     title: 'Bot mode',

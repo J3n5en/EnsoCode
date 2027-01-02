@@ -2,9 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createViewBridge,
   decodeUtf8Base64,
+  getPluginViews,
   hostUserActivation,
+  pluginViewsReady,
   readViewThemeTokens,
+  resetPluginViews,
   sameViewThemeSnapshot,
+  setPluginViews,
   shouldDeliverViewEvent,
   viewEventPush,
   viewFileEdit,
@@ -230,5 +234,25 @@ describe('会话类型', () => {
       kind: 'secretary',
     });
     expect(viewSessionPush(null, null, 'secretary').kind).toBeNull();
+  });
+});
+
+describe('插件视图就绪态', () => {
+  it('resetPluginViews 清空视图并把就绪态重置为 false', () => {
+    setPluginViews([
+      {
+        pluginId: 'com.example.notes',
+        pluginName: 'Notes',
+        id: 'board',
+        title: 'Notes board',
+        entry: 'views/board.html',
+      },
+    ]);
+    expect(pluginViewsReady()).toBe(true);
+    expect(getPluginViews()).toHaveLength(1);
+
+    resetPluginViews();
+    expect(pluginViewsReady()).toBe(false);
+    expect(getPluginViews()).toEqual([]);
   });
 });

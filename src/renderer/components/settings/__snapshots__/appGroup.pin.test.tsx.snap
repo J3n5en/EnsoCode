@@ -2760,6 +2760,7 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "appearance.uiStyles",
   "appearance.userCss",
   "conversation.root",
+  "conversation.sidePanelHeaderButtons",
   "general.activeRetentionMinutes",
   "general.application",
   "general.autoArchiveIdleDays",
