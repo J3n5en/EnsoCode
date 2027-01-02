@@ -356,27 +356,21 @@
 }
 
 /*
- * macOS 原生液态玻璃（NSGlassEffectView）激活且未设壁纸时，按 Apple Liquid Glass HIG 分三层拉开层次：
+ * macOS 原生液态玻璃（NSGlassEffectView）激活且未设壁纸时：
  * - 远景（画布与顶栏）：不叠自定义遮罩，完全交由底层 NSGlassEffectView 随窗口外观自适应渲染；
- * - 中景（侧栏导航）：轻透玻璃层，保留原生玻璃透出且不叠加多余 sheen；
+ * - 三栏面板（侧栏、会话区与右栏）：统一使用 `--lg-pane-sheen` + `--lg-pane-bg`，在保留原生玻璃透出感的同时保证各背景下的文字可读性；
  * - 前景（对话与工具内容卡）：高不透明度内容面（不把 Liquid Glass 铺进内容层），确保阅读与代码对比度。
  */
 :root[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) {
   --canvas: transparent;
-  --lg-native-sidebar-bg: rgba(255, 255, 255, 0.16);
   --lg-pane-bg: rgba(255, 255, 255, 0.74);
   --card: rgba(255, 255, 255, 0.94);
 }
 
 :root.dark[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) {
   --canvas: transparent;
-  --lg-native-sidebar-bg: rgba(255, 255, 255, 0.04);
   --lg-pane-bg: rgba(24, 26, 38, 0.74);
   --card: rgba(34, 37, 52, 0.92);
-}
-
-:root[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) [data-glass-panes] > div > [data-enso="sidebar"] {
-  background: var(--lg-native-sidebar-bg);
 }
 
 /* 避免在底层原生液态玻璃上再叠 CSS backdrop-filter 造成双重模糊发灰。 */
@@ -388,13 +382,11 @@
 @media (prefers-reduced-transparency: reduce) {
   :root[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) {
     --canvas: #f2f3f7;
-    --lg-native-sidebar-bg: #ebedf3;
     --lg-pane-bg: #ffffff;
   }
 
   :root.dark[data-ui-style="liquid-glass"][data-native-glass]:not(.bg-image-enabled) {
     --canvas: #181a24;
-    --lg-native-sidebar-bg: #202330;
     --lg-pane-bg: #252836;
   }
 }
