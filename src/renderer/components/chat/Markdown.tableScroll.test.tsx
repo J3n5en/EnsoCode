@@ -2,6 +2,7 @@ import { parseHTML } from 'linkedom';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { compileDesktopCss } from '@/styles/globals.testUtils';
 import { Markdown, MarkdownLinkContext } from './Markdown';
 import { setTableWrap } from './markdownTable';
 
@@ -221,5 +222,72 @@ describe('对话页宽表格横向滚动', () => {
       window.dispatchEvent(new window.Event('resize'));
     });
     expect(isScrollable()).toBe(false);
+  });
+});
+
+type CssBlock = { selector: string; body: string; layers: string[]; media: string[] };
+
+function cssBlocks(css: string): CssBlock[] {
+  const out: CssBlock[] = [];
+  const stack: string[] = [];
+  let buf = '';
+  for (const ch of css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@[a-z-]+[^{};]*;/g, '')) {
+    if (ch === '{') {
+      stack.push(buf.trim());
+      buf = '';
+    } else if (ch === '}') {
+      const head = stack.pop() ?? '';
+      if (!head.startsWith('@')) {
+        out.push({
+          selector: head,
+          body: buf,
+          layers: stack.filter((s) => s.startsWith('@layer')),
+          media: stack.filter((s) => s.startsWith('@media')),
+        });
+      }
+      buf = '';
+    } else {
+      buf += ch;
+    }
+  }
+  return out;
+}
+
+/**
+ * 手机端（hover: none + max-width: 767px）右上角操作按钮常显后，曾以绝对定位盖住表头文字。
+ * 真实 375px 渲染复现：3 个 23×23 按钮各与表头重叠 529px²；修复后工具栏回到文档流排在表格上方，重叠 0。
+ */
+describe('手机端表格操作按钮不遮挡表头', () => {
+  it('工具栏带 enso-table-tools 标记且是表格壳的直接子节点，桌面保持绝对定位悬停显示', async () => {
+    await render(table);
+    const tools = shell()?.querySelector('.enso-table-tools') as HTMLElement | null;
+    expect(tools).toBeTruthy();
+    expect(tools?.parentElement).toBe(shell());
+    expect(tools?.className).toContain('absolute');
+    expect(tools?.className).toContain('top-0.5');
+    expect(tools?.className).toContain('right-0.5');
+    expect(tools?.querySelector('button')?.className).toContain('group-hover/table:opacity-100');
+  });
+
+  it('窄屏触屏媒体查询下，表格壳改为纵向流且工具栏回到文档流排在最前', async () => {
+    const blocks = cssBlocks(await compileDesktopCss(['absolute', 'flex', 'gap-1']));
+    const mobile = (b: CssBlock) =>
+      b.media.some((m) => m.includes('hover: none') && m.includes('max-width: 767px'));
+    const shellRule = blocks.find((b) => mobile(b) && b.selector === '[data-table-viewport]');
+    expect(shellRule, 'mobile table shell rule').toBeDefined();
+    // 不在 @layer 里，按级联顺序盖过 utilities 的 absolute/opacity-0
+    expect(shellRule?.layers).toEqual([]);
+    expect(shellRule?.body).toMatch(/display:\s*flex/);
+    expect(shellRule?.body).toMatch(/flex-direction:\s*column/);
+
+    const toolsRule = blocks.find(
+      (b) => mobile(b) && b.selector === '[data-table-viewport] > .enso-table-tools'
+    );
+    expect(toolsRule, 'mobile table tools rule').toBeDefined();
+    expect(toolsRule?.layers).toEqual([]);
+    expect(toolsRule?.body).toMatch(/position:\s*static/);
+    expect(toolsRule?.body).toMatch(/order:\s*-1/);
+    expect(toolsRule?.body).toMatch(/align-self:\s*flex-end/);
+    expect(toolsRule?.body).toMatch(/margin-bottom:/);
   });
 });

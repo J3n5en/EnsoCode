@@ -1100,7 +1100,7 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
         </table>
       </div>
       {!streaming && (
-        <div className="absolute top-0.5 right-0.5 flex gap-1">
+        <div className="enso-table-tools absolute top-0.5 right-0.5 flex gap-1">
           {interactive && rows.length >= SEARCH_ROWS && (
             <button
               type="button"

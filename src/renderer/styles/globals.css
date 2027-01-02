@@ -1164,6 +1164,19 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
   .opacity-0[class*="group-hover"]:not([class*="grid-cols"]) {
     opacity: 1;
   }
+
+  /* 表格右上角操作按钮常显后不能再盖住表头：改回文档流，排在表格上方右对齐 */
+  [data-table-viewport] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  [data-table-viewport] > .enso-table-tools {
+    position: static;
+    order: -1;
+    align-self: flex-end;
+    margin-bottom: 0.25rem;
+  }
 }
 
 /* iOS Safari 对小于 16px 的输入框聚焦时会自动放大页面 */
