@@ -1613,7 +1613,10 @@ export function Sidebar({
       className="flex shrink-0 flex-col overflow-hidden"
     >
       {collapsed && (
-        <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 py-2">
+        <div
+          data-ui-slot="sidebar-rail"
+          className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 py-2"
+        >
           {/* 展开/折叠与搜索常驻窗口顶栏（App），折叠栏只留其余入口 */}
           {collapsedSecretaries.length > 0 && (
             <SecretaryCollapsedRail entries={collapsedSecretaries} onOpen={openSecretary} />

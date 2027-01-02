@@ -1535,6 +1535,7 @@ function InstructionPicker({
 function RadioDot({ checked }: { checked: boolean }) {
   return (
     <span
+      data-ui-slot="preset-radio-dot"
       aria-hidden="true"
       className={cn(
         'flex size-4 shrink-0 items-center justify-center rounded-full transition-colors',

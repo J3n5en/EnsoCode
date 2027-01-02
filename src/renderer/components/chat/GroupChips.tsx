@@ -152,7 +152,7 @@ export function GroupChips({
       : undefined;
 
   return (
-    <div className="group/bar shrink-0">
+    <div data-ui-slot="sidebar-groups" className="group/bar shrink-0">
       {/* 35px + 1px 分割线 = 会话 tab 条 ChromeRow 的 36px；用 px，不随 rem 缩放，两条底线才能接上 */}
       <div className="relative z-[1] flex h-[35px] items-end gap-1.5 px-3.5">
         <div ref={rowRef} className="relative flex min-w-0 flex-1 items-center gap-1.5">
@@ -162,7 +162,7 @@ export function GroupChips({
             style={{ maskImage }}
             className="min-w-0 overflow-x-auto [scrollbar-width:none]"
           >
-            <div className="flex w-max gap-3.5">
+            <div data-ui-slot="sidebar-group-list" className="flex w-max gap-3.5">
               <button
                 type="button"
                 data-enso="group-chip"
@@ -214,6 +214,7 @@ export function GroupChips({
           >
             <span
               ref={indicatorRef}
+              data-ui-slot="sidebar-group-indicator"
               className="absolute top-0 left-0 h-full rounded-full bg-foreground"
             />
           </span>
@@ -279,7 +280,10 @@ function TabContent({
         />
       )}
       <span className="max-w-32 truncate">{label}</span>
-      <span className="ml-1 font-normal text-[0.75rem] text-subtle-foreground/75 tabular-nums">
+      <span
+        data-ui-slot="sidebar-group-count"
+        className="ml-1 font-normal text-[0.75rem] text-subtle-foreground/75 tabular-nums"
+      >
         {count}
       </span>
     </>
@@ -473,6 +477,8 @@ function GroupMenuRow({
     <div className="group/row relative">
       <button
         type="button"
+        data-ui-slot="sidebar-group-option"
+        aria-pressed={selected}
         onClick={onSelect}
         className={cn(
           POPOVER_ROW_CLASS,

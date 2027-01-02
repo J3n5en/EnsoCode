@@ -62,6 +62,27 @@ describe('独立控屏窗口：顶栏就是标题栏', () => {
     expect(screen.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('画质选中态和滑块跟随真实设置，点击整行仍能切换', async () => {
+    screen = openOn('win32');
+    await screen.enterWindow();
+    await screen.click('screen-quality-toggle');
+    const panel = screen.get('screen-quality-picker');
+    expect(screen.get('screen-quality-toggle').getAttribute('aria-expanded')).toBe('true');
+    for (const label of ['1080p', '15', '82%']) {
+      const button = Array.from(panel.querySelectorAll('button')).find(
+        (item) => item.textContent === label
+      );
+      expect(button?.getAttribute('aria-pressed')).toBe('true');
+    }
+    const toggle = screen.get('screen-low-latency');
+    const thumb = toggle.querySelector('[data-slot="screen-switch-thumb"]');
+    const wasOn = toggle.getAttribute('aria-checked') === 'true';
+    expect(thumb?.hasAttribute('data-checked')).toBe(wasOn);
+    await screen.click('screen-low-latency');
+    expect(toggle.getAttribute('aria-checked')).toBe(String(!wasOn));
+    expect(thumb?.hasAttribute('data-checked')).toBe(!wasOn);
+  });
+
   it('macOS：按红绿灯位置留精确 inset，用原生按钮，不自绘窗口按钮', async () => {
     screen = openOn('darwin');
     await screen.enterWindow();

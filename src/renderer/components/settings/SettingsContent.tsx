@@ -307,6 +307,8 @@ export function SettingsContent({
 
   const showList = !isMobile || mobileList;
   const showContent = !isMobile || !mobileList;
+  const currentCategory = isMobile || activePluginPage ? undefined : activeCategory;
+  const currentPlugin = isMobile ? undefined : activePluginPage?.pluginId;
 
   // 内容区只有一个滚动容器：按分区记住各自的 scrollTop，换分区（或窄屏重新进入内容页）时恢复，没去过的从顶部开始
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -478,12 +480,14 @@ export function SettingsContent({
                         <div key={category.id}>
                           <button
                             type="button"
+                            data-ui-slot="settings-category"
+                            aria-current={currentCategory === category.id ? 'page' : undefined}
                             onClick={() => openCategory(category.id)}
                             className={cn(
                               'flex w-full items-center gap-2 rounded-md px-3 text-sm transition-colors',
                               isMobile ? 'py-3' : 'py-1.5',
                               category.sub && 'pl-8',
-                              activeCategory === category.id && !activePluginPage && !isMobile
+                              currentCategory === category.id
                                 ? 'bg-background text-foreground shadow-xs'
                                 : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
                             )}
@@ -499,12 +503,14 @@ export function SettingsContent({
                                 type="button"
                                 key={page.pluginId}
                                 data-enso="settings-plugin-page"
+                                data-ui-slot="settings-category"
+                                aria-current={currentPlugin === page.pluginId ? 'page' : undefined}
                                 data-plugin-id={page.pluginId}
                                 onClick={() => openPluginPage(page.pluginId)}
                                 className={cn(
                                   'mt-0.5 flex w-full items-center gap-2 rounded-md px-3 pl-8 text-sm transition-colors',
                                   isMobile ? 'py-3' : 'py-1.5',
-                                  activePluginPage?.pluginId === page.pluginId && !isMobile
+                                  currentPlugin === page.pluginId
                                     ? 'bg-background text-foreground shadow-xs'
                                     : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
                                 )}
@@ -524,6 +530,7 @@ export function SettingsContent({
                             <button
                               type="button"
                               key={hit.id}
+                              data-ui-slot="settings-search-hit"
                               ref={(node) => {
                                 if (node) hitButtonRefs.current.set(hit.id, node);
                                 else hitButtonRefs.current.delete(hit.id);

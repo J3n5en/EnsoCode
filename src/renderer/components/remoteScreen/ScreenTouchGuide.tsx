@@ -15,6 +15,7 @@ import {
 import type { CSSProperties } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { ScreenSwitchTrack } from './ScreenSwitchTrack';
 
 interface GestureRow {
   icon: LucideIcon;
@@ -201,20 +202,7 @@ export function ScreenTouchGuide({
               )}
             </span>
           </span>
-          <span
-            aria-hidden="true"
-            className={cn(
-              'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-              scrollStrip ? 'bg-sky-500' : 'bg-white/20'
-            )}
-          >
-            <span
-              className={cn(
-                'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                scrollStrip ? 'translate-x-4.5' : 'translate-x-1'
-              )}
-            />
-          </span>
+          <ScreenSwitchTrack checked={scrollStrip} />
         </button>
       )}
 

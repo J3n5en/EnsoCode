@@ -62,6 +62,7 @@ function BarButton({
       data-orientation={dataOrientation}
       onClick={onClick}
       aria-expanded={expanded}
+      aria-pressed={active}
       aria-label={label}
       title={label}
       className={cn(

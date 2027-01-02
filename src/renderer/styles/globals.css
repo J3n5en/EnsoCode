@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./shared.css";
 @import "./ui-styles/liquid-glass.css";
+@import "./ui-styles/remote-screen.css";
 @import "./ui-styles/enso-sumi.css";
 
 @theme {
