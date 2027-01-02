@@ -953,4 +953,16 @@ describe('真实 SDK 的假 provider 顺序接替', () => {
     expect(f.requests).toHaveLength(1);
     expect(session.isStreaming).toBe(false);
   });
+
+  it('重复 resolveOauthPoolModel 不得重复包装并重注册池成员 provider', async () => {
+    const f = await fixture(['ok']);
+    const before = keys.map((key) => f.runtime.getRegisteredNativeProvider(key));
+    const registerSpy = vi.spyOn(f.runtime, 'registerNativeProvider');
+    resolveOauthPoolModel(f.runtime, config);
+    expect(registerSpy).not.toHaveBeenCalled();
+    for (const [index, key] of keys.entries()) {
+      expect(f.runtime.getRegisteredNativeProvider(key)).toBe(before[index]);
+    }
+    registerSpy.mockRestore();
+  });
 });

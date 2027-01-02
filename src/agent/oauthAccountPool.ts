@@ -188,7 +188,7 @@ function ensurePoolProvider(runtime: ModelRuntime, key: string): void {
   const native = runtime.getRegisteredNativeProvider(key);
   if (provider && !adapted.has(native ?? provider))
     runtime.registerNativeProvider(
-      withResponsesToolStrict(withCodexPoolEvidence(withHttpResilience(provider)))
+      withCodexPoolEvidence(withResponsesToolStrict(withHttpResilience(provider)))
     );
 }
 
