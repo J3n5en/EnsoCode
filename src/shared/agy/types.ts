@@ -1,3 +1,4 @@
+import type { ThinkingLevel } from '../types/agent';
 import type { ApprovalMode } from '../types/agentConstants';
 
 export type AgyAuthStatus =
@@ -10,6 +11,8 @@ export type AgyAuthStatus =
 export interface AgyModelOption {
   id: string;
   name: string;
+  /** 该模型支持的思考档位（从 agy session/new 的 availableModels 变体或 thought_level 解析） */
+  thinkingLevels?: ThinkingLevel[];
 }
 
 export type AgyInteractionMode = 'default' | 'plan';

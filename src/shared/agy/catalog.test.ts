@@ -13,7 +13,14 @@ import {
 const session = {
   sessionId: 's1',
   models: {
-    availableModels: [{ modelId: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' }],
+    availableModels: [
+      { modelId: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+      { modelId: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' },
+      { modelId: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+      { modelId: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen (XHigh)' },
+      { modelId: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash (Low)' },
+      { modelId: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)' },
+    ],
   },
   configOptions: [
     {
@@ -52,8 +59,16 @@ describe('agy catalog', () => {
       status: 'signed-in',
       version: '1.5.18',
       models: [
-        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
-        { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' },
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+        },
+        {
+          id: 'gemini-3.8-flash',
+          name: 'Gemini 3.8 Flash',
+          thinkingLevels: ['low', 'high'],
+        },
       ],
     });
     expect(
@@ -97,6 +112,8 @@ describe('agy catalog', () => {
     expect(nearestThinking('off', ['low', 'medium', 'high', 'xhigh'])).toBe('low');
     expect(nearestThinking('max', ['low', 'medium', 'high', 'xhigh'])).toBe('xhigh');
     expect(nearestThinking('medium', ['low', 'medium', 'high', 'xhigh'])).toBe('medium');
+    // 等距时向高档倾斜（与 agy-tui efforts.mjs / pi clampThinkingLevel 对齐）
+    expect(nearestThinking('medium', ['low', 'high'])).toBe('high');
   });
 });
 
@@ -129,8 +146,16 @@ describe('parseAgyAuthStatus', () => {
 
 describe('parseAgyModels', () => {
   it('keeps well-formed entries and treats any other shape as an empty list', () => {
-    expect(parseAgyModels([{ id: 'm', name: 'M' }, { id: 'n' }, { id: '' }, 3, null])).toEqual([
-      { id: 'm', name: 'M' },
+    expect(
+      parseAgyModels([
+        { id: 'm', name: 'M', thinkingLevels: ['low', 'high', 'xhigh', 'bogus'] },
+        { id: 'n' },
+        { id: '' },
+        3,
+        null,
+      ])
+    ).toEqual([
+      { id: 'm', name: 'M', thinkingLevels: ['low', 'high', 'xhigh'] },
       { id: 'n', name: 'n' },
     ]);
     for (const bad of [null, undefined, 'm', {}, { models: [] }, 7]) {

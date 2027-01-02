@@ -7,7 +7,6 @@ import { agyToolTokens, fitAgyTools, sanitizeAgyToolSchema } from './toolBudget'
  * agy 自己持有对话上下文，pi 那份上下文不进 agy，调了也改变不了 agy 看到的东西。
  */
 const NOT_EXPOSED_ALWAYS = new Set([
-  'codemode',
   'tool_search',
   'explore_mark',
   'explore_fold',
@@ -17,6 +16,7 @@ const NOT_EXPOSED_ALWAYS = new Set([
 ]);
 
 const NOT_EXPOSED_NATIVE_MODE = new Set([
+  'codemode',
   'read',
   'write',
   'edit',
@@ -117,6 +117,7 @@ const TAKEOVER_CORE: ReadonlyArray<string | RegExp> = [
   'workflow',
   'ask_user',
   'artifact',
+  'codemode',
   ...TAKEOVER_CODING_CORE,
   ...SECRETARY_HOT,
   'todo',

@@ -22,6 +22,27 @@ describe('agy provider config', () => {
     expect(config.models?.[0]).toMatchObject({ id: 'default', name: '默认' });
   });
 
+  it('declares thinkingLevelMap for xhigh/max models so pi does not clamp them to high', () => {
+    const config = agyProviderConfig([
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini Neon',
+        thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+      },
+      {
+        id: 'claude-opus-5-5',
+        name: 'Claude Opus 5.5',
+        thinkingLevels: ['low', 'medium', 'high'],
+      },
+    ]);
+    const neon = config.models?.find((m) => m.id === 'gemini-4-neon');
+    const opus = config.models?.find((m) => m.id === 'claude-opus-5-5');
+    const def = config.models?.find((m) => m.id === 'default');
+    expect(neon).toMatchObject({ thinkingLevelMap: { xhigh: 'xhigh' } });
+    expect(opus).not.toHaveProperty('thinkingLevelMap');
+    expect(def).toMatchObject({ thinkingLevelMap: { xhigh: 'xhigh' } });
+  });
+
   it('流式中间态 stopReason 为 pending，结束才落定', async () => {
     let finish!: (result: unknown) => void;
     agyBridge.getAgyBridge.mockReturnValue({

@@ -194,7 +194,13 @@ describe('agy session against the fake CLI', () => {
     expect(status).toEqual({
       status: 'signed-in',
       version: '1.5.18',
-      models: [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }],
+      models: [
+        {
+          id: 'gemini-4-hydrogen',
+          name: 'Gemini 4 Hydrogen',
+          thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+        },
+      ],
     });
   });
 

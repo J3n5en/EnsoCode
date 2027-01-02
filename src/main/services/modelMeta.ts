@@ -1,3 +1,4 @@
+import { AGY_DEFAULT_MODEL_ID } from '@shared/agy/constants';
 import {
   type CatalogModelEntry,
   catalogModelLookup,
@@ -9,6 +10,7 @@ import { expandOauthCatalog, mergeFetchedOauthModels } from '@shared/oauthCatalo
 import { ensureAccountProvider } from '@shared/piAccounts';
 import type { ModelMeta, ModelMetaQuery, ModelMetaResult } from '@shared/types';
 import { providerIdOfAccountKey } from '@shared/types/oauthProviders';
+import { cachedAgyModels } from './agyProbe';
 import { getModelsDevModels } from './modelsDevCatalog';
 import { ensureProviderModelsRefreshed, getRuntime, hasStoredAccount } from './oauthProviders';
 import { fetchXaiSubscriptionModels } from './xaiModels';
@@ -137,11 +139,31 @@ export async function queryModelMeta(query: ModelMetaQuery): Promise<ModelMetaRe
 
     const findPi = catalogModelLookup(runtime.getModels() as readonly CatalogModelEntry[]);
     const findDev = catalogModelLookup(getModelsDevModels());
+    const agyModels = new Map(cachedAgyModels().map((model) => [model.id, model]));
     return {
       ok: true,
-      models: query.modelIds.map((modelId) =>
-        mapCatalogFallback(modelId, mergeCatalogEntry(findPi(modelId), findDev(modelId)))
-      ),
+      models: query.modelIds.map((modelId) => {
+        const merged = mergeCatalogEntry(findPi(modelId), findDev(modelId));
+        if (merged) return mapCatalogFallback(modelId, merged);
+        if (modelId === AGY_DEFAULT_MODEL_ID) {
+          return {
+            modelId,
+            reasoning: true,
+            thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+            source: 'catalog-fallback',
+          };
+        }
+        const agyModel = agyModels.get(modelId);
+        if (agyModel) {
+          return {
+            modelId,
+            reasoning: true,
+            ...(agyModel.thinkingLevels ? { thinkingLevels: agyModel.thinkingLevels } : {}),
+            source: 'catalog-fallback',
+          };
+        }
+        return { modelId, source: 'unknown' };
+      }),
     };
   } catch (error) {
     return { ok: false, models: [], error: toErrorMessage(error) };

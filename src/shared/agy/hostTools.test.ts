@@ -178,6 +178,7 @@ describe('host MCP tool selection', () => {
       'ls',
       'subagent',
       'ask_user',
+      'codemode',
     ].map((name) => ({
       name,
       description: heavyDesc,
@@ -196,6 +197,7 @@ describe('host MCP tool selection', () => {
     expect(names(taken.eager)).toEqual([
       'subagent',
       'ask_user',
+      'codemode',
       'read',
       'edit',
       'write',

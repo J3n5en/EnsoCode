@@ -22,6 +22,7 @@ import {
   type PiUsage,
   type ProviderConfigInput,
 } from '@shared/providers/piProviderTypes';
+import type { ThinkingLevel } from '@shared/types/agent';
 import { AgyRpcError } from './connection';
 import type { AgyTurnUsage } from './protocol';
 import { getAgyBridge } from './sessionBridge';
@@ -52,6 +53,17 @@ export function agyCatalog(models: readonly AgyModelOption[]): AgyModelOption[] 
   return [{ id: AGY_DEFAULT_MODEL_ID, name: AGY_DEFAULT_MODEL_NAME }, ...list];
 }
 
+/** 为 agy 模型声明扩展思考档（xhigh / max），避免 pi clampThinkingLevel 把 xhigh 静默压成 high。 */
+function agyThinkingLevelMap(
+  levels: readonly ThinkingLevel[] | undefined,
+  isDefault: boolean
+): Record<string, string | null | undefined> | undefined {
+  const map: Record<string, string | null | undefined> = {};
+  if (levels?.includes('xhigh') || isDefault) map.xhigh = 'xhigh';
+  if (levels?.includes('max')) map.max = 'max';
+  return Object.keys(map).length > 0 ? map : undefined;
+}
+
 export function agyProviderConfig(models: readonly AgyModelOption[] = []): ProviderConfigInput {
   return {
     name: AGY_PROVIDER_NAME,
@@ -59,14 +71,23 @@ export function agyProviderConfig(models: readonly AgyModelOption[] = []): Provi
     baseUrl: 'http://agy-cli.invalid',
     apiKey: AGY_PLACEHOLDER_API_KEY,
     models: agyCatalog(models).map((model) => ({
-      id: model.id,
-      name: model.name,
-      api: AGY_API_ID,
-      reasoning: true,
-      input: ['text', 'image'] as ('text' | 'image')[],
-      cost: ZERO_COST,
-      contextWindow: estimateAgyContextWindow(model.id),
-      maxTokens: MAX_TOKENS,
+      ...(() => {
+        const thinkingLevelMap = agyThinkingLevelMap(
+          model.thinkingLevels,
+          model.id === AGY_DEFAULT_MODEL_ID
+        );
+        return {
+          id: model.id,
+          name: model.name,
+          api: AGY_API_ID,
+          reasoning: true,
+          ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+          input: ['text', 'image'] as ('text' | 'image')[],
+          cost: ZERO_COST,
+          contextWindow: estimateAgyContextWindow(model.id),
+          maxTokens: MAX_TOKENS,
+        };
+      })(),
     })),
     streamSimple: streamAgy,
   };
