@@ -41,9 +41,20 @@ export function formatQuoteMarkdown(text: string): string {
     .join('\n');
 }
 
+const QUOTE_HTML_MARKER = /data-enso-quote/i;
 const QUOTE_HTML_ELEMENT =
-  /<div\b([^>]*\bdata-enso-quote="1"[^>]*)>\s*<pre>([\s\S]*?)<\/pre>\s*<\/div>/i;
-const QUOTE_HTML_ORIGINAL_LINES = /\bdata-original-lines="(\d+)"/;
+  /^<div\b([^>]*\bdata-enso-quote=(?:"1"|'1')[^>]*)>\s*<pre(?:\s[^>]*)?>([\s\S]*?)<\/pre>\s*<\/div>$/i;
+const QUOTE_HTML_ORIGINAL_LINES = /\bdata-original-lines=(?:"(\d+)"|'(\d+)')/i;
+const START_FRAGMENT = '<!--StartFragment-->';
+const END_FRAGMENT = '<!--EndFragment-->';
+const HTML_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&nbsp;': '\u00a0',
+};
 
 function escapeHtml(text: string): string {
   return text
@@ -55,29 +66,48 @@ function escapeHtml(text: string): string {
 }
 
 function unescapeHtml(text: string): string {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&');
+  return text.replace(
+    /&(?:amp|lt|gt|quot|#39|nbsp);/g,
+    (entity) => HTML_ENTITIES[entity] ?? entity
+  );
+}
+
+function unwrapClipboardHtml(html: string): string {
+  let inner = html.trim();
+  const start = inner.indexOf(START_FRAGMENT);
+  if (start !== -1) {
+    const end = inner.indexOf(END_FRAGMENT, start + START_FRAGMENT.length);
+    if (end !== -1) inner = inner.slice(start + START_FRAGMENT.length, end).trim();
+  }
+  inner = inner
+    .replace(/^<!doctype\b[^>]*>\s*/i, '')
+    .replace(/^<html\b[^>]*>\s*/i, '')
+    .replace(/\s*<\/html>$/i, '')
+    .replace(/^<head\b[^>]*>[\s\S]*?<\/head>\s*/i, '')
+    .replace(/^<body\b[^>]*>\s*/i, '')
+    .replace(/\s*<\/body>$/i, '');
+  while (/^<meta\b[^>]*>\s*/i.test(inner)) {
+    inner = inner.replace(/^<meta\b[^>]*>\s*/i, '');
+  }
+  return inner.trim();
 }
 
 /** 引用 + 截断元数据 → 带内部标记的 text/html（正文 HTML 转义，不产生可执行标签） */
 export function encodeQuoteHtml(quote: { text: string; originalLines?: number }): string {
+  const floored = quote.originalLines !== undefined ? Math.floor(quote.originalLines) : 0;
   const original =
-    quote.originalLines && quote.originalLines > 0
-      ? ` data-original-lines="${Math.floor(quote.originalLines)}"`
-      : '';
+    Number.isSafeInteger(floored) && floored > 0 ? ` data-original-lines="${floored}"` : '';
   return `<div data-enso-quote="1"${original}><pre>${escapeHtml(quote.text)}</pre></div>`;
 }
 
-/** text/html → 带内部标记的引用数据；只认 `data-enso-quote` 标记，外部普通 HTML 返回 null */
+/** text/html → 带内部标记的引用数据；只认整段内部标记，外部普通 HTML 或夹带正文返回 null */
 export function decodeQuoteHtml(html: string): { text: string; originalLines?: number } | null {
-  const match = QUOTE_HTML_ELEMENT.exec(html);
-  if (!match) return null;
+  if (!QUOTE_HTML_MARKER.test(html)) return null;
+  const match = QUOTE_HTML_ELEMENT.exec(unwrapClipboardHtml(html));
+  if (!match || match[2].includes('<')) return null;
   const lines = QUOTE_HTML_ORIGINAL_LINES.exec(match[1]);
-  const originalLines = lines ? Number(lines[1]) : 0;
+  const parsed = lines ? Number(lines[1] ?? lines[2]) : 0;
+  const originalLines = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
   return {
     text: unescapeHtml(match[2]),
     ...(originalLines > 0 ? { originalLines } : {}),
@@ -91,8 +121,21 @@ export function quoteFromClipboardHtml(html: string): QuoteSegment | null {
   const segment = buildQuoteSegment(decoded.text);
   if (!segment) return null;
   const keptLines = quoteLineCount(segment.text);
+  const normalizedDecoded = decoded.text.replace(/\r\n?/g, '\n');
+  const atTruncationLimit =
+    segment.originalLines !== undefined ||
+    quoteLineCount(normalizedDecoded) >= QUOTE_MAX_LINES ||
+    normalizedDecoded.length >= QUOTE_MAX_CHARS;
+  if (!atTruncationLimit) return segment;
   const originalLines = Math.max(segment.originalLines ?? 0, decoded.originalLines ?? 0);
-  return originalLines > keptLines ? { ...segment, originalLines } : segment;
+  if (originalLines > keptLines) return { ...segment, originalLines };
+  if (
+    normalizedDecoded.length >= QUOTE_MAX_CHARS &&
+    originalLines >= keptLines &&
+    originalLines > 0
+  )
+    return { ...segment, originalLines };
+  return segment;
 }
 
 export function quotePreview(text: string): { preview: string; clipped: boolean } {

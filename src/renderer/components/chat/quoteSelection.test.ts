@@ -11,6 +11,7 @@ import {
   decodeQuoteHtml,
   encodeQuoteHtml,
   formatQuoteMarkdown,
+  QUOTE_MAX_CHARS,
   QUOTE_MAX_LINES,
   quoteButtonPosition,
   quoteFromClipboardHtml,
@@ -121,6 +122,53 @@ describe('引用 HTML 标记编解码', () => {
     expect(restored?.text.split('\n')).toHaveLength(QUOTE_MAX_LINES);
     expect(restored?.originalLines).toBe(260);
     expect(restored?.text).not.toContain('line 201');
+  });
+
+  it('兼容 Chromium / OS 剪贴板外层包装，但拒绝夹带外部正文的局部命中或未转义标签', () => {
+    const inner = encodeQuoteHtml({ text: 'hello <b>' });
+    expect(decodeQuoteHtml(`<meta charset='utf-8'>${inner}`)).toEqual({ text: 'hello <b>' });
+    expect(
+      decodeQuoteHtml(
+        `<html>\r\n<body>\r\n<!--StartFragment-->${inner}<!--EndFragment-->\r\n</body>\r\n</html>`
+      )
+    ).toEqual({ text: 'hello <b>' });
+    expect(decodeQuoteHtml(`<p>before</p>${inner}<p>after</p>`)).toBeNull();
+    expect(
+      decodeQuoteHtml(`<!--StartFragment--><p>before</p>${inner}<!--EndFragment-->`)
+    ).toBeNull();
+    expect(decodeQuoteHtml('<div data-enso-quote="1"><pre><b>raw</b></pre></div>')).toBeNull();
+  });
+
+  it('还原 Chromium 序列化的 &nbsp;，且不把正文里的字面量实体二次反转义', () => {
+    expect(
+      decodeQuoteHtml(
+        '<div data-enso-quote="1"><pre>a&nbsp;b &amp;nbsp; &amp;lt;x&amp;gt;</pre></div>'
+      )
+    ).toEqual({ text: 'a\u00a0b &nbsp; &lt;x&gt;' });
+    const literal = '&lt;div&gt; &nbsp; &amp;';
+    expect(decodeQuoteHtml(encodeQuoteHtml({ text: literal }))).toEqual({ text: literal });
+  });
+
+  it('忽略未截断短文伪造或溢出安全整数的 data-original-lines，保留单行超长截断元数据', () => {
+    expect(
+      quoteFromClipboardHtml(
+        '<div data-enso-quote="1" data-original-lines="500"><pre>hi</pre></div>'
+      )
+    ).toEqual({ type: 'quote', text: 'hi' });
+    expect(
+      decodeQuoteHtml(
+        `<div data-enso-quote="1" data-original-lines="${'9'.repeat(320)}"><pre>hi</pre></div>`
+      )
+    ).toEqual({ text: 'hi' });
+    expect(encodeQuoteHtml({ text: 'hi', originalLines: Number.POSITIVE_INFINITY })).not.toContain(
+      'data-original-lines'
+    );
+
+    const hugeLine = 'x'.repeat(QUOTE_MAX_CHARS + 500);
+    const quote = buildQuoteSegment(hugeLine)!;
+    const restored = quoteFromClipboardHtml(encodeQuoteHtml(quote));
+    expect(restored?.text).toHaveLength(QUOTE_MAX_CHARS);
+    expect(restored?.originalLines).toBe(1);
   });
 });
 

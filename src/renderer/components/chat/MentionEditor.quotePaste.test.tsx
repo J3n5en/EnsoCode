@@ -18,14 +18,26 @@ let host: HTMLElement;
 let editor: MentionEditorHandle | null = null;
 let execCommand: ReturnType<typeof vi.fn>;
 
-function Harness({ onPasteText }: { onPasteText?: (text: string) => boolean }) {
+function Harness({
+  onPasteText,
+  slashes = [],
+  disabled = false,
+  onPrefixChange,
+}: {
+  onPasteText?: (text: string) => boolean;
+  slashes?: readonly string[];
+  disabled?: boolean;
+  onPrefixChange?: (prefix: { slashes: string[] }) => void;
+}) {
   return (
     <MentionEditor
       ref={(handle) => {
         editor = handle;
       }}
-      slashes={[]}
+      slashes={slashes}
+      disabled={disabled}
       placeholder=""
+      onPrefixChange={onPrefixChange}
       onStateChange={() => {}}
       onKeyDown={() => {}}
       onPaste={() => {}}
@@ -41,8 +53,15 @@ const quoteChip = () => host.querySelector<HTMLElement>('[data-mention-kind="quo
 const payloadText = () =>
   createEditorPayload({ segments: editor?.getSegments() ?? [], slashes: [], images: [] }).text;
 
-async function render(onPasteText?: (text: string) => boolean) {
-  await act(async () => root.render(<Harness onPasteText={onPasteText} />));
+async function render(
+  onPasteText?: (text: string) => boolean,
+  extra?: {
+    slashes?: readonly string[];
+    disabled?: boolean;
+    onPrefixChange?: (prefix: { slashes: string[] }) => void;
+  }
+) {
+  await act(async () => root.render(<Harness onPasteText={onPasteText} {...extra} />));
 }
 
 function selectRange(start: number, end: number) {
@@ -165,5 +184,71 @@ describe('MentionEditor 粘贴带内部标记的引用 HTML', () => {
     expect(segments[0]).toEqual({ type: 'text', text: '前' });
     expect(segments[1]).toMatchObject({ type: 'quote', text: '中' });
     expect((segments[2] as { text: string }).text).toContain('后');
+  });
+
+  it('光标落在两个卡片之间的元素锚点时，粘贴插在两张卡片中间而不跳到末尾', async () => {
+    await render();
+    await act(async () =>
+      editor?.setSegments([
+        { type: 'quote', text: '一' },
+        { type: 'quote', text: '三' },
+      ])
+    );
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.setStart(textbox(), 1);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    await paste({ html: encodeQuoteHtml(buildQuoteSegment('二')!) });
+    const quotes = (editor?.getSegments() ?? []).filter((s) => s.type === 'quote');
+    expect(quotes.map((q) => q.text)).toEqual(['一', '二', '三']);
+  });
+
+  it('选区落在已有引用卡片内部时，粘贴插在卡片之后而不嵌套丢失', async () => {
+    await render();
+    await paste({ html: encodeQuoteHtml(buildQuoteSegment('第一条')!) });
+    const firstChip = quoteChip()!;
+    const bodyText = firstChip.querySelector('[data-quote-body]')?.firstChild as Text;
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.setStart(bodyText, 1);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    await paste({ html: encodeQuoteHtml(buildQuoteSegment('第二条')!) });
+    const quotes = (editor?.getSegments() ?? []).filter((s) => s.type === 'quote');
+    expect(quotes).toEqual([
+      { type: 'quote', text: '第一条' },
+      { type: 'quote', text: '第二条' },
+    ]);
+    expect(firstChip.querySelector('[data-mention-kind="quote"]')).toBeNull();
+  });
+
+  it('全选覆盖前置斜杠胶囊后粘贴引用时，同步通知 onPrefixChange 避免幽灵胶囊', async () => {
+    const onPrefixChange = vi.fn();
+    await render(undefined, { slashes: ['/skill:review'], onPrefixChange });
+    await act(async () => editor?.setSegments([{ type: 'text', text: '正文' }]));
+    const box = textbox();
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(box);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    await paste({ html: encodeQuoteHtml(buildQuoteSegment('替换')!) });
+    expect(onPrefixChange).toHaveBeenCalledWith({ slashes: [], recipient: undefined });
+    expect(quoteChip()?.dataset.text).toBe('替换');
+  });
+
+  it('禁用态粘贴带标记引用 HTML 不修改内容也不插入卡片', async () => {
+    const onPasteText = vi.fn(() => true);
+    await render(onPasteText, { disabled: true });
+    await paste({ html: encodeQuoteHtml(buildQuoteSegment('禁用')!), plain: '> 禁用' });
+    expect(quoteChip()).toBeNull();
+    expect(editor?.getSegments()).toEqual([]);
+    expect(onPasteText).not.toHaveBeenCalled();
+    expect(execCommand).not.toHaveBeenCalled();
   });
 });
