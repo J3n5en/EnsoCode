@@ -400,7 +400,7 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
           rowId="appearance.navRailSide"
           label={t('Turn marks')}
           description={t(
-            'Marks along the conversation for each turn. Hover to preview, click to jump. Hidden when the chat uses the full width.'
+            'Marks along the conversation for each turn. Hover to preview, click to jump.'
           )}
         >
           <SettingsSegmented

@@ -998,8 +998,8 @@ export const zhTranslations: Record<string, string> = {
   'Conversations with messages within this window. Off shows only Active ones.':
     '这段时间内有过消息的会话；关闭则只显示活跃中的会话。',
   'Turn marks': '轮次刻度',
-  'Marks along the conversation for each turn. Hover to preview, click to jump. Hidden when the chat uses the full width.':
-    '对话旁边的轮次刻度。悬停预览，点击跳转。聊天铺满宽度时不显示。',
+  'Marks along the conversation for each turn. Hover to preview, click to jump.':
+    '对话旁边的轮次刻度。悬停预览，点击跳转。',
   Left: '左',
   Right: '右',
   'Keep the latest todo list above the input while it has unfinished items, so it does not scroll away with the timeline':
