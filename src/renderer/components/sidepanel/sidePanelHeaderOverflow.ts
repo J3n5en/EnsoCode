@@ -2,12 +2,11 @@
  * 右侧面板顶栏按钮的溢出规则。
  *
  * 容器宽度不足时按优先级依次隐藏，绝不挤压/换行：
- * 1. custom：用户自定义按钮，按 DOM 顺序从右往左（添加顺序从后往前）；
- * 2. secondary：次级工具按钮；
- * 3. core：核心按钮（+、全屏、面板折叠/展开），同层内由 hideRank 决定先后，
+ * 1. secondary：次级工具按钮；
+ * 2. core：核心按钮（+、全屏、面板折叠/展开），同层内由 hideRank 决定先后，
  *    未指定时同样从右往左。核心按钮始终最后隐藏。
  */
-export type HeaderActionTier = 'core' | 'secondary' | 'custom';
+export type HeaderActionTier = 'core' | 'secondary';
 
 export interface HeaderActionLayout {
   id: string;
@@ -27,9 +26,8 @@ export interface ResolveHeaderActionsInput {
 }
 
 const TIER_HIDE_ORDER: Record<HeaderActionTier, number> = {
-  custom: 0,
-  secondary: 1,
-  core: 2,
+  secondary: 0,
+  core: 1,
 };
 
 function totalWidth(actions: readonly HeaderActionLayout[], gap: number): number {

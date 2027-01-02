@@ -916,7 +916,7 @@ function SidePanelHeaderActions({
   // 顶栏行右上角组才显示面板收起按钮（接管窗口顶栏的面板开关）；其余位置由窗口顶栏开关负责。
   const collapsible = titleRow && topRight;
   // 这排按钮只显示图标不显示文字；宽度不足时由 ActionRail 按 tier 依次隐藏。
-  // 当前没有用户自定义/次级工具按钮；后续加进同一排的按钮按 custom/secondary tier 声明即可。
+  // 当前没有次级工具按钮；后续加进同一排的按钮按 secondary tier 声明即可。
   const actions: SidePanelHeaderActionRailItem[] = [
     {
       id: 'new-tab',
