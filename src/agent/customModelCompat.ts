@@ -58,6 +58,8 @@ export function resolveCustomModelCompat(
   catalog?: unknown,
   canDisableThinking = true
 ): CustomModelWireCompat | undefined {
+  // Responses 的 strict:false 由 openaiResponsesRouting 出口统一补；这里不开 supportsStrictMode，
+  // 否则 pi 会把带 constrainedSampling 的工具改写成严格 schema，影响第三方网关兼容性。
   if (api !== 'openai-completions') return undefined;
   const fromCatalog = pickCatalogCompat(catalog);
   if (isBailianBaseUrl(baseUrl)) {

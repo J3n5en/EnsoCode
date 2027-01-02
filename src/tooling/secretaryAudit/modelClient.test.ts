@@ -237,6 +237,32 @@ describe('modelClient.complete', () => {
     expect(onPayload(1)({ model: 'x' }).prompt_cache_key).toBe(k1);
     expect(onPayload(0)({ prompt_cache_key: 'keep' })).toBeUndefined();
   });
+
+  it('openai-responses 请求为未声明 strict 的工具补 false，保留显式声明与已有 prompt_cache_key', async () => {
+    const { complete, call } = client();
+    await complete(request());
+    const onPayload = (
+      call.mock.calls[0][2] as { onPayload: (b: unknown) => Record<string, unknown> }
+    ).onPayload;
+    const next = onPayload({
+      model: 'x',
+      tools: [
+        { type: 'function', name: 'strict_tool', strict: true },
+        { type: 'function', name: 'plain_tool' },
+      ],
+    });
+    expect(next.tools).toEqual([
+      { type: 'function', name: 'strict_tool', strict: true },
+      { type: 'function', name: 'plain_tool', strict: false },
+    ]);
+    expect(next.prompt_cache_key).toMatch(/^[0-9a-f-]{36}$/);
+    const kept = onPayload({
+      prompt_cache_key: 'keep',
+      tools: [{ type: 'function', name: 'plain_tool' }],
+    });
+    expect(kept.prompt_cache_key).toBe('keep');
+    expect(kept.tools).toEqual([{ type: 'function', name: 'plain_tool', strict: false }]);
+  });
 });
 
 describe('resolveDefaultModel', () => {

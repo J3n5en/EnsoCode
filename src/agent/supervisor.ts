@@ -375,6 +375,7 @@ import {
   resetOauthPoolActivity,
   resolveOauthPoolModel,
 } from './oauthAccountPool';
+import { withResponsesToolStrict } from './openaiResponsesRouting';
 import { outputLimitRecoveryExtension } from './outputLimitRecovery';
 import {
   applyOwnerAskResolution,
@@ -9672,7 +9673,9 @@ export function resolveBaseModel(runtime: ModelRuntime, model: SpawnModelConfig)
     }
     const provider = runtime.getProvider(registered.provider);
     if (!provider) throw new Error(`oauth provider not found: ${registered.provider}`);
-    runtime.registerNativeProvider(withHttpResilience(withRequestBodyBudget(provider)));
+    runtime.registerNativeProvider(
+      withResponsesToolStrict(withHttpResilience(withRequestBodyBudget(provider)))
+    );
     return registered;
   }
   if (model.settingsProviderId === AGY_PROVIDER_ID) {

@@ -312,7 +312,7 @@ describe('Responses 请求出口的摘要 routing key', () => {
     expect(requests[0].status).toBe(200);
   });
 
-  it('normal 已有 session key 原样保留，输出预算、tools 和 role 与 Pi serializer 一致', async () => {
+  it('normal 已有 session key 原样保留，输出预算和 role 与 Pi serializer 一致，工具显式补 strict:false', async () => {
     const context: Context = {
       ...userContext(),
       systemPrompt: 'Summarize only the fictional conversation.',
@@ -338,7 +338,12 @@ describe('Responses 请求出口的摘要 routing key', () => {
     );
     expectSummary(await runtime.streamSimple(model, context, options).result());
     expect(requests).toHaveLength(2);
-    expect(requests[1].body).toEqual(requests[0].body);
+    const rawTools = requests[0].body.tools as Array<Record<string, unknown>>;
+    expect(rawTools[0]).not.toHaveProperty('strict');
+    expect(requests[1].body).toEqual({
+      ...requests[0].body,
+      tools: [{ ...rawTools[0], strict: false }],
+    });
     expect(requests[1].body).toMatchObject({
       prompt_cache_key: SESSION_ID,
       max_output_tokens: 32_000,
@@ -347,7 +352,7 @@ describe('Responses 请求出口的摘要 routing key', () => {
         { role: 'developer', content: context.systemPrompt },
         { role: 'user', content: [{ type: 'input_text', text: USER_TEXT }] },
       ],
-      tools: [{ type: 'function', name: 'echo_fixture' }],
+      tools: [{ type: 'function', name: 'echo_fixture', strict: false }],
     });
   });
 

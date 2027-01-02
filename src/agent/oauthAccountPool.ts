@@ -24,6 +24,7 @@ import {
 import { ensureAccountProvider } from '@shared/piAccounts';
 import type { SpawnModelConfig } from '@shared/types/agent';
 import { linkProviderLayer, withHttpResilience } from './httpResilience';
+import { withResponsesToolStrict } from './openaiResponsesRouting';
 import { OAUTH_POOL_TERMINAL_ERROR_ENTRY } from './sessionAdapter';
 
 /**
@@ -186,7 +187,9 @@ function ensurePoolProvider(runtime: ModelRuntime, key: string): void {
   const provider = runtime.getProvider(key);
   const native = runtime.getRegisteredNativeProvider(key);
   if (provider && !adapted.has(native ?? provider))
-    runtime.registerNativeProvider(withCodexPoolEvidence(withHttpResilience(provider)));
+    runtime.registerNativeProvider(
+      withCodexPoolEvidence(withResponsesToolStrict(withHttpResilience(provider)))
+    );
 }
 
 /**
