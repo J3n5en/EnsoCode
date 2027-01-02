@@ -1,6 +1,6 @@
 import {
-  moveSidePanelHeaderButton,
   pinSidePanelHeaderButton,
+  reorderSidePanelHeaderButton,
   SIDE_PANEL_HEADER_BUILTIN_IDS,
   type SidePanelHeaderBuiltinId,
   type SidePanelHeaderButtonId,
@@ -26,7 +26,6 @@ interface HeaderButtonRow {
   label: string;
   icon: ReactNode;
   pinned: boolean;
-  index: number;
 }
 
 const iconButtonClass =
@@ -58,7 +57,7 @@ export function SidePanelHeaderButtonsSettings() {
   );
 
   const pinnedRows: HeaderButtonRow[] = [];
-  settings.pinned.forEach((id, index) => {
+  for (const id of settings.pinned) {
     if (SIDE_PANEL_HEADER_BUILTIN_IDS.includes(id as SidePanelHeaderBuiltinId)) {
       const meta = SIDE_PANEL_HEADER_BUILTIN_META[id as SidePanelHeaderBuiltinId];
       const Icon = meta.Icon;
@@ -67,20 +66,18 @@ export function SidePanelHeaderButtonsSettings() {
         label: t(meta.labelKey),
         icon: <Icon className="h-3.5 w-3.5" />,
         pinned: true,
-        index,
       });
-      return;
+      continue;
     }
     const view = pluginViewByKey.get(id);
-    if (!view) return;
+    if (!view) continue;
     pinnedRows.push({
       id,
       label: view.title,
       icon: <PluginIcon pluginId={view.pluginId} className="h-3.5 w-3.5 object-contain" />,
       pinned: true,
-      index,
     });
-  });
+  }
 
   const unpinnedRows: HeaderButtonRow[] = [];
   for (const id of SIDE_PANEL_HEADER_BUILTIN_IDS) {
@@ -92,7 +89,6 @@ export function SidePanelHeaderButtonsSettings() {
       label: t(meta.labelKey),
       icon: <Icon className="h-3.5 w-3.5" />,
       pinned: false,
-      index: -1,
     });
   }
   for (const view of pluginViews) {
@@ -103,9 +99,20 @@ export function SidePanelHeaderButtonsSettings() {
       label: view.title,
       icon: <PluginIcon pluginId={view.pluginId} className="h-3.5 w-3.5 object-contain" />,
       pinned: false,
-      index: -1,
     });
   }
+
+  const moveVisiblePinnedRow = (visibleIndex: number, direction: -1 | 1): void => {
+    const current = pinnedRows[visibleIndex];
+    const neighbor = pinnedRows[visibleIndex + direction];
+    if (!current || !neighbor) return;
+    update((prev) => {
+      const targetIndex = prev.pinned.indexOf(neighbor.id);
+      return targetIndex === -1
+        ? prev
+        : reorderSidePanelHeaderButton(prev, current.id, targetIndex);
+    });
+  };
 
   return (
     <SettingsRow
@@ -122,7 +129,7 @@ export function SidePanelHeaderButtonsSettings() {
             {t('No header buttons pinned')}
           </p>
         ) : null}
-        {[...pinnedRows, ...unpinnedRows].map((row) => (
+        {[...pinnedRows, ...unpinnedRows].map((row, rowIndex) => (
           <div
             key={row.id}
             data-header-button-row={row.id}
@@ -141,8 +148,8 @@ export function SidePanelHeaderButtonsSettings() {
                   type="button"
                   aria-label={t('Move up')}
                   title={t('Move up')}
-                  disabled={row.index === 0}
-                  onClick={() => update((prev) => moveSidePanelHeaderButton(prev, row.id, -1))}
+                  disabled={rowIndex === 0}
+                  onClick={() => moveVisiblePinnedRow(rowIndex, -1)}
                   className={iconButtonClass}
                 >
                   <ChevronUp className="h-3.5 w-3.5" />
@@ -151,8 +158,8 @@ export function SidePanelHeaderButtonsSettings() {
                   type="button"
                   aria-label={t('Move down')}
                   title={t('Move down')}
-                  disabled={row.index === pinnedRows.length - 1}
-                  onClick={() => update((prev) => moveSidePanelHeaderButton(prev, row.id, 1))}
+                  disabled={rowIndex === pinnedRows.length - 1}
+                  onClick={() => moveVisiblePinnedRow(rowIndex, 1)}
                   className={iconButtonClass}
                 >
                   <ChevronDown className="h-3.5 w-3.5" />

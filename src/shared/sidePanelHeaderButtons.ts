@@ -131,6 +131,7 @@ export function reorderSidePanelHeaderButton(
   const from = settings.pinned.indexOf(id);
   if (
     from === -1 ||
+    !Number.isInteger(targetIndex) ||
     targetIndex < 0 ||
     targetIndex >= settings.pinned.length ||
     from === targetIndex

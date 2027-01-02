@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import {
   DEFAULT_SIDE_PANEL_HEADER_BUTTONS,
   sidePanelPluginHeaderKey,
@@ -79,5 +80,45 @@ describe('sidePanelHeaderButtonsStorage', () => {
 
     pruneSidePanelHeaderButtons(new Set());
     expect(readSidePanelHeaderButtons()).toEqual({ pinned: ['files'] });
+  });
+
+  it('localStorage 写满抛错时保留内存态，不立即被旧盘态覆盖', () => {
+    const memory = createMemoryStorage();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        ...memory,
+        setItem: () => {
+          throw new Error('QuotaExceededError');
+        },
+      },
+      configurable: true,
+    });
+    resetSidePanelHeaderButtonsCacheForTest();
+    let notified = 0;
+    const unsubscribe = subscribeSidePanelHeaderButtons(() => {
+      notified += 1;
+    });
+    writeSidePanelHeaderButtons({ pinned: ['files'] });
+    expect(notified).toBe(1);
+    expect(readSidePanelHeaderButtons()).toEqual({ pinned: ['files'] });
+    unsubscribe();
+  });
+
+  it('收到其他窗口的 storage 事件时刷新缓存并通知订阅者', () => {
+    let notified = 0;
+    const unsubscribe = subscribeSidePanelHeaderButtons(() => {
+      notified += 1;
+    });
+    expect(readSidePanelHeaderButtons()).toEqual({ pinned: [] });
+    localStorage.setItem(
+      SIDE_PANEL_HEADER_BUTTONS_STORAGE_KEY,
+      JSON.stringify({ pinned: ['files'] })
+    );
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: SIDE_PANEL_HEADER_BUTTONS_STORAGE_KEY })
+    );
+    expect(notified).toBe(1);
+    expect(readSidePanelHeaderButtons()).toEqual({ pinned: ['files'] });
+    unsubscribe();
   });
 });

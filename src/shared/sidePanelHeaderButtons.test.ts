@@ -108,5 +108,8 @@ describe('sidePanelHeaderButtons 配置', () => {
     ]);
     expect(reorderSidePanelHeaderButton(base, 'terminal', 9)).toBe(base);
     expect(reorderSidePanelHeaderButton(base, 'terminal', 0)).toBe(base);
+    expect(reorderSidePanelHeaderButton(base, 'files', Number.NaN)).toBe(base);
+    expect(reorderSidePanelHeaderButton(base, 'files', 0.5)).toBe(base);
+    expect(reorderSidePanelHeaderButton(base, 'files', Number.POSITIVE_INFINITY)).toBe(base);
   });
 });

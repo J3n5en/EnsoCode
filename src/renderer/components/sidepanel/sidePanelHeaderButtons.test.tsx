@@ -111,6 +111,19 @@ describe('buildPinnedSidePanelHeaderTargets', () => {
     });
     expect(targets).toEqual([]);
   });
+
+  it('秘书按钮优先使用自定义秘书名作为标签', () => {
+    const targets = buildPinnedSidePanelHeaderTargets({
+      settings: { pinned: ['secretary'] },
+      t,
+      availableBuiltins: new Set<SidePanelHeaderBuiltinId>(['secretary']),
+      pluginViews: [],
+      openers: makeOpeners(),
+      secretaryLabel: '小秘',
+    });
+    expect(targets).toHaveLength(1);
+    expect(targets[0]?.label).toBe('小秘');
+  });
 });
 
 describe('SidePanelPinnedHeaderButton', () => {
@@ -173,5 +186,8 @@ describe('顶栏 pin 按钮档位', () => {
       'utf8'
     );
     expect(source).toMatch(/pinnedHeaderTargets\.map[\s\S]*?tier: 'secondary'/);
+    expect(source).toMatch(/openTerminal:\s*\(\)\s*=>\s*addTerminalPanel\([^;]*?,\s*group\)/);
+    expect(source).toMatch(/openBtw:\s*\(\)\s*=>\s*addBtwPanel\([^;]*?,\s*group\)/);
+    expect(source).toMatch(/secretaryLabel:\s*secretaryName/);
   });
 });

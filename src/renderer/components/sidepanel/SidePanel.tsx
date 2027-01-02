@@ -200,13 +200,15 @@ function addTerminalPanel(
   api: DockviewApi,
   conversationId: string | undefined,
   projectId: string | undefined,
-  label: string
+  label: string,
+  group?: IDockviewHeaderActionsProps['group']
 ): void {
   api.addPanel({
     id: crypto.randomUUID(),
     component: 'terminal',
     title: nextTerminalTitle(api, label),
     params: { conversationId, projectId },
+    ...(group ? { position: { referenceGroup: group } } : {}),
   });
 }
 
@@ -317,7 +319,8 @@ function addBtwPanel(
   conversationId: string | undefined,
   projectId: string | undefined,
   label: string,
-  tabId?: string
+  tabId?: string,
+  group?: IDockviewHeaderActionsProps['group']
 ): void {
   const count = api.panels.filter((panel) => panel.id.startsWith('btw:')).length;
   api.addPanel({
@@ -325,6 +328,7 @@ function addBtwPanel(
     component: 'btw',
     title: count === 0 ? label : `${label} ${count + 1}`,
     params: { conversationId, projectId },
+    ...(group ? { position: { referenceGroup: group } } : {}),
   });
 }
 
@@ -941,12 +945,14 @@ function SidePanelHeaderActions({
     ? secretaryPluginViews(allPluginViews, secretaryPluginIds ?? undefined)
     : allPluginViews;
   const headerButtonOpeners: SidePanelHeaderButtonOpeners = {
-    openTerminal: () => addTerminalPanel(containerApi, conversationId, projectId, t('Terminal')),
+    openTerminal: () =>
+      addTerminalPanel(containerApi, conversationId, projectId, t('Terminal'), group),
     openChanges: () => addChangesPanel(containerApi, conversationId, projectId, t('Changes')),
     openFiles: () => addFilesPanel(containerApi, conversationId, projectId, t('Files')),
     openArtifacts: () => addArtifactsPanel(containerApi, conversationId, projectId, t('Artifacts')),
     openBrowser: () => addBrowserPanel(containerApi, conversationId, projectId, t('Browser')),
-    openBtw: () => addBtwPanel(containerApi, conversationId, projectId, t('Side Question')),
+    openBtw: () =>
+      addBtwPanel(containerApi, conversationId, projectId, t('Side Question'), undefined, group),
     openWorkflow: () => addWorkflowPanel(containerApi, conversationId, projectId, t('Workflow')),
     openSecretary: () => addSecretaryPanel(containerApi, conversationId, projectId, secretaryName),
     openPluginView: (view) =>
@@ -958,6 +964,7 @@ function SidePanelHeaderActions({
     availableBuiltins: availableHeaderBuiltins,
     pluginViews: headerPluginViews,
     openers: headerButtonOpeners,
+    secretaryLabel: secretaryName,
   });
   const actions: SidePanelHeaderActionRailItem[] = [
     {
@@ -971,19 +978,8 @@ function SidePanelHeaderActions({
           onNewTerminal={
             secretary
               ? undefined
-              : () => {
-                  if (group) {
-                    containerApi.addPanel({
-                      id: crypto.randomUUID(),
-                      component: 'terminal',
-                      title: nextTerminalTitle(containerApi, t('Terminal')),
-                      params: { conversationId, projectId },
-                      position: { referenceGroup: group },
-                    });
-                    return;
-                  }
-                  addTerminalPanel(containerApi, conversationId, projectId, t('Terminal'));
-                }
+              : () =>
+                  addTerminalPanel(containerApi, conversationId, projectId, t('Terminal'), group)
           }
           onNewChanges={
             secretary
@@ -1010,21 +1006,14 @@ function SidePanelHeaderActions({
               ? undefined
               : () => {
                   if (!parentHasMessages) return;
-                  if (group) {
-                    const count = containerApi.panels.filter((panel) =>
-                      panel.id.startsWith('btw:')
-                    ).length;
-                    containerApi.addPanel({
-                      id: `btw:${crypto.randomUUID()}`,
-                      component: 'btw',
-                      title:
-                        count === 0 ? t('Side Question') : `${t('Side Question')} ${count + 1}`,
-                      params: { conversationId, projectId },
-                      position: { referenceGroup: group },
-                    });
-                    return;
-                  }
-                  addBtwPanel(containerApi, conversationId, projectId, t('Side Question'));
+                  addBtwPanel(
+                    containerApi,
+                    conversationId,
+                    projectId,
+                    t('Side Question'),
+                    undefined,
+                    group
+                  );
                 }
           }
           btwDisabled={!parentHasMessages}

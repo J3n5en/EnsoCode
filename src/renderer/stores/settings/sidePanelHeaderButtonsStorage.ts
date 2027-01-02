@@ -10,18 +10,33 @@ export const SIDE_PANEL_HEADER_BUTTONS_STORAGE_KEY = 'enso-side-panel-header-but
 let cachedRaw: string | null | undefined;
 let cachedState: SidePanelHeaderButtonsSettings = DEFAULT_SIDE_PANEL_HEADER_BUTTONS;
 const listeners = new Set<() => void>();
+let storageListening = false;
+
+function handleStorageEvent(event: StorageEvent): void {
+  if (event.key !== null && event.key !== SIDE_PANEL_HEADER_BUTTONS_STORAGE_KEY) return;
+  cachedRaw = undefined;
+  for (const listener of listeners) listener();
+}
+
+function readRawStorage(): { ok: true; raw: string | null } | { ok: false } {
+  try {
+    return { ok: true, raw: localStorage.getItem(SIDE_PANEL_HEADER_BUTTONS_STORAGE_KEY) };
+  } catch {
+    return { ok: false };
+  }
+}
 
 export function readSidePanelHeaderButtons(): SidePanelHeaderButtonsSettings {
+  const stored = readRawStorage();
+  if (!stored.ok) return cachedState;
+  if (stored.raw === cachedRaw) return cachedState;
+  cachedRaw = stored.raw;
   try {
-    const raw = localStorage.getItem(SIDE_PANEL_HEADER_BUTTONS_STORAGE_KEY);
-    if (raw === cachedRaw) return cachedState;
-    cachedRaw = raw;
-    cachedState = raw
-      ? sanitizeSidePanelHeaderButtons(JSON.parse(raw))
+    cachedState = stored.raw
+      ? sanitizeSidePanelHeaderButtons(JSON.parse(stored.raw))
       : DEFAULT_SIDE_PANEL_HEADER_BUTTONS;
     return cachedState;
   } catch {
-    cachedRaw = null;
     cachedState = DEFAULT_SIDE_PANEL_HEADER_BUTTONS;
     return cachedState;
   }
@@ -33,12 +48,14 @@ export function writeSidePanelHeaderButtons(
 ): void {
   const sanitized = sanitizeSidePanelHeaderButtons(next, availablePluginKeys);
   const serialized = JSON.stringify(sanitized);
-  cachedRaw = serialized;
   cachedState = sanitized;
   try {
     localStorage.setItem(SIDE_PANEL_HEADER_BUTTONS_STORAGE_KEY, serialized);
+    cachedRaw = serialized;
   } catch {
-    // 隐私模式或配额满时保留内存态
+    // 隐私模式或配额满时保留内存态，对齐当前盘面值避免紧随其后的读取覆盖内存态
+    const stored = readRawStorage();
+    cachedRaw = stored.ok ? stored.raw : undefined;
   }
   for (const listener of listeners) listener();
 }
@@ -59,8 +76,22 @@ export function pruneSidePanelHeaderButtons(availablePluginKeys: ReadonlySet<str
 }
 
 export function subscribeSidePanelHeaderButtons(listener: () => void): () => void {
+  if (
+    !storageListening &&
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function'
+  ) {
+    window.addEventListener('storage', handleStorageEvent);
+    storageListening = true;
+  }
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && storageListening && typeof window !== 'undefined') {
+      window.removeEventListener('storage', handleStorageEvent);
+      storageListening = false;
+    }
+  };
 }
 
 export function useSidePanelHeaderButtons(): SidePanelHeaderButtonsSettings {

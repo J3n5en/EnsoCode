@@ -302,6 +302,13 @@ export function setPluginViews(next: PluginViewRef[]): void {
   for (const listener of listeners) listener();
 }
 
+/** PluginUiHost 卸载时清空并重置就绪态，避免下游（如设置页）把未挂载当成所有插件已卸载 */
+export function resetPluginViews(): void {
+  views = [];
+  viewsReady = false;
+  for (const listener of listeners) listener();
+}
+
 export function subscribePluginViews(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

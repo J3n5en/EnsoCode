@@ -76,12 +76,14 @@ export function buildPinnedSidePanelHeaderTargets({
   availableBuiltins,
   pluginViews,
   openers,
+  secretaryLabel,
 }: {
   settings: SidePanelHeaderButtonsSettings;
   t: (key: string) => string;
   availableBuiltins: ReadonlySet<SidePanelHeaderBuiltinId>;
   pluginViews: readonly PluginViewRef[];
   openers: SidePanelHeaderButtonOpeners;
+  secretaryLabel?: string;
 }): SidePanelHeaderButtonTarget[] {
   const targets = new Map<SidePanelHeaderButtonId, Omit<SidePanelHeaderButtonTarget, 'id'>>();
   for (const id of SIDE_PANEL_HEADER_BUILTIN_IDS) {
@@ -89,7 +91,7 @@ export function buildPinnedSidePanelHeaderTargets({
     const meta = SIDE_PANEL_HEADER_BUILTIN_META[id];
     const Icon = meta.Icon;
     targets.set(id, {
-      label: t(meta.labelKey),
+      label: id === 'secretary' && secretaryLabel ? secretaryLabel : t(meta.labelKey),
       icon: <Icon className="h-3.5 w-3.5" />,
       onClick: openers[BUILTIN_OPENER_KEY[id]],
     });

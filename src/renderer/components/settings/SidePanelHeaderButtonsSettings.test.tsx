@@ -9,7 +9,7 @@ import {
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 
-import { type PluginViewRef, setPluginViews } from '../../plugins/viewBridge';
+import { type PluginViewRef, resetPluginViews, setPluginViews } from '../../plugins/viewBridge';
 import { SidePanelHeaderButtonsSettings } from './SidePanelHeaderButtonsSettings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -108,5 +108,32 @@ describe('SidePanelHeaderButtonsSettings', () => {
 
     await click(buttonIn(pluginKey, 'Pin to header'));
     expect(storedPinned()).toEqual(['files', pluginKey]);
+  });
+
+  it('插件列表未就绪时不清理已 pin 插件视图，且可见项上下边界与排序仍准确', async () => {
+    // 模拟 PluginUiHost 卸载或插件列表尚未到达的未就绪态
+    resetPluginViews();
+
+    localStorage.setItem(
+      SIDE_PANEL_HEADER_BUTTONS_STORAGE_KEY,
+      JSON.stringify({ pinned: [pluginKey, 'files', 'changes'] })
+    );
+    resetSidePanelHeaderButtonsCacheForTest();
+
+    await act(async () => root.render(<SidePanelHeaderButtonsSettings />));
+
+    // 未就绪时不得误删持久化的插件视图
+    expect(storedPinned()).toEqual([pluginKey, 'files', 'changes']);
+    // 可见的第一项是 files，最后一项是 changes：上移/下移禁用边界应基于可见行而非原始下标
+    expect(buttonIn('files', 'Move up')?.disabled).toBe(true);
+    expect(buttonIn('files', 'Move down')?.disabled).toBe(false);
+    expect(buttonIn('changes', 'Move up')?.disabled).toBe(false);
+    expect(buttonIn('changes', 'Move down')?.disabled).toBe(true);
+
+    // 下移 files 应直接与可见下一项 changes 交换，且仍不误删未就绪插件视图
+    await click(buttonIn('files', 'Move down'));
+    expect(storedPinned()).toEqual([pluginKey, 'changes', 'files']);
+    expect(buttonIn('changes', 'Move up')?.disabled).toBe(true);
+    expect(buttonIn('files', 'Move down')?.disabled).toBe(true);
   });
 });
