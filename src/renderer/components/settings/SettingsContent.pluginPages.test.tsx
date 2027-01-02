@@ -141,9 +141,12 @@ afterEach(() => {
 describe('插件设置页', () => {
   it('已启用插件的设置页挂在「Enso 插件」下，点开是配置表单加插件页面', async () => {
     await render();
+    const current = () => [...nav().querySelectorAll('[aria-current="page"]')];
+    expect(current()).toEqual([navButton('General')]);
     expect(entry()?.textContent).toBe('Board settings');
     expect(entry()?.getAttribute('data-plugin-id')).toBe('acme.board');
     await act(async () => entry()?.click());
+    expect(current()).toEqual([entry()]);
     const content = container.querySelector('[data-enso="settings-content"]') as HTMLElement;
     expect(content.querySelector('h1')?.textContent).toBe('Board settings');
     expect(content.textContent).toContain('Acme Board');

@@ -90,21 +90,30 @@ export function ChangesView({
   const tabsRef = useRef<HTMLDivElement>(null);
   const pillRef = useRef<HTMLSpanElement>(null);
   const pillReady = useRef(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: effect 通过 ref 读写 DOM，依赖项是重定位 pill/镜像层的真实触发信号
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mode 改变时重新绑定选中的 tab。
   useLayoutEffect(() => {
     const bar = tabsRef.current;
     const pill = pillRef.current;
     const active = bar?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (!bar || !pill || !active) return;
+    const place = () => {
+      pill.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+      pill.style.width = `${active.offsetWidth}px`;
+      pill.style.height = `${active.offsetHeight}px`;
+    };
     if (!pillReady.current) pill.style.transition = 'none';
-    pill.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
-    pill.style.width = `${active.offsetWidth}px`;
-    pill.style.height = `${active.offsetHeight}px`;
+    place();
     if (!pillReady.current) {
       void pill.offsetWidth;
       pill.style.transition = '';
       pillReady.current = true;
     }
+    // 切换风格、字号或从隐藏面板恢复时，选项位置也会变化。
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(place);
+    observer.observe(bar, { box: 'border-box' });
+    observer.observe(active, { box: 'border-box' });
+    return () => observer.disconnect();
   }, [mode]);
   // undefined = 尚未从主进程回读；回读前不聚合、不保存，否则 reconstruct 结果会盖掉磁盘上更早的快照
   const snapshots = useSidePanelStore((s) => s.snapshotsByConversation[conversationId]);

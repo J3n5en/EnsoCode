@@ -176,6 +176,7 @@ function RangePills({
         <button
           key={days}
           type="button"
+          aria-pressed={value === days}
           onClick={() => onChange(days)}
           className={cn(
             'rounded-full px-3 py-1 font-mono text-xs transition-colors',

@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs';
 import { remoteScreenWindowOptions, windowChromeOptions } from '@main/windows/windowChrome';
 import { REMOTE_SCREEN_TRAFFIC_LIGHT_INSET } from '@shared/windowControls';
-import { app, BrowserWindow, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, screen } from 'electron';
 
 const env = process.env;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -142,23 +142,32 @@ async function open(
   win.on('unmaximize', () => win.webContents.send('verify:maximized', false));
   win.on('enter-full-screen', () => win.webContents.send('verify:fullscreen', true));
   win.on('leave-full-screen', () => win.webContents.send('verify:fullscreen', false));
+  win.webContents.on('console-message', (_event, details) => {
+    if (details.level === 'error' || env.VERIFY_DEBUG) console.log(details.message);
+  });
   await win.loadFile(env.VERIFY_PAGE as string, { query: { platform } });
   const settled = async () => {
     for (let i = 0; i < 60; i += 1) {
       const ready = (await win.webContents.executeJavaScript(
-        `!!document.querySelector('[data-enso="screen-jpeg-layer"]')`
+        `document.querySelector('[data-enso="screen-jpeg-layer"]')?.naturalWidth > 0`
       )) as boolean;
-      if (ready) break;
+      if (ready) return;
       await sleep(100);
     }
-    await sleep(700);
+    throw new Error('模拟桌面未完成首帧解码');
   };
   await settled();
+  // 无框隐藏窗口的合成器可能仍停在解码前的画面，先请求一次合成。
+  await win.webContents.capturePage();
   return { win, settled };
 }
 
 async function shot(win: BrowserWindow, file: string): Promise<void> {
-  await sleep(250);
+  // 隐藏窗口的 capturePage 可能先返回上一次合成的画面。等两帧再取图。
+  await win.webContents.executeJavaScript(
+    'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))'
+  );
+  await sleep(300);
   const image = await win.webContents.capturePage();
   writeFileSync(file, image.toPNG());
   const size = image.getSize();
@@ -254,6 +263,156 @@ async function run(platform: string, shots: Shot[]): Promise<void> {
       );
     }
   }
+  if (platform === 'win32') {
+    const inspect = async () =>
+      win.webContents.executeJavaScript(`(() => {
+      const q = (slot) => document.querySelector('[data-enso="' + slot + '"]');
+      const frame = q('screen-jpeg-layer');
+      const stage = q('screen-stage').getBoundingClientRect();
+      const rect = frame.getBoundingClientRect();
+      return {
+        glass: document.documentElement.dataset.uiStyle === 'liquid-glass',
+        backdrop: !!document.querySelector('[data-ui-slot="liquid-glass-backdrop"]'),
+        visible: getComputedStyle(frame).visibility === 'visible' && frame.naturalWidth > 0 &&
+          rect.width > 0 && rect.height > 0 && getComputedStyle(frame).opacity === '1',
+        correctSize: Math.abs(rect.width / rect.height - 1.6) < .01 &&
+          rect.top >= stage.top - 1 && rect.bottom <= stage.bottom + 1,
+        bar: getComputedStyle(q('screen-top-bar'), '::before').borderRadius,
+        source: getComputedStyle(q('screen-source-orb')).color,
+        frame: [rect.left, rect.top, rect.width, rect.height],
+      };
+    })()`);
+    const dark = await inspect();
+    console.log('  深色', JSON.stringify(dark));
+    check(
+      '独立窗口沿用液态玻璃和无壁纸底图',
+      dark.glass && dark.backdrop && dark.bar === '18px',
+      dark
+    );
+    check('完整显示首帧，比例和位置正确', dark.visible && dark.correctSize, dark);
+    await shot(win, '/tmp/remote-screen-dark.png');
+    await win.webContents.executeJavaScript(
+      `document.querySelector('[data-enso="screen-quality-toggle"]').click()`
+    );
+    await shot(win, '/tmp/remote-screen-quality.png');
+    const controls = () =>
+      win.webContents.executeJavaScript(`(() => {
+      const panel = document.querySelector('[data-enso="screen-quality-picker"]');
+      const active = panel.querySelector('button[aria-pressed="true"]');
+      const idle = panel.querySelector('button[aria-pressed="false"]');
+      const lowLatency = panel.querySelector('[data-enso="screen-low-latency"]');
+      const track = lowLatency.querySelector('[data-slot="screen-switch"]');
+      const thumb = track.querySelector('[data-slot="screen-switch-thumb"]');
+      const paint = el => getComputedStyle(el).backgroundImage;
+      return {
+        glass: [active, idle, track, thumb].every(el => paint(el).includes('gradient')) &&
+          paint(active) !== paint(idle),
+        checked: lowLatency.getAttribute('aria-checked') === 'true',
+        offset: thumb.getBoundingClientRect().x - track.getBoundingClientRect().x,
+        track: paint(track),
+      };
+    })()`);
+    const toggle = () =>
+      win.webContents.executeJavaScript(
+        `document.querySelector('[data-enso="screen-low-latency"]').click()`
+      );
+    const before = await controls();
+    await toggle();
+    for (let i = 0; i < 40 && Math.abs((await controls()).offset - before.offset) < 15; i++) {
+      await sleep(50);
+    }
+    const after = await controls();
+    check(
+      '开关与按钮都有玻璃反光，切换时滑块位置和轨道材质同步变化',
+      before.glass &&
+        after.glass &&
+        before.checked !== after.checked &&
+        Math.abs(before.offset - after.offset) > 12 &&
+        before.track !== after.track,
+      { before, after }
+    );
+    await toggle();
+    for (let i = 0; i < 40 && Math.abs((await controls()).offset - before.offset) > 0.1; i++) {
+      await sleep(50);
+    }
+    check(
+      '右侧菜单不会被滚动球盖住',
+      await win.webContents.executeJavaScript(`(() => {
+      const panel = document.querySelector('[data-enso="screen-quality-picker"]');
+      const ball = document.querySelector('[data-enso="screen-scroll-ball"]');
+      if (!panel) return false;
+      if (!ball) return true;
+      const b = ball.getBoundingClientRect();
+      return panel.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+    })()`)
+    );
+    await win.webContents.executeJavaScript(`window.__verifySettings.getState().setTheme('light')`);
+    await shot(win, '/tmp/remote-screen-quality-light.png');
+    check('浅色选中和未选中均保留玻璃反光', (await controls()).glass);
+    await win.webContents.executeJavaScript(
+      `document.querySelector('[data-enso="screen-source-orb"]').click()`
+    );
+    await shot(win, '/tmp/remote-screen-light.png');
+    const light = await inspect();
+    check(
+      '深浅切换不改变桌面位置和尺寸',
+      light.source !== dark.source && JSON.stringify(light.frame) === JSON.stringify(dark.frame),
+      light
+    );
+    await win.webContents.executeJavaScript(`
+      document.querySelector('[data-enso="screen-source-orb"]').click();
+      window.__verifySettings.setState({backgroundImageEnabled: true, backgroundSourceType: 'file',
+        backgroundImagePath: '/mock.png', backgroundOpacity: 0.8, backgroundBlur: 0, backgroundMask: 0});
+    `);
+    await shot(win, '/tmp/remote-screen-wallpaper.png');
+    check(
+      '用户壁纸替换暮色且没有叠加模糊',
+      await win.webContents.executeJavaScript(`(() => {
+      const media = document.querySelector('[data-slot="background-media"]');
+      return !!media && !document.querySelector('[data-ui-slot="liquid-glass-backdrop"]') &&
+        getComputedStyle(media.firstElementChild).filter === 'none';
+    })()`)
+    );
+    await win.webContents.executeJavaScript(`
+      window.__verifySettings.getState().setBackgroundImageEnabled(false);
+      window.__verifySettings.getState().setTheme('dark');
+      document.querySelector('[data-enso="screen-toolbars-hide"]').click();
+    `);
+    await shot(win, '/tmp/remote-screen-immersive.png');
+    check(
+      '隐藏工具栏后画面铺满窗口',
+      await win.webContents.executeJavaScript(`(() => {
+      const rect = document.querySelector('[data-enso="screen-stage"]').getBoundingClientRect();
+      return rect.width === innerWidth && rect.height === innerHeight;
+    })()`)
+    );
+    win.webContents.send('verify:event', {
+      kind: 'screen-lock',
+      locked: true,
+      sessionId: 'verify-session',
+    });
+    await shot(win, '/tmp/remote-screen-lock.png');
+    check(
+      '锁屏时显示玻璃提示并隐藏最后一帧',
+      await win.webContents.executeJavaScript(`(() => {
+      const card = document.querySelector('[data-enso="screen-status-card"]');
+      const frame = document.querySelector('[data-enso="screen-jpeg-layer"]');
+      return !!card && getComputedStyle(card).display === 'flex' &&
+        (!frame || getComputedStyle(frame).visibility === 'hidden');
+    })()`)
+    );
+    await win.webContents.executeJavaScript(
+      `window.__verifySettings.getState().setUiStyle('default')`
+    );
+    await sleep(200);
+    check(
+      '经典风格没有玻璃底图',
+      await win.webContents.executeJavaScript(`
+      !document.querySelector('[data-ui-slot="liquid-glass-backdrop"]') &&
+      getComputedStyle(document.querySelector('[data-enso="screen-status-card"]')).display === 'contents'
+    `)
+    );
+  }
   win.destroy();
 }
 
@@ -335,10 +494,10 @@ async function runMainWindow(): Promise<void> {
     };
     const before = width();
     q('[data-enso="sidebar-toggle"]')?.click();
-    await wait(400);
+    for (let i = 0; i < 50 && width() > 50; i++) await wait(50);
     const collapsed = width();
     q('[data-enso="sidebar-toggle"]')?.click();
-    await wait(400);
+    for (let i = 0; i < 50 && Math.abs(width() - before) > 2; i++) await wait(50);
     const restored = width();
     q('[data-enso="settings-button"]')?.click();
     await wait(800);
@@ -361,15 +520,77 @@ async function runMainWindow(): Promise<void> {
     used
   );
   check('主窗口照常能打开设置', used.settings, used);
+  await shot(win, '/tmp/remote-screen-settings.png');
   check(
     '点入口 = 聚焦那扇独立窗口（不再新建、不换页）',
     used.calls.includes('openRemoteScreen') && !used.calls.includes('closeRemoteScreen'),
     used
   );
+  // 同一个 App 在内嵌、画中画之间切换，背景和会话不应重新创建。
+  await win.webContents.executeJavaScript(`window.__verifyEmbedded()`);
+  for (let i = 0; i < 60; i++) {
+    if (
+      await win.webContents.executeJavaScript(
+        `document.querySelector('[data-enso="screen-jpeg-layer"]')?.naturalWidth > 0`
+      )
+    )
+      break;
+    await sleep(100);
+  }
+  // 图片解码后才挂快捷键，等 ResizeObserver 更新完可用区域再核对首帧。
+  const fitsBetweenBars = () =>
+    win.webContents.executeJavaScript(`(() => {
+    const rect = (name) => document.querySelector('[data-enso="' + name + '"]')?.getBoundingClientRect();
+    const frame = rect('screen-jpeg-layer');
+    const bottom = rect('screen-bottom-bar');
+    return !!frame && bottom?.height > 0 && frame.top >= rect('screen-top-bar').bottom - 1 &&
+      frame.bottom <= bottom.top + 1;
+  })()`);
+  for (let i = 0; i < 30 && !(await fitsBetweenBars()); i++) await sleep(100);
+  await shot(win, '/tmp/remote-screen-embedded.png');
+  check('适应窗口时快捷键不遮挡桌面', await fitsBetweenBars());
+  const checkBackdrop = (minimized: boolean) =>
+    win.webContents.executeJavaScript(`(() => {
+    const q = (name) => document.querySelector('[data-enso="' + name + '"]');
+    const layers = document.querySelectorAll('[data-slot="background-layer"]');
+    const live = q('remote-screen-live');
+    if (!live || layers.length !== 1 || live.dataset.minimized !== '${minimized}') return false;
+    const z = Number(getComputedStyle(layers[0]).zIndex);
+    return q('screen-jpeg-layer')?.naturalWidth > 0 && (${minimized}
+      ? z < 0 && !!q('screen-pip-header')
+      : z > 0 && z < Number(getComputedStyle(live).zIndex) && q('workbench').inert);
+  })()`);
+  check('内嵌桌面与工作台共用一层底图，且不透出工作台', await checkBackdrop(false));
+  await win.webContents.executeJavaScript(
+    `document.querySelector('[data-enso="screen-minimize"]').click()`
+  );
+  await shot(win, '/tmp/remote-screen-pip.png');
+  check('收为画中画时底图回到工作台下方', await checkBackdrop(true));
+  await win.webContents.executeJavaScript(`window.__verifyEmbedded()`);
+  win.setContentSize(390, 780);
+  await sleep(350);
+  await shot(win, '/tmp/remote-screen-compact.png');
+  check('窄屏桌面与工具栏互不遮挡', await fitsBetweenBars());
+  check(
+    '窄屏紧凑工具栏和断开按钮没有溢出',
+    await win.webContents.executeJavaScript(`(() => {
+    const button = document.querySelector('[data-enso="screen-disconnect"]')?.getBoundingClientRect();
+    return !!document.querySelector('[data-enso="screen-more-toggle"]') && button &&
+      button.width > 0 && button.right <= innerWidth;
+  })()`)
+  );
   win.destroy();
 }
 
 async function main(): Promise<void> {
+  protocol.handle(
+    'local-image',
+    () =>
+      new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#aae0dc"/><stop offset="1" stop-color="#f8df9b"/></linearGradient></defs><rect width="1280" height="800" fill="url(#g)"/></svg>',
+        { headers: { 'Content-Type': 'image/svg+xml' } }
+      )
+  );
   const work = screen.getPrimaryDisplay().workAreaSize;
   await run('darwin', [
     { file: '/tmp/remote-window-normal.png', width: 1280, height: 800 },

@@ -136,6 +136,7 @@ import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenScrollBall } from './ScreenScrollBall';
 import { ScreenStutterHint } from './ScreenStutterHint';
+import { ScreenSwitchTrack } from './ScreenSwitchTrack';
 import { ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
 import { classifyLinkTier, pickLinkQualityPreset, sameLinkPath } from './screenAutoQuality';
@@ -5417,6 +5418,9 @@ export function ScreenLiveView({
       {...panelDismiss}
       ref={pipWindowRef}
       data-enso="remote-screen-live"
+      data-compact={compact}
+      data-panel={openPanel ?? undefined}
+      data-keyboard={keyboardOpen}
       data-mode={mode}
       data-scale-mode={transform.scaleMode}
       data-minimized={minimized ? 'true' : 'false'}
@@ -5563,6 +5567,7 @@ export function ScreenLiveView({
                 <button
                   type="button"
                   data-enso="screen-source-orb"
+                  aria-expanded={openPanel === 'source'}
                   onClick={() => openSourcePanel(() => togglePanel('source'))}
                   className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/15"
                 >
@@ -5610,10 +5615,15 @@ export function ScreenLiveView({
               </div>
 
               {/* Controls: own row on phones, inline from sm up */}
-              <div className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:ml-auto sm:w-auto sm:shrink-0 sm:flex-nowrap">
+              <div
+                data-enso="screen-view-controls"
+                className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:ml-auto sm:w-auto sm:shrink-0 sm:flex-nowrap"
+              >
                 <button
                   type="button"
                   data-enso="screen-scale-toggle"
+                  aria-expanded={openPanel === 'scale'}
+                  data-adjusted={zoomAdjusted || transform.scaleMode !== 'fit'}
                   onClick={() => togglePanel('scale')}
                   className={cn(
                     'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
@@ -5632,6 +5642,7 @@ export function ScreenLiveView({
                 <button
                   type="button"
                   data-enso="screen-quality-toggle"
+                  aria-expanded={openPanel === 'quality'}
                   onClick={() => togglePanel('quality')}
                   className={cn(
                     'flex h-8 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition-colors',
@@ -5663,6 +5674,7 @@ export function ScreenLiveView({
                 <button
                   type="button"
                   data-enso="screen-keyboard-toggle"
+                  aria-pressed={keyboardOpen}
                   onClick={() => setKeyboardOpen((v) => !v)}
                   className={cn(
                     'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
@@ -5679,6 +5691,7 @@ export function ScreenLiveView({
                   <button
                     type="button"
                     data-enso="screen-system-pip"
+                    aria-pressed={systemPipActive}
                     disabled={phase !== 'live' && !systemPipActive}
                     onClick={() => void handleToggleSystemPip()}
                     className={cn(
@@ -5702,6 +5715,7 @@ export function ScreenLiveView({
                   <button
                     type="button"
                     data-enso="screen-fullscreen"
+                    aria-pressed={fullscreen.on}
                     onClick={fullscreen.toggle}
                     className={cn(
                       'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
@@ -5729,7 +5743,7 @@ export function ScreenLiveView({
                 </button>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
+              <div data-enso="screen-window-controls" className="flex shrink-0 items-center gap-1">
                 {/* macOS 的红绿灯在左上角，这几个窗口按钮只在自绘的平台出现；退出按钮就是关窗 */}
                 {inWindow && chromeKind !== 'mac' && (
                   <>
@@ -6047,82 +6061,89 @@ export function ScreenLiveView({
 
           {/* Status overlays */}
           {!minimized && (phase !== 'live' || (hostLocked && !lockPreviewVisible)) && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center shadow-[0_0_0_100vmax_rgb(0_0_0/0.8)]">
-              {phase === 'live' && (
-                <div
-                  data-enso="screen-locked-hint"
-                  role="status"
-                  className="flex flex-col items-center gap-3"
-                >
-                  <Lock className="h-7 w-7 text-white/60" />
-                  <p className="text-sm font-medium">{t(HOST_LOCKED_TEXT)}</p>
-                  {lockSetupLine && (
-                    <p
-                      data-enso="screen-lock-setup"
-                      className="max-w-md text-balance text-xs leading-5 text-white/70"
-                    >
-                      {lockSetupLine}
+            <div
+              data-enso="screen-status-overlay"
+              className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center shadow-[0_0_0_100vmax_rgb(0_0_0/0.8)]"
+            >
+              <div data-enso="screen-status-card" className="contents">
+                {phase === 'live' && (
+                  <div
+                    data-enso="screen-locked-hint"
+                    role="status"
+                    className="flex flex-col items-center gap-3"
+                  >
+                    <Lock className="h-7 w-7 text-white/60" />
+                    <p className="text-sm font-medium">{t(HOST_LOCKED_TEXT)}</p>
+                    {lockSetupLine && (
+                      <p
+                        data-enso="screen-lock-setup"
+                        className="max-w-md text-balance text-xs leading-5 text-white/70"
+                      >
+                        {lockSetupLine}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {phase === 'connecting' && (
+                  <>
+                    <Loader2 className="h-7 w-7 animate-spin text-sky-400" />
+                    <p className="text-sm font-medium">{t('Connecting to remote screen…')}</p>
+                  </>
+                )}
+                {phase === 'disabled' && (
+                  <>
+                    <Monitor className="h-8 w-8 text-white/60" />
+                    <p className="text-sm font-semibold">{t('Remote screen control is off')}</p>
+                    <p className="max-w-xs text-xs text-white/70">
+                      {t(
+                        'Enable "Allow remote screen control" in EnsoCode Settings → Devices on the remote computer first.'
+                      )}
                     </p>
-                  )}
-                </div>
-              )}
-              {phase === 'connecting' && (
-                <>
-                  <Loader2 className="h-7 w-7 animate-spin text-sky-400" />
-                  <p className="text-sm font-medium">{t('Connecting to remote screen…')}</p>
-                </>
-              )}
-              {phase === 'disabled' && (
-                <>
-                  <Monitor className="h-8 w-8 text-white/60" />
-                  <p className="text-sm font-semibold">{t('Remote screen control is off')}</p>
-                  <p className="max-w-xs text-xs text-white/70">
-                    {t(
-                      'Enable "Allow remote screen control" in EnsoCode Settings → Devices on the remote computer first.'
-                    )}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void connect()}
-                    className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
-                  >
-                    {t('Retry')}
-                  </button>
-                </>
-              )}
-              {phase === 'permission-denied' && (
-                <>
-                  <Monitor className="h-8 w-8 text-amber-400" />
-                  <p className="text-sm font-semibold">{t('Screen Recording permission needed')}</p>
-                  <p className="max-w-xs text-xs text-white/70">
-                    {t(
-                      'On the Mac, allow EnsoCode in System Settings → Privacy & Security → Screen Recording, then restart EnsoCode.'
-                    )}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void connect()}
-                    className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
-                  >
-                    {t('Retry')}
-                  </button>
-                </>
-              )}
-              {(phase === 'error' || phase === 'stopped') && (
-                <>
-                  <Wifi className="h-7 w-7 text-white/60" />
-                  <p className="text-sm font-medium">
-                    {errorMessage ?? t('Remote screen session ended.')}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void connect()}
-                    className="mt-1 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-600"
-                  >
-                    {t('Reconnect')}
-                  </button>
-                </>
-              )}
+                    <button
+                      type="button"
+                      onClick={() => void connect()}
+                      className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
+                    >
+                      {t('Retry')}
+                    </button>
+                  </>
+                )}
+                {phase === 'permission-denied' && (
+                  <>
+                    <Monitor className="h-8 w-8 text-amber-400" />
+                    <p className="text-sm font-semibold">
+                      {t('Screen Recording permission needed')}
+                    </p>
+                    <p className="max-w-xs text-xs text-white/70">
+                      {t(
+                        'On the Mac, allow EnsoCode in System Settings → Privacy & Security → Screen Recording, then restart EnsoCode.'
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void connect()}
+                      className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
+                    >
+                      {t('Retry')}
+                    </button>
+                  </>
+                )}
+                {(phase === 'error' || phase === 'stopped') && (
+                  <>
+                    <Wifi className="h-7 w-7 text-white/60" />
+                    <p className="text-sm font-medium">
+                      {errorMessage ?? t('Remote screen session ended.')}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void connect()}
+                      className="mt-1 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-600"
+                    >
+                      {t('Reconnect')}
+                    </button>
+                  </>
+                )}
+              </div>
               {/* 工具栏收起时，断线页自带退出按钮，位置和工具栏里的一样 */}
               {toolbarsCollapsed && (
                 <button
@@ -6326,6 +6347,7 @@ export function ScreenLiveView({
                       key={preset.id}
                       type="button"
                       data-enso={`screen-preset-${preset.id}`}
+                      aria-pressed={active}
                       onClick={() =>
                         void handleApplyQuality({
                           maxWidth: preset.maxWidth,
@@ -6356,6 +6378,7 @@ export function ScreenLiveView({
                         <button
                           key={res.label}
                           type="button"
+                          aria-pressed={active}
                           onClick={() =>
                             void handleApplyQuality({
                               maxWidth: res.maxWidth,
@@ -6384,6 +6407,7 @@ export function ScreenLiveView({
                         <button
                           key={fps}
                           type="button"
+                          aria-pressed={active}
                           onClick={() => void handleApplyQuality({ fps })}
                           className={cn(
                             'rounded py-1 font-mono text-[11px] transition-colors',
@@ -6407,6 +6431,7 @@ export function ScreenLiveView({
                         <button
                           key={q}
                           type="button"
+                          aria-pressed={active}
                           onClick={() => void handleApplyQuality({ quality: q })}
                           className={cn(
                             'rounded py-1 font-mono text-[11px] transition-colors',
@@ -6439,20 +6464,7 @@ export function ScreenLiveView({
                       {t('Shows frames on arrival, may stutter on a shaky network')}
                     </span>
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                      lowLatency ? 'bg-sky-500' : 'bg-white/20'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                        lowLatency ? 'translate-x-4.5' : 'translate-x-1'
-                      )}
-                    />
-                  </span>
+                  <ScreenSwitchTrack checked={lowLatency} />
                 </button>
                 <div className="border-t border-white/10 pt-2">
                   <div className="mb-1 text-[11px] font-medium text-white/70">
@@ -6506,20 +6518,7 @@ export function ScreenLiveView({
                       {t('Forward Alt+Tab, Cmd+Tab and Win key to remote')}
                     </span>
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                      captureSystemKeys ? 'bg-sky-500' : 'bg-white/20'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                        captureSystemKeys ? 'translate-x-4.5' : 'translate-x-1'
-                      )}
-                    />
-                  </span>
+                  <ScreenSwitchTrack checked={captureSystemKeys} />
                 </button>
                 <button
                   type="button"
@@ -6548,20 +6547,7 @@ export function ScreenLiveView({
                       {t('Play sound from the remote computer')}
                     </span>
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                      remoteAudio ? 'bg-sky-500' : 'bg-white/20'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                        remoteAudio ? 'translate-x-4.5' : 'translate-x-1'
-                      )}
-                    />
-                  </span>
+                  <ScreenSwitchTrack checked={remoteAudio} />
                 </button>
                 <button
                   type="button"
@@ -6583,20 +6569,7 @@ export function ScreenLiveView({
                       {t('Sync copied text and images both ways')}
                     </span>
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                      autoClipboard ? 'bg-sky-500' : 'bg-white/20'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                        autoClipboard ? 'translate-x-4.5' : 'translate-x-1'
-                      )}
-                    />
-                  </span>
+                  <ScreenSwitchTrack checked={autoClipboard} />
                 </button>
                 <button
                   type="button"
@@ -6618,20 +6591,7 @@ export function ScreenLiveView({
                       {t('Pick 4K on LAN, 2K on P2P, and 1080p via relay')}
                     </span>
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                      autoLinkQuality ? 'bg-sky-500' : 'bg-white/20'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                        autoLinkQuality ? 'translate-x-4.5' : 'translate-x-1'
-                      )}
-                    />
-                  </span>
+                  <ScreenSwitchTrack checked={autoLinkQuality} />
                 </button>
                 <button
                   type="button"
@@ -6653,20 +6613,7 @@ export function ScreenLiveView({
                       {t('Black out the remote monitor while staying visible here')}
                     </span>
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                      privacyScreen ? 'bg-sky-500' : 'bg-white/20'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                        privacyScreen ? 'translate-x-4.5' : 'translate-x-1'
-                      )}
-                    />
-                  </span>
+                  <ScreenSwitchTrack checked={privacyScreen} />
                 </button>
                 <button
                   type="button"
@@ -6688,20 +6635,7 @@ export function ScreenLiveView({
                       {t('Lock the remote computer when this session ends')}
                     </span>
                   </span>
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                      autoLockDisconnect ? 'bg-sky-500' : 'bg-white/20'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                        autoLockDisconnect ? 'translate-x-4.5' : 'translate-x-1'
-                      )}
-                    />
-                  </span>
+                  <ScreenSwitchTrack checked={autoLockDisconnect} />
                 </button>
                 <div className="border-t border-white/10 pt-2">
                   <div className="mb-1 text-[11px] font-medium text-white/70">

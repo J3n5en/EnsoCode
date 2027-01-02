@@ -575,6 +575,7 @@ export function ScreenQuickRow({
           <button
             type="button"
             data-enso="screen-clipboard-pull"
+            aria-expanded={panel.kind === 'pulled'}
             disabled={busy !== 'idle'}
             onClick={() => void handlePullDesktopClipboard()}
             title={t('Pull remote clipboard')}

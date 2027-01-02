@@ -5,6 +5,7 @@ import { Focus, Monitor, RotateCcw } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { ScreenSwitchTrack } from './ScreenSwitchTrack';
 
 export interface ScreenScaleMenuProps {
   scaleMode: RemoteScreenScaleMode;
@@ -154,20 +155,7 @@ export function ScreenScaleMenu({
               {t('Cap stream resolution to this viewport')}
             </p>
           </div>
-          <span
-            aria-hidden="true"
-            className={cn(
-              'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-              autoViewport ? 'bg-sky-500' : 'bg-white/20'
-            )}
-          >
-            <span
-              className={cn(
-                'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                autoViewport ? 'translate-x-4.5' : 'translate-x-1'
-              )}
-            />
-          </span>
+          <ScreenSwitchTrack checked={autoViewport} />
         </button>
       </div>
 
@@ -193,20 +181,7 @@ export function ScreenScaleMenu({
                     {t('Create a 2× HiDPI screen matched to this viewport')}
                   </p>
                 </div>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                    virtualDisplayActive ? 'bg-sky-500' : 'bg-white/20'
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                      virtualDisplayActive ? 'translate-x-4.5' : 'translate-x-1'
-                    )}
-                  />
-                </span>
+                <ScreenSwitchTrack checked={Boolean(virtualDisplayActive)} />
               </button>
               {virtualDisplayActive && onVirtualDisplayDensityChange && (
                 <div className="mt-2 px-1" data-enso="screen-virtual-density-group">

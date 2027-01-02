@@ -180,11 +180,6 @@
 
   --lg-toggle-off: rgba(120, 120, 128, 0.2);
   --lg-seg-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
-  --lg-seg-pill-bg: #ffffff;
-  --lg-seg-pill-shadow:
-    inset 0 1px 0 #ffffff,
-    0 1px 3px rgba(30, 20, 60, 0.1),
-    0 0 0 0.5px rgba(0, 0, 0, 0.06);
   --lg-scrollbar-thumb: rgba(0, 0, 0, 0.18);
   --lg-scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);
   --lg-win-frame: rgba(0, 0, 0, 0.1);
@@ -336,10 +331,6 @@
 
   --lg-toggle-off: rgba(120, 120, 128, 0.32);
   --lg-seg-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
-  --lg-seg-pill-bg: rgba(255, 255, 255, 0.16);
-  --lg-seg-pill-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    0 1px 3px rgba(0, 0, 0, 0.3);
   --lg-scrollbar-thumb: rgba(255, 255, 255, 0.18);
   --lg-scrollbar-thumb-hover: rgba(255, 255, 255, 0.32);
   --lg-win-frame: rgba(255, 255, 255, 0.18);
@@ -903,9 +894,40 @@
   color: var(--subtle-foreground);
 }
 
-:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="group-chip"][data-active] {
-  color: var(--foreground);
-  font-weight: 600;
+/* 分组条仍用原来的滚动容器和测量轨道。选中、悬停都不改变标签尺寸。 */
+:root[data-ui-style="liquid-glass"] [data-ui-slot="sidebar-groups"] {
+  [data-ui-slot="sidebar-group-list"] {
+    gap: 3px;
+    padding-bottom: 4px;
+  }
+
+  [data-enso="group-chip"] {
+    min-height: 26px;
+    padding: 3px 6px;
+    border-radius: var(--lg-r-pill);
+    color: var(--muted-foreground);
+  }
+
+  [data-enso="group-chip"]:hover {
+    background: var(--lg-control-face);
+    box-shadow: var(--lg-control-rim);
+    color: var(--foreground);
+  }
+
+  [data-enso="group-chip"][data-active] {
+    color: var(--lg-control-ink);
+    background: var(--lg-control-active);
+    box-shadow: var(--lg-control-edge);
+  }
+
+  [data-ui-slot="sidebar-group-count"] {
+    color: inherit;
+    opacity: 0.85;
+  }
+
+  [data-ui-slot="sidebar-group-indicator"] {
+    background: linear-gradient(90deg, transparent, var(--brand), transparent);
+  }
 }
 
 :root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="project-row"] {
@@ -914,27 +936,18 @@
   padding-inline: 10px;
 }
 
-:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="project-row"]:hover {
-  background: var(--accent);
-}
-
 :root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="session-row"] {
   min-height: 30px;
   border-radius: 8px;
   padding-inline: 10px;
   transition:
     background-color 140ms var(--ease-smooth-out),
-    box-shadow 140ms var(--ease-smooth-out),
-    color 140ms var(--ease-smooth-out);
-}
-
-:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="session-row"]:hover {
-  background: var(--muted);
+    box-shadow 140ms var(--ease-smooth-out);
 }
 
 :root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="session-row"][data-active] {
-  background: var(--lg-row-active-bg);
-  color: var(--foreground);
+  background: var(--lg-control-active);
+  color: var(--lg-control-ink);
   font-weight: 600;
   box-shadow: var(--lg-row-active-shadow);
 }
@@ -956,13 +969,17 @@
   transition: background-color 140ms var(--ease-smooth-out);
 }
 
-:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="secretary-row"]:hover {
-  background: var(--accent);
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] :is(
+  [data-enso="project-row"], [data-enso="secretary-row"], [data-enso="session-row"]:not([data-active])
+):hover {
+  background: var(--lg-control-face);
+  box-shadow: var(--lg-control-rim);
+  color: var(--foreground);
 }
 
 :root[data-ui-style="liquid-glass"] [data-enso="sidebar"] [data-enso="year-in-review-card"] {
   border-radius: 12px;
-  background: var(--card);
+  background: var(--lg-pane-sheen), var(--card);
   border: 1px solid var(--lg-slab2-border);
   box-shadow: var(--lg-slab2-shadow);
 }
@@ -972,12 +989,56 @@
 }
 
 :root[data-ui-style="liquid-glass"] [data-ui-slot="sidebar-footer"] {
-  border-top: 1px solid var(--border);
+  position: relative;
+  isolation: isolate;
   padding: 6px 8px;
 }
 
-:root[data-ui-style="liquid-glass"] [data-ui-slot="sidebar-footer"] button {
+/* 玻璃底托不占布局宽度，保留最窄侧栏下电脑名和按钮原有的收缩规则。 */
+:root[data-ui-style="liquid-glass"] [data-ui-slot="sidebar-footer"]::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: 3px 5px 4px;
+  border-radius: var(--lg-r-card);
+  background: var(--lg-pane-sheen), var(--lg-tab-idle-bg);
+  box-shadow: var(--lg-pane-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] :is([data-ui-slot="sidebar-footer"], [data-ui-slot="sidebar-rail"]) button {
   border-radius: var(--lg-r-pill);
+
+  &:enabled:hover {
+    background: var(--lg-control-face);
+    box-shadow: var(--lg-control-rim);
+    color: var(--foreground);
+  }
+
+  &:is([aria-expanded="true"], [aria-pressed="true"], [data-state="open"], [data-popup-open],
+    [data-enso="remote-screen-toggle"]:not([data-state="closed"])) {
+    color: var(--lg-control-ink);
+    background: var(--lg-control-active);
+    box-shadow: var(--lg-control-edge);
+  }
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] :is(button, [role="button"]):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* 文字跟随明暗主题立即切换，避免在已经变浅的玻璃上残留白字。 */
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] .transition-colors {
+  transition-property: background-color, border-color, box-shadow;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="sidebar"] :is(
+  [data-enso="customize-sidebar-button"], [data-enso="row-menu"], [data-enso="secretary-action"]
+):is(:hover, [aria-expanded="true"]) {
+  background: var(--lg-control-face);
+  box-shadow: var(--lg-control-rim);
+  color: var(--foreground);
 }
 
 :root[data-ui-style="liquid-glass"] [data-enso="workbench"]:not([data-glass-panes]) [data-enso="main"] {
@@ -1004,10 +1065,53 @@
   background-color: transparent;
 }
 
-:root[data-ui-style="liquid-glass"] [data-enso="side-panel"] .enso-side-dock [data-side-tab][data-active] {
-  background: var(--lg-tab-active-bg);
+:root[data-ui-style="liquid-glass"] [data-enso="side-panel"] .enso-side-dock [data-side-tab] {
   border-radius: var(--lg-r-row);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  transition-property: background-color, box-shadow;
+
+  &:hover {
+    color: var(--foreground);
+    background: var(--lg-control-face);
+    box-shadow: var(--lg-control-rim);
+  }
+
+  &[data-active] {
+    color: var(--lg-control-ink);
+    background: var(--lg-control-active);
+    box-shadow: var(--lg-control-edge);
+  }
+}
+
+/* 「会话 / Git」由 ChangesView 测量选中项，定位基准必须是这条轨道。 */
+:root[data-ui-style="liquid-glass"] [data-enso="side-panel"] .t-tabs {
+  position: relative;
+  display: inline-flex;
+  isolation: isolate;
+  padding: 2px;
+  border-radius: var(--lg-r-pill);
+  background: var(--sunken);
+  box-shadow: var(--lg-seg-shadow);
+
+  .t-tabs-pill {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: -1;
+    pointer-events: none;
+    border-radius: inherit;
+    background: var(--lg-control-active);
+    box-shadow: var(--lg-control-edge);
+    @media (prefers-reduced-motion: no-preference) {
+      transition: transform 180ms var(--ease-smooth-out), width 180ms var(--ease-smooth-out);
+    }
+  }
+
+  [role="tab"] {
+    border-radius: inherit;
+    &[aria-selected="true"] {
+      color: var(--lg-control-ink);
+    }
+  }
 }
 
 /* 原生浏览器会按侧栏底部圆角同步裁切，避免额外的 Windows 内边距阻断圆角判定。 */
@@ -1996,15 +2100,14 @@
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  background: var(--lg-sidebar-bg);
-  border: 1px solid var(--lg-slab2-border);
-  box-shadow: var(--lg-slab2-shadow);
+  background: var(--lg-pane-sheen), var(--lg-sidebar-bg);
+  box-shadow: var(--lg-pane-shadow);
 }
 
 @media (min-width: 768px) {
   :root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] {
-    margin: 10px 0 10px 10px;
-    border-radius: var(--lg-r-card);
+    margin: 8px 0 8px 8px;
+    border-radius: 18px;
   }
 }
 
@@ -2012,25 +2115,35 @@
   border-radius: 9px;
   transition:
     background-color 140ms var(--ease-smooth-out),
-    color 140ms var(--ease-smooth-out);
+    box-shadow 140ms var(--ease-smooth-out);
 }
 
-:root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] button:hover {
-  background: var(--accent);
-}
-
-/* Active category item in Settings nav */
-:root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] button.bg-background {
-  background: var(--lg-selection-bg);
+/* 身份由选中状态决定，不依赖某个主题恰好使用的 Tailwind 底色。 */
+:root[data-ui-style="liquid-glass"] :is(
+  [data-ui-slot="settings-category"], [data-ui-slot="settings-search-hit"],
+  [data-enso="settings-back"], [data-enso="settings-activity"],
+  [data-ui-slot="sidebar-group-option"], [data-ui-slot="sidebar-node-option"], [data-slot="archive-scope-chip"]
+):where(:enabled:hover) {
   color: var(--foreground);
-  font-weight: 600;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 0 0 1px var(--lg-selection-border);
+  background: var(--lg-control-face);
+  box-shadow: var(--lg-control-rim);
 }
 
-:root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] button.bg-background svg {
-  color: var(--lg-link);
+:root[data-ui-style="liquid-glass"] :is(
+  [data-ui-slot="settings-category"][aria-current="page"],
+  [data-ui-slot="sidebar-group-option"][aria-pressed="true"],
+  [data-ui-slot="sidebar-node-option"][aria-pressed="true"],
+  [data-slot="archive-scope-chip"][data-selected]
+) {
+  background: var(--lg-control-active);
+  color: var(--lg-control-ink);
+  font-weight: 600;
+  box-shadow: var(--lg-control-edge);
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="settings-nav"] button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 :root[data-ui-style="liquid-glass"] [data-enso="settings-content"] {
@@ -2039,6 +2152,13 @@
   border: 0;
   box-shadow: none;
   background: transparent;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="settings-detail-back"] {
+  background: var(--lg-slab3-sheen), var(--popover);
+  backdrop-filter: var(--lg-tooltip-filter);
+  border-bottom-color: var(--lg-pane-edge);
+  box-shadow: var(--lg-slab2-shadow);
 }
 
 :root[data-ui-style="liquid-glass"] [data-slot="settings-page"] h1 {
@@ -2060,14 +2180,124 @@
   position: relative;
   border-radius: var(--settings-group-radius);
   overflow: hidden;
-  background: var(--card);
-  border: 1px solid var(--lg-slab2-border);
+  background: var(--lg-pane-sheen), var(--card);
+  border: 1px solid var(--lg-pane-edge);
   box-shadow: var(--lg-slab2-shadow);
 }
 
 :root[data-ui-style="liquid-glass"] [data-slot="settings-sub-group"] {
   background: var(--sunken);
   border-top-color: var(--border);
+}
+
+/* 搜索、选择器、步进器共用玻璃凹槽。输入组只画外层，保留校验、聚焦和禁用样式。 */
+:root[data-ui-style="liquid-glass"] :is([data-enso="settings-nav"], [data-enso="settings-content"]) {
+  :is(
+    [data-slot="input-group"], [data-slot="input-control"], [data-slot="number-field-group"],
+    [data-slot="select-trigger"]
+  ):not([data-slot="input-group"] *, [aria-invalid="true"], :has([aria-invalid="true"])) {
+    background: var(--lg-control-glint), var(--sunken);
+    border-color: var(--input);
+    box-shadow: var(--lg-seg-shadow), inset 0 -1px var(--lg-rim-mid);
+    border-radius: var(--lg-r-row);
+    &:focus-within {
+      border-color: var(--ring);
+      box-shadow: var(--lg-seg-shadow), 0 0 0 2px var(--lg-selection-border);
+    }
+  }
+
+  [data-slot="select-trigger"][aria-expanded="true"]:not([aria-invalid="true"]),
+  :is([data-slot="number-field-increment"], [data-slot="number-field-decrement"]):enabled:active {
+    background: var(--lg-control-active);
+    color: var(--lg-control-ink);
+    box-shadow: var(--lg-control-edge);
+  }
+}
+
+/* 保留色样、主题预览、图表、收藏图标的本来颜色。分段控件只让滑动指示器着色。 */
+:root[data-ui-style="liquid-glass"] [data-enso="settings-content"] {
+  button[aria-pressed]:not([data-theme-card], [data-slot], [data-settings-preview] *,
+    [data-settings-row="appearance.accent"] *, [data-settings-row="terminal.color-scheme"] *),
+  [data-enso="secretary-settings-pick"],
+  button[data-selected][data-value] {
+    border-radius: var(--lg-r-pill);
+
+    &:where(:enabled:hover) {
+      background: var(--lg-control-face);
+      color: var(--foreground);
+      box-shadow: var(--lg-control-rim);
+    }
+
+    &:is([aria-pressed="true"], [data-selected="true"]) {
+      background: var(--lg-control-active);
+      color: var(--lg-control-ink);
+      box-shadow: var(--lg-control-edge);
+    }
+  }
+
+  :is(button, [role="button"])[aria-current="true"],
+  button[role="radio"][aria-checked="true"]:not([data-slot="segmented-control"] *) {
+    background: var(--lg-control-active);
+    color: var(--lg-control-ink);
+    box-shadow: var(--lg-control-edge);
+  }
+
+  [data-ui-slot="preset-radio-dot"]:has(svg),
+  :is([data-slot="checkbox-indicator"], [data-slot="radio-indicator"]):is([data-checked], [data-indeterminate]) {
+    background: var(--lg-control-active);
+    color: var(--lg-control-ink);
+    box-shadow: var(--lg-control-edge);
+  }
+
+  [data-slot="radio-indicator"][data-checked]::before {
+    background: var(--lg-control-ink);
+  }
+
+  /* 详情标签的内边距由原本的列间距让出，窄屏仍可横向滚动。 */
+  [role="tablist"]:has(> button[role="tab"]:not([data-slot])) {
+    column-gap: 4px;
+  }
+
+  button[role="tab"]:not([data-slot="tabs-trigger"]) {
+    padding-inline: 10px;
+    border-radius: var(--lg-r-row) var(--lg-r-row) 0 0;
+    &:enabled:hover {
+      background: var(--lg-control-glint), var(--lg-tab-idle-bg);
+    }
+    &[aria-selected="true"] {
+      color: var(--lg-control-ink);
+      background: var(--lg-control-active);
+      box-shadow: var(--lg-control-edge);
+      border-bottom-color: var(--brand);
+    }
+  }
+
+  :is(button[aria-pressed], [role="radio"], [role="tab"], [aria-current], button[data-selected]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+
+  /* 预览图不能染色，选中反光只放在主题名和外框。 */
+  [data-theme-card][aria-pressed="true"] {
+    border-color: var(--lg-selection-border);
+    box-shadow: 0 0 0 1px var(--brand), var(--lg-control-rim);
+  }
+
+  [data-theme-card][aria-pressed="true"] > :last-child {
+    background: var(--lg-control-active);
+    color: var(--lg-control-ink);
+  }
+
+  [data-settings-row="appearance.accent"] button:has([data-theme-accent])[aria-pressed="true"] {
+    background: var(--lg-control-face);
+    box-shadow: var(--lg-control-rim);
+    color: var(--foreground);
+  }
+
+  [data-settings-row="appearance.uiStyle.liquidGlass"] [data-slot="badge"][data-variant="info"] {
+    background: var(--lg-control-glint), var(--lg-selection-bg);
+    color: var(--lg-control-ink);
+  }
 }
 
 :root[data-ui-style="liquid-glass"] [data-ui-slot="ui-style-swatch"] {
@@ -2287,6 +2517,38 @@
    11. Capsule Controls: Buttons, Inputs, Switches, Segmented, Tabs, Badges, Checkbox
    ========================================================================== */
 
+/* 选中层用两道反光和透明的蓝色底，保留下面的玻璃纹理。小控件不叠加模糊。 */
+:root[data-ui-style="liquid-glass"] {
+  --lg-control-glint: linear-gradient(158deg, #ffffff66 0%, #ffffff14 38%, transparent 60%, #ffffff38 100%);
+  --lg-control-face: var(--lg-control-glint), var(--lg-tab-idle-bg);
+  --lg-control-rim: inset 0 0 0 1px var(--lg-slab2-border), inset 0 1px var(--lg-rim-mid),
+    inset 0 -1px #142e5b13, 0 2px 4px -2px #12264f20;
+  --lg-control-ink: #053e7c;
+  --lg-control-active: var(--lg-control-glint),
+    linear-gradient(180deg, #51baff59, #0785ff38 55%, #49baff47);
+  --lg-control-edge: inset 0 0 0 1px #147ce775, inset 0 1.5px #ffffffba,
+    inset 0 -1.5px #68bfff80, 0 2px 6px -2px #056dc84a;
+  --lg-switch-on: linear-gradient(170deg, #ffffff66, transparent 45%, #8feaff55),
+    linear-gradient(180deg, #0977e9d9, #0669cfb8 65%, #009dffc9);
+  --lg-switch-rim: inset 0 0 0 1px #0444944d, inset 0 2px 3px #07366a33,
+    inset 0 -1.5px #b9eaffbd, 0 1px 4px #057ce52b;
+  --lg-thumb-bg: radial-gradient(ellipse at 35% 20%, white 8%, transparent 52%),
+    linear-gradient(150deg, #ffffffed 12%, #d9edffde 70%, #fffffffa);
+  --lg-thumb-shadow: inset 0 0 0 1px #ffffffdb, inset 0 -2px 3px #4189cb38,
+    0 1px 2px #09213b61, 0 2px 5px #06295638;
+}
+
+:root.dark[data-ui-style="liquid-glass"] {
+  --lg-control-glint: linear-gradient(158deg, #ffffff1f 0%, #ffffff04 42%, transparent 64%, #c2e4ff12 100%);
+  --lg-control-ink: #eef9ff;
+  --lg-control-active: linear-gradient(158deg, #ace6ff47, transparent 44%, #86caff16),
+    linear-gradient(180deg, #319dff73, #126ac465 55%, #1787e680);
+  --lg-control-edge: inset 0 0 0 1px #71bdff9c, inset 0 1px #e1f6ffad,
+    inset 0 -1px #67d1ff5c, 0 2px 8px -2px #1884ee54;
+  --lg-switch-rim: inset 0 0 0 1px #87ceff99, inset 0 1.5px #def4ffa8,
+    inset 0 -2px 3px #7ad8ff5c, 0 1px 6px #1784fa45;
+}
+
 /* Buttons */
 :root[data-ui-style="liquid-glass"] [data-slot="button"] {
   border-radius: var(--lg-r-pill);
@@ -2304,27 +2566,27 @@
 }
 
 :root[data-ui-style="liquid-glass"] [data-slot="button"][data-variant="default"] {
-  background: var(--primary);
-  color: var(--primary-foreground);
+  background: var(--lg-control-active);
+  color: var(--lg-control-ink);
   border-color: transparent;
   font-weight: 600;
-  box-shadow: none;
+  box-shadow: var(--lg-control-edge);
 }
 
 :root[data-ui-style="liquid-glass"] [data-slot="button"][data-variant="default"]:hover:not(:disabled) {
-  background: var(--lg-primary-hover);
+  background-color: color-mix(in srgb, var(--lg-primary-hover) 12%, transparent);
   filter: none;
 }
 
 :root[data-ui-style="liquid-glass"] [data-slot="button"][data-variant="default"]:active:not(:disabled) {
-  background: var(--lg-primary-active);
+  background-color: color-mix(in srgb, var(--lg-primary-active) 22%, transparent);
 }
 
 :root[data-ui-style="liquid-glass"] [data-slot="button"]:is([data-variant="secondary"], [data-variant="outline"]) {
-  background: var(--secondary);
+  background: var(--lg-control-face);
   color: var(--foreground);
   border-color: var(--lg-slab2-border);
-  box-shadow: var(--lg-slab2-shadow);
+  box-shadow: var(--lg-control-rim);
 }
 
 :root[data-ui-style="liquid-glass"] [data-slot="button"]:is([data-variant="secondary"], [data-variant="outline"]):hover:not(:disabled) {
@@ -2339,6 +2601,14 @@
 
 :root[data-ui-style="liquid-glass"] [data-slot="button"][data-variant="ghost"]:hover:not(:disabled) {
   background: var(--accent);
+}
+
+:root[data-ui-style="liquid-glass"] [data-slot="button"]:is(
+  [data-variant="ghost"], [data-variant="secondary"], [data-variant="outline"]
+):is([aria-pressed="true"], [aria-selected="true"], [data-state="on"]) {
+  background: var(--lg-control-active);
+  box-shadow: var(--lg-control-edge);
+  color: var(--lg-control-ink);
 }
 
 :root[data-ui-style="liquid-glass"] [data-slot="button"]:is([data-variant="destructive"], [data-variant="destructive-outline"]) {
@@ -2391,41 +2661,52 @@
   color: var(--subtle-foreground);
 }
 
-/* Toggle Switch (38x22 capsule, white 18px thumb, #0A84FF on track) */
-:root[data-ui-style="liquid-glass"] [data-slot="switch"] {
+/* Toggle Switch · 38×22 轨道，18px 透亮滑块。用位移和颜色共同区分状态。 */
+:root[data-ui-style="liquid-glass"] :is([data-slot="switch"], [data-slot="screen-switch"]) {
   width: 38px;
   height: 22px;
   padding: 2px;
   border-radius: var(--lg-r-pill);
-  background: var(--lg-toggle-off);
-  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.2);
-  transition: background-color 200ms var(--ease-smooth-out);
+  background: var(--lg-control-glint), var(--lg-toggle-off);
+  box-shadow: inset 0 0 0 1px var(--input), inset 0 2px 3px #10182826, inset 0 -1px var(--lg-rim-mid);
+  transition: box-shadow 180ms var(--ease-smooth-out);
 }
 
-:root[data-ui-style="liquid-glass"] [data-slot="switch"][data-checked] {
-  background: var(--brand);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.25),
-    0 0 10px -2px rgba(10, 132, 255, 0.45);
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="switch"][data-checked], [data-slot="screen-switch"][data-checked], [data-slot="slider-indicator"]
+) {
+  background: var(--lg-switch-on);
+  box-shadow: var(--lg-switch-rim);
 }
 
-:root[data-ui-style="liquid-glass"] [data-slot="switch-thumb"] {
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="switch-thumb"], [data-slot="screen-switch-thumb"], [data-slot="slider-thumb"]
+) {
+  background: var(--lg-thumb-bg);
+  box-shadow: var(--lg-thumb-shadow);
+}
+
+:root[data-ui-style="liquid-glass"] :is(
+  [data-slot="button"]:focus-visible, [data-slot="switch"]:focus-visible,
+  [data-slot="slider-thumb"]:is(:focus-visible, :has(:focus-visible), [data-dragging])
+) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+:root[data-ui-style="liquid-glass"] :is([data-slot="switch-thumb"], [data-slot="screen-switch-thumb"]) {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #ffffff;
   transform: none;
-  box-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.3),
-    0 0 0 0.5px rgba(0, 0, 0, 0.06);
   transition: translate 200ms var(--ease-smooth-out), width 200ms var(--ease-smooth-out);
 }
 
-:root[data-ui-style="liquid-glass"] [data-slot="switch-thumb"][data-unchecked] {
+:root[data-ui-style="liquid-glass"] :is([data-slot="switch-thumb"], [data-slot="screen-switch-thumb"])[data-unchecked] {
   translate: 0 0;
 }
 
-:root[data-ui-style="liquid-glass"] [data-slot="switch-thumb"][data-checked] {
+:root[data-ui-style="liquid-glass"] :is([data-slot="switch-thumb"], [data-slot="screen-switch-thumb"])[data-checked] {
   translate: 16px 0;
 }
 
@@ -2443,8 +2724,8 @@
 
 :root[data-ui-style="liquid-glass"] [data-slot="segmented-indicator"] {
   border-radius: var(--lg-r-pill);
-  background: var(--lg-seg-pill-bg);
-  box-shadow: var(--lg-seg-pill-shadow);
+  background: var(--lg-control-active);
+  box-shadow: var(--lg-control-edge);
 }
 
 /* In-page Tabs */
@@ -2461,8 +2742,8 @@
 
 :root[data-ui-style="liquid-glass"] [data-slot="tab-indicator"] {
   border-radius: var(--lg-r-pill);
-  background: var(--lg-seg-pill-bg);
-  box-shadow: var(--lg-seg-pill-shadow);
+  background: var(--lg-control-active);
+  box-shadow: var(--lg-control-edge);
 }
 
 /* Status Badges (glass capsules with AA-safe text colors) */
@@ -2532,6 +2813,8 @@
   :root[data-ui-style="liquid-glass"] [data-slot="button"],
   :root[data-ui-style="liquid-glass"] [data-slot="switch"],
   :root[data-ui-style="liquid-glass"] [data-slot="switch-thumb"],
+  :root[data-ui-style="liquid-glass"] [data-slot="screen-switch"],
+  :root[data-ui-style="liquid-glass"] [data-slot="screen-switch-thumb"],
   :root[data-ui-style="liquid-glass"] [data-ui-slot="approval-actions"] button {
     transition: opacity 120ms linear;
   }

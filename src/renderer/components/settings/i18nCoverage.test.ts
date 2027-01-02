@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { zhTranslations } from '@shared/i18n';
 import { describe, expect, it } from 'vitest';
@@ -86,7 +86,9 @@ describe('设置页文案', () => {
   });
 
   it('扫描范围覆盖设置页引入的外部组件，且能取到三元、?? 兜底与无插值模板里的文案', () => {
-    const files = withImports(sources(DIR)).map((f) => relative(COMPONENTS, f));
+    const files = withImports(sources(DIR)).map((f) =>
+      relative(COMPONENTS, f).split(sep).join('/')
+    );
     expect(files).toEqual(
       expect.arrayContaining([
         'secretary/SecretaryContactPanel.tsx',

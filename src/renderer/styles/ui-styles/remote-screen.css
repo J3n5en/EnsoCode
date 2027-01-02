@@ -1,0 +1,368 @@
+/* 只给控屏界面上色。独立窗口挂自己的 UiStyleHost，内嵌全屏把已有壁纸
+ * 提到工作台与控屏之间，避免重复播放视频或透出会话文字。画中画不移动壁纸。 */
+:root[data-ui-style="liquid-glass"] [data-enso="canvas"]:has(
+  > [data-enso="remote-screen-live"][data-minimized="false"]
+) > [data-slot="background-layer"] {
+  z-index: 50; /* Z_INDEX.MODAL_BACKDROP */
+  clip-path: none !important;
+}
+
+:root[data-ui-style="liquid-glass"] [data-enso="remote-screen-live"] {
+  --screen-gap: 8px;
+  --screen-radius: 18px;
+  --screen-bar: var(--lg-pane-sheen), var(--lg-pane-bg);
+  --screen-float: var(--lg-slab3-sheen), var(--popover);
+  background: transparent;
+  color: var(--foreground);
+
+  &[data-compact="true"] {
+    --screen-gap: 4px;
+    --screen-radius: var(--lg-r-card);
+  }
+
+  &[data-minimized="true"] {
+    background: var(--screen-float);
+    border-color: var(--lg-slab3-border);
+    border-radius: var(--lg-r-card);
+    box-shadow: var(--lg-slab3-shadow);
+    backdrop-filter: var(--lg-slab3-filter);
+  }
+
+  /* 画面继续按原始 stage 布局。只让留白区透出底图，不裁剪或过滤像素。 */
+  [data-enso="screen-surface"] {
+    background: transparent;
+  }
+
+  /* 允许 z-20 的菜单叠在同级的滚动球上，避免滚动球挡住面板开关。 */
+  &[data-panel] [data-enso="screen-surface"] {
+    isolation: auto;
+  }
+
+  [data-enso="screen-scroll-ball"] {
+    z-index: 15;
+  }
+
+  /* 宽屏把快捷键收成居中的浮动条，窄屏仍按原逻辑滚动。 */
+  &[data-compact="false"][data-keyboard="false"] [data-enso="screen-bottom-bar"]:has(
+    [data-enso="screen-quick-row"]
+  ) {
+    width: fit-content;
+    max-width: 100%;
+    margin-inline: auto;
+  }
+
+  /* 顶栏、快捷栏的留白计入 ResizeObserver 实测高度。保留拖拽区、安全区和隐藏动画。 */
+  :is([data-enso="screen-top-bar"], [data-enso="screen-bottom-bar"]) {
+    background: transparent;
+  }
+
+  [data-enso="screen-top-bar"]::before,
+  [data-enso="screen-bottom-bar"]:has([data-enso])::before {
+    content: "";
+    position: absolute;
+    inset: var(--screen-gap);
+    z-index: -1;
+    pointer-events: none;
+    border-radius: var(--screen-radius);
+    background: var(--screen-bar);
+    box-shadow: var(--lg-pane-shadow);
+  }
+
+  [data-enso="screen-top-bar"] > :first-child,
+  [data-enso="screen-bottom-bar"]:has([data-enso]) > :first-child {
+    margin-top: var(--screen-gap);
+  }
+
+  :is([data-enso="screen-top-bar"], [data-enso="screen-bottom-bar"]) > * {
+    margin-inline: var(--screen-gap);
+  }
+
+  [data-enso="screen-top-bar"] > :last-child,
+  [data-enso="screen-bottom-bar"]:has([data-enso]) > :last-child {
+    margin-bottom: var(--screen-gap);
+  }
+
+  /* 局部重定义旧控件的 Tailwind 色阶，保留按下、悬停和禁用反馈。
+   * 绝不在根节点改全局色阶，远端光标以及画面上的指示器需要固定对比度。 */
+  :is(
+    [data-enso="screen-top-bar"], [data-enso="screen-bottom-bar"],
+    [data-enso="screen-pip-header"], [data-enso="screen-status-card"],
+    [data-enso="screen-source-picker"], [data-enso="screen-source-sheet"],
+    [data-enso="screen-network-details"], [data-enso="screen-quality-picker"],
+    [data-enso="screen-scale-menu"], [data-enso="screen-more-menu"],
+    [data-enso="screen-touch-guide"], [data-enso="screen-quick-menu"]
+  ) {
+    --color-white: var(--foreground);
+    --color-sky-100: var(--lg-link);
+    --color-sky-200: var(--lg-link);
+    --color-sky-300: var(--lg-link);
+    --color-sky-400: var(--brand);
+    --color-sky-500: var(--primary);
+    --color-emerald-200: var(--lg-success-text);
+    --color-emerald-300: var(--lg-success-text);
+    --color-amber-200: var(--lg-warning-text);
+    --color-amber-300: var(--lg-warning-text);
+    --color-red-300: var(--destructive-text);
+    color: var(--foreground);
+
+    button:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: -2px;
+    }
+
+    .transition-colors {
+      transition-property: background-color, border-color, box-shadow;
+    }
+  }
+
+  :is(
+    [data-enso="screen-toolbar"], [data-enso="screen-pip-header"],
+    [data-enso="screen-quick-row"], [data-enso="screen-keyboard-tabs"],
+    [data-enso="screen-keyboard-bar"], [data-enso="screen-computer-keyboard"]
+  ) {
+    background: transparent;
+    border-color: var(--border);
+    backdrop-filter: none;
+  }
+
+  [data-enso="screen-toolbar"],
+  [data-enso="screen-quick-row"] {
+    border-width: 0;
+  }
+
+  [data-enso="screen-toolbar"] {
+    button:where(:not([data-enso="screen-link-badge"])) {
+      border-radius: var(--lg-r-row);
+      background: transparent;
+      color: var(--foreground);
+    }
+
+    button[data-enso="screen-source-orb"] {
+      border-color: var(--lg-slab2-border);
+      background: var(--lg-control-face);
+      box-shadow: var(--lg-control-rim);
+      border-radius: var(--lg-r-pill);
+    }
+
+    [data-enso="screen-link-badge"] > span {
+      border-radius: var(--lg-r-pill);
+      padding-inline: 8px;
+    }
+
+    [data-enso="screen-link-badge"][aria-expanded="true"] > span {
+      background: transparent;
+      color: inherit;
+    }
+
+    button:not(:disabled):hover {
+      background: var(--lg-row-active-bg);
+    }
+
+    button:is([aria-expanded="true"], [aria-pressed="true"], [data-adjusted="true"]) {
+      color: var(--lg-control-ink);
+      background: var(--lg-control-active);
+      box-shadow: var(--lg-control-edge);
+    }
+  }
+
+  [data-enso="screen-view-controls"] {
+    padding: 3px;
+    border-radius: var(--lg-r-card);
+    background: var(--lg-tab-idle-bg);
+    box-shadow: var(--lg-slab2-shadow);
+  }
+
+  &[data-compact="false"] [data-enso="screen-toolbar"] {
+    [data-enso="screen-source-orb"] {
+      min-height: 30px;
+    }
+
+    [data-enso="screen-link-badge"] > span {
+      font-size: 11px;
+    }
+
+    [data-enso="screen-view-controls"] svg {
+      width: 15px;
+      height: 15px;
+    }
+  }
+
+  [data-enso="screen-toolbar"] [data-enso="screen-disconnect"],
+  [data-enso="screen-overlay-disconnect"] {
+    color: var(--destructive-text);
+    background: var(--lg-danger-tint);
+    box-shadow: inset 0 0 0 1px var(--lg-danger-border);
+    border-radius: var(--lg-r-row);
+
+    &:not(:disabled):hover {
+      color: var(--destructive-foreground);
+      background: var(--destructive);
+    }
+  }
+
+  :is([data-enso^="screen-quick-key-"], [data-enso="screen-clipboard-paste"], [data-enso="screen-clipboard-pull"]) {
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: var(--lg-r-row);
+    border-color: var(--lg-slab2-border);
+    box-shadow: var(--lg-control-rim);
+
+    &:not([aria-expanded="true"]) {
+      color: var(--foreground);
+      background: var(--lg-control-face);
+    }
+
+    &:enabled:hover {
+      background: var(--lg-row-active-bg);
+      color: var(--foreground);
+    }
+
+    &:enabled:active {
+      background: var(--lg-control-active);
+      color: var(--lg-control-ink);
+    }
+  }
+
+  [data-enso="screen-quality-picker"] {
+    width: min(320px, calc(100% - 16px));
+    padding: 14px;
+
+    button:not([role="switch"]) {
+      border-radius: 8px;
+    }
+
+    :is(.text-\[10px\], .text-\[11px\], .text-xs) {
+      font-size: 12px;
+      line-height: 1.45;
+    }
+  }
+
+  /* 同一选中材质用于画质、缩放、触控、应用切换与锁定的键帽。 */
+  :is(
+    [data-enso="screen-quality-picker"], [data-enso="screen-scale-menu"],
+    [data-enso="screen-touch-guide"], [data-enso="screen-app-library"],
+    [data-enso="screen-source-sheet"], [data-enso="screen-keyboard-tabs"],
+    [data-enso="screen-quick-row"]
+  ) {
+    button:is([aria-pressed="false"], [aria-selected="false"]):not([data-enso^="app-library-pin-"]) {
+      background: var(--lg-control-face);
+      box-shadow: var(--lg-control-rim);
+      color: var(--muted-foreground);
+
+      &:enabled:hover {
+        background: var(--lg-control-glint), var(--lg-row-active-bg);
+        color: var(--foreground);
+      }
+    }
+
+    button:is([aria-pressed="true"], [aria-selected="true"], [aria-expanded="true"]),
+    button:is([data-enso="screen-touch-guide-done"], [data-enso="screen-clipboard-fallback-send"],
+      [data-enso="screen-clipboard-preview-copy"]) {
+      color: var(--lg-control-ink);
+      background: var(--lg-control-active);
+      box-shadow: var(--lg-control-edge);
+      font-weight: 600;
+
+      &:enabled:hover {
+        box-shadow: var(--lg-control-edge), inset 0 0 0 1px var(--brand);
+      }
+    }
+  }
+
+  [data-enso="screen-computer-keyboard"] .bg-sky-500,
+  [data-enso="screen-scroll-ball"]:not([data-phase="idle"]),
+  [data-enso="screen-quick-handle"].bg-sky-500 {
+    background: var(--lg-control-active);
+    color: var(--lg-control-ink);
+    box-shadow: var(--lg-control-edge);
+  }
+
+  /* 画面上方的浮动控件需要在明暗两种远端内容上都能看清。 */
+  :is(
+    [data-enso="screen-scroll-ball"][data-phase="idle"],
+    [data-enso="screen-quick-handle"]:not(.bg-sky-500),
+    button[data-enso="screen-toolbars-show"].fixed:not(.bg-sky-500),
+    [data-enso="screen-zoom-badge"], [data-enso="screen-keyboard-hint"],
+    [data-enso="screen-longpress-drag-badge"], [data-enso="screen-window-fit-loading"],
+    [data-enso="screen-stutter-hint"], [data-enso="screen-freeze-banner"],
+    [data-enso="screen-lock-input-limited"], [data-enso="screen-lock-input-wrong"],
+    [data-enso="screen-lock-input-hint"], [data-enso="screen-lock-input-off"],
+    [data-enso="screen-keyboard-offline"] > span,
+    [data-enso="screen-keyboard-bar"]:not([data-position]) > div
+  ) {
+    --color-white: var(--foreground);
+    --color-amber-100: var(--lg-warning-text);
+    --color-amber-200: var(--lg-warning-text);
+    --color-sky-200: var(--lg-link);
+    --color-sky-300: var(--lg-link);
+    background: var(--screen-float);
+    border-color: var(--lg-slab3-border);
+    box-shadow: var(--lg-slab2-shadow);
+    backdrop-filter: var(--lg-tooltip-filter);
+    color: var(--popover-foreground);
+  }
+
+  :is([data-enso="screen-freeze-banner"], [data-enso="screen-lock-input-limited"],
+    [data-enso="screen-keyboard-offline"] > span) {
+    color: var(--lg-warning-text);
+  }
+
+  [data-enso="screen-lock-input-wrong"] {
+    color: var(--destructive-text);
+  }
+
+  /* 面板常在任意色彩的远端桌面上，使用弹层材质，保证菜单和控件的对比度。 */
+  :is(
+    [data-enso="screen-app-library"], [data-enso="screen-source-sheet"] > :first-child,
+    [data-enso="screen-network-details"], [data-enso="screen-quality-picker"],
+    [data-enso="screen-scale-menu"], [data-enso="screen-touch-guide"],
+    [data-enso="screen-more-menu"], [data-enso="screen-quick-menu"],
+    [data-enso="screen-status-card"]
+  ) {
+    border: 1px solid var(--lg-slab3-border);
+    border-radius: var(--screen-radius);
+    background: var(--screen-float);
+    box-shadow: var(--lg-slab3-shadow);
+    backdrop-filter: var(--lg-slab3-filter);
+    color: var(--popover-foreground);
+  }
+
+  /* 断线和锁屏时不能在透明遮罩下露出上一帧。 */
+  [data-enso="screen-stage"]:has(> [data-enso="screen-status-overlay"]) > :is(img, canvas, video) {
+    visibility: hidden;
+  }
+
+  [data-enso="screen-status-overlay"] {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  [data-enso="screen-status-card"] {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    max-width: min(100%, 26rem);
+    max-height: calc(100% - 16px);
+    overflow-y: auto;
+    padding: clamp(14px, 3vh, 28px) clamp(18px, 4vw, 36px);
+    overflow-wrap: anywhere;
+
+    svg {
+      flex-shrink: 0;
+      color: var(--lg-link);
+    }
+
+    button {
+      background: var(--lg-control-active);
+      color: var(--lg-control-ink);
+      box-shadow: var(--lg-control-edge);
+      border-radius: var(--lg-r-pill);
+      padding: 8px 20px;
+
+      &:hover {
+        box-shadow: var(--lg-control-edge), inset 0 0 0 1px var(--brand);
+      }
+    }
+  }
+}
